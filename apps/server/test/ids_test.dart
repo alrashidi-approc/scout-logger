@@ -90,6 +90,45 @@ void main() {
       );
     });
 
+    test('PlatformException same code collapses; different codes stay apart', () {
+      final a = eventFingerprint('error', {
+        'message':
+            "PlatformException(Error 2003, Source is not authorized for version 1.0.0, null, null)",
+      });
+      final b = eventFingerprint('error', {
+        'message':
+            "PlatformException(Error 2003, Source is not authorized for version 2.3.1, null, null)",
+        'tags': {'release': '2.3.1'},
+      });
+      final other = eventFingerprint('error', {
+        'message': "PlatformException(Error 2004, Source is not authorized, null, null)",
+      });
+      expect(a, b);
+      expect(a, isNot(other));
+      expect(a, startsWith('v2:'));
+      expect(normalizeMessage("PlatformException(Error 2003, Source is not authorized, null, null)"),
+          'PlatformException(Error 2003)');
+    });
+
+    test('Invalid image data collapses across tags and stack variants', () {
+      String imgStack({required String culprit, int line = 10}) => '''
+#0      $culprit (package:epa/widgets/emp_card_image.dart:$line:3)
+#1      _ImageState._handleImageFrame (package:flutter/src/widgets/image.dart:100:12)
+#2      main (package:epa/main.dart:9:3)''';
+      final a = eventFingerprint('error', {
+        'message': 'Exception: Invalid image data',
+        'tags': {'appVersion': '1.0.0'},
+        'stack': imgStack(culprit: 'EmpCardImage._decode'),
+      });
+      final b = eventFingerprint('error', {
+        'message': 'Invalid image data',
+        'tags': {'appVersion': '1.4.2'},
+        'stack': imgStack(culprit: 'EmpCardImage._loadCached', line: 44),
+      });
+      expect(a, b);
+      expect(a, startsWith('v2:'));
+    });
+
     test('stackCulpritFromTrace uses the same parser', () {
       expect(stackCulpritFromTrace(crash('x')), startsWith('#2      CheckoutPage._pay.<anonymous closure>'));
       expect(stackFrames(crash('x')).map((f) => f.key).first, 'CheckoutPage._pay (package:shop/checkout/checkout_page.dart)');

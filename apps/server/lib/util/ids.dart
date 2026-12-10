@@ -43,9 +43,13 @@ String eventFingerprint(String type, Map<String, dynamic> payload) {
   }
   // v2 (errors / crashes): normalized message + top in-app frames. The version is
   // part of the stored value; v1 issues (bare hash) keep their rows and go quiet.
+  // Stable signatures (PlatformException code, Invalid image data) omit frames so
+  // tags / call-site churn do not explode issue counts.
   final category = payload['category']?.toString() ?? '';
   final message = normalizeMessage(payload['message']?.toString() ?? '');
-  final frames = stackFrames(stackFromPayload(payload)).take(3).map((f) => f.key).join('|');
+  final frames = fingerprintUsesStack(message)
+      ? stackFrames(stackFromPayload(payload)).take(3).map((f) => f.key).join('|')
+      : '';
   return 'v2:${sha256.convert(utf8.encode('$type|$category|$message|$frames'))}';
 }
 
@@ -67,18 +71,38 @@ String legacyFingerprint(String type, Map<String, dynamic> payload) {
 
 /// [message] with dynamic parts (URLs, emails, ids, quoted tokens, numbers)
 /// replaced by placeholders, so one failure groups regardless of its values.
-String normalizeMessage(String message) => message
-    .replaceAll(RegExp(r'\b[a-z][a-z0-9+.-]*://\S+', caseSensitive: false), '<url>')
-    .replaceAll(RegExp(r'[\w.+-]+@[\w-]+(\.[\w-]+)+'), '<email>')
-    .replaceAll(
-      RegExp(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', caseSensitive: false),
-      '<id>',
-    )
-    .replaceAll(RegExp(r'\b(0x[0-9a-f]+|(?=[0-9a-f]*\d)[0-9a-f]{8,})\b', caseSensitive: false), '<id>')
-    .replaceAll(RegExp(r'''(['"`])[^\s'"`]{1,200}\1'''), '<str>')
-    .replaceAll(RegExp(r'(?<![A-Za-z_])\d+(\.\d+)?'), '<num>')
-    .replaceAll(RegExp(r'\s+'), ' ')
-    .trim();
+///
+/// PlatformException keeps type + code only (plugin detail / versions dropped).
+/// Image-decode noise collapses to a fixed `Invalid image data` signature.
+String normalizeMessage(String message) {
+  final trimmed = message.trim();
+  final platform = RegExp(r'^PlatformException\(\s*([^,)]+)').firstMatch(trimmed);
+  if (platform != null) {
+    return 'PlatformException(${platform.group(1)!.trim()})';
+  }
+  if (RegExp(r'Invalid image data', caseSensitive: false).hasMatch(trimmed)) {
+    return 'Invalid image data';
+  }
+  return trimmed
+      .replaceAll(RegExp(r'\b[a-z][a-z0-9+.-]*://\S+', caseSensitive: false), '<url>')
+      .replaceAll(RegExp(r'[\w.+-]+@[\w-]+(\.[\w-]+)+'), '<email>')
+      .replaceAll(
+        RegExp(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', caseSensitive: false),
+        '<id>',
+      )
+      .replaceAll(RegExp(r'\b(0x[0-9a-f]+|(?=[0-9a-f]*\d)[0-9a-f]{8,})\b', caseSensitive: false), '<id>')
+      .replaceAll(RegExp(r'''(['"`])[^\s'"`]{1,200}\1'''), '<str>')
+      .replaceAll(RegExp(r'(?<![A-Za-z_])\d+(\.\d+)?'), '<num>')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+/// Stable exception signatures hash without stack frames (see [eventFingerprint]).
+bool fingerprintUsesStack(String normalizedMessage) {
+  if (normalizedMessage.startsWith('PlatformException(')) return false;
+  if (normalizedMessage == 'Invalid image data') return false;
+  return true;
+}
 
 /// Issue title: diagnosis summary → SDK overview title → `METHOD route · faultLabel`
 /// → `culpritFile: normalized message` → message → `category · type`.
