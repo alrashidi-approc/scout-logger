@@ -66,9 +66,9 @@
 - Network fingerprint stays method + route only (unchanged).
 - Existing `v2:` rows stay; document any new `v3:` only if hash inputs change incompatibly.
 
-- [ ] **Step 1:** Add failing tests for 2003 / Invalid image data collapse cases.
-- [ ] **Step 2:** Implement message normalization (strip plugin suffixes, keep exception type + code).
-- [ ] **Step 3:** Run server tests; commit.
+- [x] **Step 1:** Add failing tests for 2003 / Invalid image data collapse cases.
+- [x] **Step 2:** Implement message normalization (strip plugin suffixes, keep exception type + code).
+- [x] **Step 3:** Run server tests; commit.
 
 ---
 
@@ -84,9 +84,9 @@
 - True `crash` type still gets crash boost.
 - Reasons string explains “network transport” vs “crash”.
 
-- [ ] **Step 1:** Failing tests: 30k-event transport → medium/low; 20-user crash → high/medium as designed.
-- [ ] **Step 2:** Extend `computeIssueSeverity` with `issueType` / `faultKind` (or `isNetworkTransport`).
-- [ ] **Step 3:** Wire store; run tests; commit.
+- [x] **Step 1:** Failing tests: 30k-event transport → medium/low; 20-user crash → high/medium as designed.
+- [x] **Step 2:** Extend `computeIssueSeverity` with `issueType` / `faultKind` (or `isNetworkTransport`).
+- [x] **Step 3:** Wire store; run tests; commit.
 
 ---
 
@@ -102,9 +102,9 @@
 - ERROR-level `PlatformException` appears under Errors, not Crashes.
 - Dashboard label clarifies “Fatal crashes” vs “Errors”.
 
-- [ ] **Step 1:** Failing list_issues test with mixed crash + error rows.
-- [ ] **Step 2:** Fix SQL/filter; update dashboard copy.
-- [ ] **Step 3:** Run tests; commit.
+- [x] **Step 1:** Failing list_issues test with mixed crash + error rows.
+- [x] **Step 2:** Fix SQL/filter; update dashboard copy.
+- [x] **Step 3:** Run tests; commit.
 
 ---
 
@@ -119,8 +119,8 @@
 - Transport failure is not shown as calm INFO while severity badge says HIGH.
 - Prefer: level reflects fault (error/warning) OR severity is capped for transport — pick one rule and apply everywhere.
 
-- [ ] **Step 1:** Snapshot current EPA-like fixture (INFO + HIGH) → failing expectation.
-- [ ] **Step 2:** Align level + severity rules; commit.
+- [x] **Step 1:** Snapshot current EPA-like fixture (INFO + HIGH) → failing expectation.
+- [x] **Step 2:** Align level + severity rules; commit.
 
 ---
 
@@ -135,8 +135,8 @@
 - Ops audience may still highlight transport / connectivity.
 - Document ranking rule in report section subtitle.
 
-- [ ] **Step 1:** Failing test: digest with huge transport + smaller crash → crash ranks higher for engineering.
-- [ ] **Step 2:** Implement weighting; commit.
+- [x] **Step 1:** Failing test: digest with huge transport + smaller crash → crash ranks higher for engineering.
+- [x] **Step 2:** Implement weighting; commit.
 
 ---
 
@@ -150,8 +150,8 @@
 - Default engineering Issues view hides non-issueWorthy / expected network when “Hide noise” or a new “Signal” default is on.
 - “All” still shows everything for debugging Scout itself.
 
-- [ ] **Step 1:** Tests for default filter behavior.
-- [ ] **Step 2:** Wire defaults; commit.
+- [x] **Step 1:** Tests for default filter behavior.
+- [x] **Step 2:** Wire defaults; commit.
 
 ---
 
