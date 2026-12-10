@@ -176,9 +176,11 @@ class ReportService {
         title: 'Top issues',
         tables: [
           ReportTable(
-            title: 'Most active issues',
+            title: audience == ReportAudience.engineering
+                ? 'Actionable defects (crashes & errors before transport volume)'
+                : 'Most active issues',
             columns: const ['Issue', 'Type', 'Version', 'Events'],
-            rows: balancedTopIssues(digest.issues, limit: issueLimit),
+            rows: balancedTopIssues(digest.issues, limit: issueLimit, audience: audience),
           ),
         ],
       ));
@@ -246,9 +248,13 @@ class ReportService {
         title: audience == ReportAudience.qaRelease ? 'Regressions & top issues' : 'Top issues',
         tables: [
           ReportTable(
-            title: audience == ReportAudience.qaRelease ? 'Issues to review' : 'Most active issues',
+            title: audience == ReportAudience.qaRelease
+                ? 'Issues to review'
+                : audience == ReportAudience.engineering
+                    ? 'Actionable defects (crashes & errors before transport volume)'
+                    : 'Most active issues',
             columns: const ['Issue', 'Type', 'Version', 'Events'],
-            rows: balancedTopIssues(digest.issues, limit: _issueLimit(audience)),
+            rows: balancedTopIssues(digest.issues, limit: _issueLimit(audience), audience: audience),
           ),
         ],
       ));
@@ -474,7 +480,13 @@ class ReportService {
     return buf.toString().trim();
   }
 
-  static List<ReportTableRow> balancedTopIssues(List<Map<String, dynamic>> issues, {int limit = 8}) {
+  /// Ranked top issues. Engineering prefers crashes/app errors over raw transport volume;
+  /// ops/executive keep volume-first with one-per-type balance.
+  static List<ReportTableRow> balancedTopIssues(
+    List<Map<String, dynamic>> issues, {
+    int limit = 8,
+    ReportAudience? audience,
+  }) {
     final agg = <String, ({String? id, String title, String? cause, String type, int count, String version, int bestSingle})>{};
     for (final i in issues) {
       final type = '${i['type']}';
@@ -496,7 +508,20 @@ class ReportService {
         bestSingle: bestSingle,
       );
     }
-    final ranked = agg.entries.toList()..sort((a, b) => b.value.count.compareTo(a.value.count));
+    int rankScore(String type, int count) {
+      if (audience != ReportAudience.engineering) return count;
+      // Engineering: actionable app defects outrank transport floods.
+      final weight = switch (type) {
+        'crash' => 10000,
+        'error' => 1000,
+        'network' => 1,
+        _ => 100,
+      };
+      return count * weight;
+    }
+
+    final ranked = agg.entries.toList()
+      ..sort((a, b) => rankScore(b.value.type, b.value.count).compareTo(rankScore(a.value.type, a.value.count)));
 
     final pickedKeys = <String>{};
     final pickedTypes = <String>{};

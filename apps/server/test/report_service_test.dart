@@ -55,4 +55,33 @@ void main() {
     expect(rows.any((r) => r.cells[1] == 'crash'), isTrue);
     expect(rows.length, 8);
   });
+
+  test('engineering ranking prefers crash over huge transport volume', () {
+    final rows = ReportService.balancedTopIssues(
+      [
+        {
+          'title': 'GET /empCardImageM · Transport failure',
+          'type': 'network',
+          'count': 50000,
+          'version': '1.0.0',
+        },
+        {
+          'title': 'Null check operator used on a null value',
+          'type': 'crash',
+          'count': 24,
+          'version': '1.0.0',
+        },
+        {
+          'title': 'TimeoutException after 0:00:30',
+          'type': 'error',
+          'count': 100,
+          'version': '1.0.0',
+        },
+      ],
+      limit: 3,
+      audience: ReportAudience.engineering,
+    );
+    expect(rows.first.cells[1], 'crash');
+    expect(rows.map((r) => r.cells[1]).toList(), ['crash', 'error', 'network']);
+  });
 }
