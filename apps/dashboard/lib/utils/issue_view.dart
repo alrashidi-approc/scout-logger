@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 
+/// Default Issues view is Signal (hide noise). Explicit `noise=all` shows everything.
+bool issuesHideNoiseFromQuery(Map<String, String> query) => query['noise'] != 'all';
+
 String issueLevel(Map<String, dynamic> issue) {
   final type = issue['type'] as String? ?? 'error';
   // Crash issues are fatals — never paint them as calm ERROR from payload.level.

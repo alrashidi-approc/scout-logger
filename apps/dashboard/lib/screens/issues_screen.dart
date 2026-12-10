@@ -23,7 +23,7 @@ class IssuesScreen extends StatefulWidget {
     this.initialEnvironment,
     this.initialAppVersion,
     this.initialDeviceName,
-    this.initialHideNoise = false,
+    this.initialHideNoise = true,
     this.initialByPriority = false,
     this.initialFirstRelease,
   });
@@ -116,7 +116,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     q.addAll(period.toQuery());
     if (search.isNotEmpty) q['q'] = search;
     q.addAll(facetQuery);
-    if (_hideNoise) q['noise'] = 'hide';
+    q['noise'] = _hideNoise ? 'hide' : 'all';
     if (_byPriority) q['sort'] = 'priority';
     if (_firstRelease case final r?) q['firstRelease'] = r;
     context.go(Uri(path: '/p/${widget.projectId}/issues', queryParameters: q.isEmpty ? null : q).toString());
@@ -257,9 +257,10 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
                       ),
                       FilterChip(
                         avatar: const Icon(Icons.volume_off_outlined, size: 16),
-                        label: const Text('Hide noise'),
+                        label: const Text('Signal'),
                         selected: _hideNoise,
                         onSelected: (v) => _apply(hideNoise: v),
+                        tooltip: 'Hide noise-tagged issues (default on). Off = All.',
                       ),
                       SizedBox(
                         width: 220,

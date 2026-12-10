@@ -34,6 +34,7 @@ import '../screens/users_screen.dart';
 import '../services/auth_service.dart';
 import '../services/project_access_service.dart';
 import '../utils/date_range.dart';
+import '../utils/issue_view.dart';
 import '../widgets/shell.dart';
 import 'scout_page.dart';
 
@@ -265,7 +266,7 @@ GoRouter createRouter() {
                   initialEnvironment: q['environment'],
                   initialAppVersion: q['appVersion'],
                   initialDeviceName: q['device'] ?? q['deviceName'],
-                  initialHideNoise: q['noise'] == 'hide',
+                  initialHideNoise: issuesHideNoiseFromQuery(q),
                   initialByPriority: q['sort'] == 'priority',
                   initialFirstRelease: q['firstRelease'],
                 ),

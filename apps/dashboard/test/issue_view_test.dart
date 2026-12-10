@@ -18,6 +18,12 @@ void main() {
     );
   });
 
+  test('Issues default is Signal (hide noise) unless noise=all', () {
+    expect(issuesHideNoiseFromQuery({}), isTrue);
+    expect(issuesHideNoiseFromQuery({'noise': 'hide'}), isTrue);
+    expect(issuesHideNoiseFromQuery({'noise': 'all'}), isFalse);
+  });
+
   test('EPA-like transport is not INFO while severity is elevated', () {
     expect(
       issueLevel({
