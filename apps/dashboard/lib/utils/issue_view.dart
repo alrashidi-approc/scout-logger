@@ -3,11 +3,12 @@ import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 
 String issueLevel(Map<String, dynamic> issue) {
+  final type = issue['type'] as String? ?? 'error';
+  // Crash issues are fatals — never paint them as calm ERROR from payload.level.
+  if (type == 'crash') return 'fatal';
+
   final level = (issue['level'] as String?)?.toLowerCase();
   if (level == 'error' || level == 'warning' || level == 'success' || level == 'info') return level!;
-
-  final type = issue['type'] as String? ?? 'error';
-  if (type == 'crash') return 'error';
 
   if (type == 'network') {
     final code = int.tryParse('${issue['statusCode'] ?? ''}');
@@ -25,7 +26,7 @@ String issueLevel(Map<String, dynamic> issue) {
 }
 
 bool issueErrorFocus(Map<String, dynamic> issue) =>
-    issueLevel(issue) == 'error' || issue['type'] == 'crash';
+    issueLevel(issue) == 'error' || issueLevel(issue) == 'fatal' || issue['type'] == 'crash';
 
 bool issueWarningFocus(Map<String, dynamic> issue) => issueLevel(issue) == 'warning';
 

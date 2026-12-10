@@ -156,7 +156,7 @@ class TypeFilterRow extends StatelessWidget {
     null: 'All',
     'errors': 'Errors',
     'error': 'Error',
-    'crash': 'Crash',
+    'crash': 'Fatal crashes',
     'network': 'Network',
     'session': 'Session',
     'log': 'Log',

@@ -261,4 +261,42 @@ void main() {
       );
     });
   });
+
+  group('canonicalIssueEventType', () {
+    test('keeps true fatals as crash', () {
+      expect(canonicalIssueEventType('crash', {'level': 'fatal', 'message': 'Null check'}), 'crash');
+      expect(canonicalIssueEventType('crash', {'message': 'Null check operator used on a null value'}), 'crash');
+    });
+
+    test('demotes ERROR-level PlatformException / TimeoutException to error', () {
+      expect(
+        canonicalIssueEventType('crash', {
+          'level': 'error',
+          'message': 'PlatformException(Error 2003, Source is not authorized, null, null)',
+        }),
+        'error',
+      );
+      expect(
+        canonicalIssueEventType('crash', {
+          'level': 'error',
+          'message': 'TimeoutException after 0:00:30.000000: Future not completed',
+        }),
+        'error',
+      );
+    });
+
+    test('demotes soft crash-tagged exceptions without fatal level', () {
+      expect(
+        canonicalIssueEventType('crash', {
+          'message': 'PlatformException(channel-error, Unable to establish connection, null, null)',
+        }),
+        'error',
+      );
+    });
+
+    test('leaves error and network types alone', () {
+      expect(canonicalIssueEventType('error', {'level': 'error', 'message': 'x'}), 'error');
+      expect(canonicalIssueEventType('network', {'network': {}}), 'network');
+    });
+  });
 }

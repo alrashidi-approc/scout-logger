@@ -894,6 +894,7 @@ class ScoutStore {
       faultOverrides: faultOverrides,
       expectedResponses: expectedResponses,
     );
+    final type = canonicalIssueEventType(event.type, payload);
     final receivedAt = DateTime.tryParse('${enrichment['receivedAt']}')?.toUtc() ?? DateTime.now().toUtc();
     final deviceAt = DateTime.tryParse(event.timestamp)?.toUtc();
     // Future timestamps mean a fast device clock; past ones may be legit offline queueing.
@@ -916,7 +917,7 @@ class ScoutStore {
         device['appVersion']?.toString() ??
         device['version']?.toString();
 
-    if (isSessionHeartbeat(event.type, payload)) {
+    if (isSessionHeartbeat(type, payload)) {
       await _trackAppSession(
         conn,
         projectId: projectId,
@@ -928,7 +929,7 @@ class ScoutStore {
     }
 
     final message = payload['message']?.toString() ??
-        (event.type == 'session' ? 'session ${payload['action'] ?? ''}'.trim() : null);
+        (type == 'session' ? 'session ${payload['action'] ?? ''}'.trim() : null);
     final ipGeo = GeoLookup.fromJson(enrichment['geo']);
     final resolved = GeoEnricher.resolveForEvent(device: device, ipGeo: ipGeo);
     final country = resolved.geo.country;
@@ -941,15 +942,15 @@ class ScoutStore {
     };
 
     String? fingerprint;
-    if (groupsIntoIssue(event.type) && _qualifiesForIssue(event.type, payload)) {
-      fingerprint = eventFingerprint(event.type, payload);
+    if (groupsIntoIssue(type) && _qualifiesForIssue(type, payload)) {
+      fingerprint = eventFingerprint(type, payload);
       batch.issues
           .putIfAbsent(
             fingerprint,
-            () => _IssueEvents(event.type, occurredAt, payload),
+            () => _IssueEvents(type, occurredAt, payload),
           )
           .add(
-            eventTitle(event.type, payload),
+            eventTitle(type, payload),
             titleRank(payload),
             diagnosisBrief(payload),
             occurredAt,
@@ -961,15 +962,13 @@ class ScoutStore {
     final eventId = newId();
     final notifications = _notifications;
     final notifyFingerprint = fingerprint ??
-        (event.type == 'error' || event.type == 'crash' || event.type == 'network'
-            ? eventFingerprint(event.type, payload)
-            : null);
+        (type == 'error' || type == 'crash' || type == 'network' ? eventFingerprint(type, payload) : null);
     batch.events.add((
       fingerprint: fingerprint,
       params: {
         'id': eventId,
         'pid': projectId,
-        'type': event.type,
+        'type': type,
         'at': occurredAt,
         'uid': userId,
         'sid': sessionId,
@@ -1000,7 +999,7 @@ class ScoutStore {
                 eventId: eventId,
                 issueId: issueId,
                 alertIssueId: alertIssueId,
-                type: event.type,
+                type: type,
                 environment: environment,
                 message: message,
                 payload: payload,
@@ -1011,7 +1010,7 @@ class ScoutStore {
               ),
     ));
 
-    if (event.type == 'session') {
+    if (type == 'session') {
       await _trackAppSession(
         conn,
         projectId: projectId,
@@ -1035,7 +1034,7 @@ class ScoutStore {
     }
 
     if (release != null) {
-      final isCrash = event.type == 'crash';
+      final isCrash = type == 'crash';
       batch.rollups.add(
         '''
           INSERT INTO releases (project_id, release, environment, first_seen_at, last_seen_at, event_count, crash_count)
@@ -1062,14 +1061,14 @@ class ScoutStore {
     }
 
     final day = occurredAt.toIso8601String().substring(0, 10);
-    final errFlag = isErrorEvent(event.type, payload) ? 1 : 0;
-    final crashFlag = event.type == 'crash' ? 1 : 0;
-    final networkFlag = event.type == 'network' ? 1 : 0;
-    final networkSuccess = event.type == 'network' && isSuccessEvent(event.type, payload) ? 1 : 0;
-    final networkError = event.type == 'network' && isErrorEvent(event.type, payload) ? 1 : 0;
-    final sessionFlag = event.type == 'session' ? 1 : 0;
-    final spanFlag = event.type == 'span' ? 1 : 0;
-    final logFlag = event.type == 'log' ? 1 : 0;
+    final errFlag = isErrorEvent(type, payload) ? 1 : 0;
+    final crashFlag = type == 'crash' ? 1 : 0;
+    final networkFlag = type == 'network' ? 1 : 0;
+    final networkSuccess = type == 'network' && isSuccessEvent(type, payload) ? 1 : 0;
+    final networkError = type == 'network' && isErrorEvent(type, payload) ? 1 : 0;
+    final sessionFlag = type == 'session' ? 1 : 0;
+    final spanFlag = type == 'span' ? 1 : 0;
+    final logFlag = type == 'log' ? 1 : 0;
     int geo(String bucket) => geoSourceBuckets[bucket]!.contains(resolved.source) ? 1 : 0;
     batch.rollups.add(
       '''
@@ -1120,7 +1119,7 @@ class ScoutStore {
       batch.rollups,
       projectId: projectId,
       occurredAt: occurredAt,
-      type: event.type,
+      type: type,
       payload: payload,
       userId: userId,
       installId: installId,

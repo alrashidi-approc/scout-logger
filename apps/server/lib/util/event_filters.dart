@@ -10,6 +10,20 @@ const sqlHideSessionHeartbeat = 'NOT is_heartbeat';
 bool isSessionHeartbeat(String type, Map<String, dynamic> payload) =>
     type == 'session' && payload['action']?.toString() == 'heartbeat';
 
+/// Soft failures clients often send as `crash` with `level=error` (PlatformException,
+/// TimeoutException). Keep true fatals as `crash` so Issues "Crash" = `type == crash`.
+String canonicalIssueEventType(String type, Map<String, dynamic> payload) {
+  if (type != 'crash') return type;
+  final level = (payload['level']?.toString() ?? '').toLowerCase();
+  if (level == 'fatal') return 'crash';
+  if (level == 'error' || level == 'warning' || level == 'info') return 'error';
+  final msg = payload['message']?.toString() ?? '';
+  if (RegExp(r'PlatformException|TimeoutException', caseSensitive: false).hasMatch(msg)) {
+    return 'error';
+  }
+  return 'crash';
+}
+
 /// Routine lifecycle noise — hide in Focus view; still visible in All / Grouped.
 const sqlIsRoutineEvent = '''
 (

@@ -26,7 +26,7 @@ class LevelBadge extends StatelessWidget {
 
     final key = (level ?? type).toLowerCase();
     final (color, label) = switch (key) {
-      'crash' || 'crashing' => (AppTheme.error, 'CRASH'),
+      'crash' || 'crashing' || 'fatal' => (AppTheme.error, 'CRASH'),
       'network' => (AppTheme.warning, 'NETWORK'),
       'session' => (AppTheme.info, 'SESSION'),
       'span' => (const Color(0xFF7C3AED), 'SPAN'),

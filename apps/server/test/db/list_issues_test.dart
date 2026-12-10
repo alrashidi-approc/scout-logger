@@ -93,4 +93,42 @@ Future<void> main() async {
       expect((issue['insights'] as Map)['severity'], r['severity']);
     }
   });
+
+  test('crash filter is type==crash only; ERROR PlatformException lands under error', () async {
+    await (await db.connect()).execute("INSERT INTO projects (id, name, slug) VALUES ('c', 'c', 'c')");
+    final now = DateTime.now().toUtc();
+    await store.ingestBatch(
+      projectId: 'c',
+      keyId: 'k',
+      enrichment: const {},
+      events: [
+        IngestEvent(
+          type: 'crash',
+          timestamp: now.toIso8601String(),
+          payload: {'message': 'Null check operator used on a null value', 'level': 'fatal'},
+        ),
+        IngestEvent(
+          type: 'crash',
+          timestamp: now.subtract(const Duration(seconds: 1)).toIso8601String(),
+          payload: {
+            'message': 'PlatformException(Error 2003, Source is not authorized, null, null)',
+            'level': 'error',
+          },
+        ),
+        IngestEvent(
+          type: 'error',
+          timestamp: now.subtract(const Duration(seconds: 2)).toIso8601String(),
+          payload: {'message': 'TimeoutException after 0:00:30.000000: Future not completed', 'level': 'error'},
+        ),
+      ],
+    );
+
+    final crashes = await store.listIssues('c', type: 'crash');
+    final errors = await store.listIssues('c', type: 'error');
+    expect(crashes, hasLength(1));
+    expect('${crashes.single['title']}', contains('Null check'));
+    expect(errors.any((i) => '${i['title']}'.contains('Null check')), isFalse);
+    expect(errors.any((i) => '${i['title']}'.contains('PlatformException')), isTrue);
+    expect(errors.any((i) => '${i['title']}'.contains('TimeoutException')), isTrue);
+  });
 }
