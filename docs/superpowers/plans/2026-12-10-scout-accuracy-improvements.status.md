@@ -7,7 +7,7 @@
 | Plan | `docs/superpowers/plans/2026-12-10-scout-accuracy-improvements.md` |
 | Branch | `feat/scout-accuracy-improvements` |
 | Order | 1 → 3 → 2 → 4 → 5 → 6 (Task 7 = other repo, skip) |
-| next | **Task 2** |
+| next | **Task 2** (severity / network transport) |
 | Mode | No subagents; commit after each task |
 
 ## Tasks
@@ -15,8 +15,8 @@
 | # | Task | Status | Commit |
 |---|------|--------|--------|
 | 1 | Normalize error/crash fingerprints | done | `b906c4b` |
-| 3 | Crash filter = real crashes | done | (pending commit) |
-| 2 | Severity doesn’t inflate network transport | pending | |
+| 3 | Crash filter = real crashes | done | `e274800` |
+| 2 | Severity doesn’t inflate network transport | in_progress | |
 | 4 | Network level / severity display | pending | |
 | 5 | Engineering report ranking | pending | |
 | 6 | Default signal vs All views | pending | |

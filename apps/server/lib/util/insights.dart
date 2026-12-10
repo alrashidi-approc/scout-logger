@@ -119,20 +119,27 @@ const staleAfter = Duration(days: 14);
   required int affectedUsers,
   required int hoursSinceLastSeen,
   required bool isCrash,
+  String? issueType,
+  String? faultKind,
+  bool isNetworkTransport = false,
 }) {
+  final transport = isNetworkTransport ||
+      faultKind == 'transport' ||
+      (issueType == 'network' && faultKind != 'server_error' && faultKind != 'endpoint_missing');
   final reasons = <String>[];
   var score = 0;
   if (eventCount >= 100) {
-    score += 2;
-    reasons.add('$eventCount events');
+    // Transport volume is ops noise — do not let raw count alone dominate severity.
+    score += transport ? 1 : 2;
+    reasons.add(transport ? '$eventCount events (network transport)' : '$eventCount events');
   } else if (eventCount >= 20) {
-    score += 1;
+    score += transport ? 0 : 1;
   }
   if (affectedUsers >= 20) {
-    score += 2;
+    score += transport ? 1 : 2;
     reasons.add('$affectedUsers users affected');
   } else if (affectedUsers >= 5) {
-    score += 1;
+    score += transport ? 0 : 1;
   }
   if (hoursSinceLastSeen <= 1) {
     score += 1;
@@ -144,10 +151,14 @@ const staleAfter = Duration(days: 14);
     score += 1;
     reasons.add('crash');
   }
-  final severity = score >= 4
+  var severity = score >= 4
       ? 'high'
       : score >= 2
           ? 'medium'
           : 'low';
+  if (transport && !isCrash && severity == 'high') {
+    severity = 'medium';
+    reasons.add('network transport capped');
+  }
   return (severity: severity, reasons: reasons);
 }

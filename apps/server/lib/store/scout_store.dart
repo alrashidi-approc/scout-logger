@@ -1442,13 +1442,17 @@ class ScoutStore {
         'severity': _issueSeverity(r, eventCount: eventCount, affectedUsers: affectedUsers).severity,
       };
 
-  ({String severity, List<String> reasons}) _issueSeverity(ResultRow r, {int? eventCount, int? affectedUsers}) =>
-      computeIssueSeverity(
-        eventCount: eventCount ?? r[5] as int,
-        affectedUsers: affectedUsers ?? r[6] as int,
-        hoursSinceLastSeen: DateTime.now().toUtc().difference((r[8] as DateTime).toUtc()).inHours,
-        isCrash: r[2] == 'crash',
-      );
+  ({String severity, List<String> reasons}) _issueSeverity(ResultRow r, {int? eventCount, int? affectedUsers}) {
+    final type = r[2] as String?;
+    return computeIssueSeverity(
+      eventCount: eventCount ?? r[5] as int,
+      affectedUsers: affectedUsers ?? r[6] as int,
+      hoursSinceLastSeen: DateTime.now().toUtc().difference((r[8] as DateTime).toUtc()).inHours,
+      isCrash: type == 'crash',
+      issueType: type,
+      isNetworkTransport: type == 'network',
+    );
+  }
 
   /// I10 read-only "similar issues": the v1↔v2 lineage first, then issues sharing the
   /// culprit file / network route or the I11 group hint. Null when the issue is missing.

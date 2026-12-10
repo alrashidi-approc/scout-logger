@@ -67,4 +67,43 @@ void main() {
     expect(signals(type: 'crash', status: 'resolved', hourly: [1]).priority, 1);
     expect(signals(type: 'crash', status: 'ignored').priority, 0);
   });
+
+  group('computeIssueSeverity', () {
+    test('high-volume transport stays medium/low, not high', () {
+      final s = computeIssueSeverity(
+        eventCount: 30000,
+        affectedUsers: 800,
+        hoursSinceLastSeen: 0,
+        isCrash: false,
+        issueType: 'network',
+        faultKind: 'transport',
+      );
+      expect(s.severity, isNot('high'));
+      expect(s.reasons.join(' '), contains('network transport'));
+    });
+
+    test('crash with users stays elevated', () {
+      final s = computeIssueSeverity(
+        eventCount: 40,
+        affectedUsers: 20,
+        hoursSinceLastSeen: 0,
+        isCrash: true,
+        issueType: 'crash',
+      );
+      expect(s.severity, anyOf('high', 'medium'));
+      expect(s.reasons, contains('crash'));
+    });
+
+    test('server_error network can still reach high', () {
+      final s = computeIssueSeverity(
+        eventCount: 30000,
+        affectedUsers: 800,
+        hoursSinceLastSeen: 0,
+        isCrash: false,
+        issueType: 'network',
+        faultKind: 'server_error',
+      );
+      expect(s.severity, 'high');
+    });
+  });
 }
