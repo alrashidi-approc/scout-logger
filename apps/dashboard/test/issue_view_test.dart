@@ -17,4 +17,25 @@ void main() {
       'error',
     );
   });
+
+  test('EPA-like transport is not INFO while severity is elevated', () {
+    expect(
+      issueLevel({
+        'type': 'network',
+        'level': 'info',
+        'severity': 'high',
+        'title': 'GET /empCardImageM · Transport failure',
+      }),
+      'error',
+    );
+    expect(
+      issueLevel({
+        'type': 'network',
+        'level': 'info',
+        'faultKind': 'transport',
+        'title': 'GET /inbox',
+      }),
+      'error',
+    );
+  });
 }

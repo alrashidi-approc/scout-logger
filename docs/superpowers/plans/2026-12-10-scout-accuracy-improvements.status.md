@@ -7,7 +7,7 @@
 | Plan | `docs/superpowers/plans/2026-12-10-scout-accuracy-improvements.md` |
 | Branch | `feat/scout-accuracy-improvements` |
 | Order | 1 → 3 → 2 → 4 → 5 → 6 (Task 7 = other repo, skip) |
-| next | **Task 2** (severity / network transport) |
+| next | **Task 5** |
 | Mode | No subagents; commit after each task |
 
 ## Tasks
@@ -16,16 +16,15 @@
 |---|------|--------|--------|
 | 1 | Normalize error/crash fingerprints | done | `b906c4b` |
 | 3 | Crash filter = real crashes | done | `e274800` |
-| 2 | Severity doesn’t inflate network transport | in_progress | |
-| 4 | Network level / severity display | pending | |
-| 5 | Engineering report ranking | pending | |
+| 2 | Severity doesn’t inflate network transport | done | `6ceab89` |
+| 4 | Network level / severity display | done | (pending commit) |
+| 5 | Engineering report ranking | in_progress | |
 | 6 | Default signal vs All views | pending | |
 | 7 | SDK fingerprint parity (scout_logger_plus) | skipped | out of repo |
 
 ## Notes
 
-- Prefer extending `eventFingerprint` / `normalizeMessage` / `computeIssueSeverity` / `classifyNetworkFault`.
-- Keep `v2:` fingerprint quiet-old-row behavior; only bump to `v3:` if hash inputs change incompatibly.
-- Validation after deploy: EPA kuwait + Egypt Consualte (see plan).
 - Task 1: PlatformException → type+code; Invalid image data → stable sig, no stack in hash.
-- Task 3: `canonicalIssueEventType` demotes soft crash+ERROR (PlatformException/TimeoutException) to error; dashboard Crash chip = "Fatal crashes"; `issueLevel` → fatal/CRASH badge. DB list_issues test added (skipped when Postgres down).
+- Task 3: `canonicalIssueEventType` demotes soft crash+ERROR; Crash chip = Fatal crashes; issueLevel → fatal.
+- Task 2: transport/network volume capped below HIGH; server_error can still be high.
+- Task 4: network `issueLevel` prefers fault/title/severity over calm payload INFO.

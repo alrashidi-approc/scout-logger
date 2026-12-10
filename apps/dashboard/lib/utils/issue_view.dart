@@ -7,20 +7,36 @@ String issueLevel(Map<String, dynamic> issue) {
   // Crash issues are fatals — never paint them as calm ERROR from payload.level.
   if (type == 'crash') return 'fatal';
 
-  final level = (issue['level'] as String?)?.toLowerCase();
-  if (level == 'error' || level == 'warning' || level == 'success' || level == 'info') return level!;
-
   if (type == 'network') {
+    // Prefer fault / outcome over a calm payload level (EPA: INFO + HIGH transport).
+    final faultKind = () {
+      final direct = issue['faultKind']?.toString().toLowerCase();
+      if (direct != null && direct.isNotEmpty) return direct;
+      final fault = issue['fault'];
+      if (fault is Map) return fault['kind']?.toString().toLowerCase();
+      return null;
+    }();
     final code = int.tryParse('${issue['statusCode'] ?? ''}');
+    final title = (issue['title'] as String? ?? '').toLowerCase();
+    final severity = (issue['severity'] as String?)?.toLowerCase();
+    final transport = faultKind == 'transport' ||
+        title.contains('transport') ||
+        title.contains('no response');
+    if (transport || faultKind == 'server_error' || faultKind == 'endpoint_missing') {
+      return 'error';
+    }
     if (code != null) {
       if (code >= 400) return 'error';
       if (code >= 200 && code < 300) return 'success';
     }
-    final title = (issue['title'] as String? ?? '').toLowerCase();
     if (title.contains('succeeded') || title.contains(' ok')) return 'success';
     if (title.contains('slow')) return 'warning';
-    if (title.contains('no response') || title.contains('failed') || title.contains('http')) return 'error';
+    if (title.contains('failed') || title.contains('http')) return 'error';
+    if (severity == 'high' || severity == 'medium') return 'error';
   }
+
+  final level = (issue['level'] as String?)?.toLowerCase();
+  if (level == 'error' || level == 'warning' || level == 'success' || level == 'info') return level!;
 
   return type == 'error' ? 'error' : 'info';
 }
