@@ -1166,6 +1166,20 @@ class ScoutStore {
       if (notify != null && !(issue?.muted ?? false)) afterCommit.add(() => notify(issue?.id, issue?.predecessorId, regression));
     }
     await batch.rollups.apply(conn);
+    final touched = <String>{
+      for (final event in batch.events)
+        if (event.params['sid'] case final String sid when sid.isNotEmpty) sid,
+    };
+    if (touched.isNotEmpty) {
+      await conn.execute(
+        Sql.named('''
+          UPDATE app_sessions
+          SET friction_stale = true, friction_rev = friction_rev + 1
+          WHERE project_id = @pid AND id = ANY(@ids)
+        '''),
+        parameters: {'pid': projectId, 'ids': touched.toList()},
+      );
+    }
   }
 
   Future<IssueUpsert> _upsertIssue(
@@ -1720,7 +1734,7 @@ class ScoutStore {
     final rows = await conn.execute(
       Sql.named('''
         SELECT
-          COUNT(*) FILTER (WHERE ${sqlIsErrorEvent(alias: 'e')})::int AS errors,
+          COUNT(*) FILTER (WHERE e.is_error)::int AS errors,
           COUNT(*) FILTER (WHERE type = 'crash')::int AS crashes
         FROM events e
         WHERE project_id = @pid
@@ -1753,7 +1767,7 @@ class ScoutStore {
       Sql.named('''
         SELECT
           floor(extract(epoch from (now() - occurred_at)) / (@win * 60))::int AS bucket,
-          COUNT(*) FILTER (WHERE ${sqlIsErrorEvent(alias: 'e')})::int AS errors,
+          COUNT(*) FILTER (WHERE e.is_error)::int AS errors,
           COUNT(*) FILTER (WHERE type = 'crash')::int AS crashes
         FROM events e
         WHERE project_id = @pid
@@ -3013,7 +3027,9 @@ class ScoutStore {
       Sql.named('''
         UPDATE app_sessions SET
           ended_at = COALESCE(last_seen_at, started_at),
-          duration_ms = GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(last_seen_at, started_at) - started_at)) * 1000)::int
+          duration_ms = GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(last_seen_at, started_at) - started_at)) * 1000)::int,
+          friction_stale = true,
+          friction_rev = friction_rev + 1
         WHERE ended_at IS NULL
           AND (@pid::text IS NULL OR project_id = @pid::text)
           AND COALESCE(last_seen_at, started_at) < (now() AT TIME ZONE 'utc') - make_interval(mins => @mins)

@@ -21,7 +21,7 @@ import '../widgets/world_map.dart';
 import '../widgets/sdk_health_card.dart';
 
 class OverviewScreen extends StatefulWidget {
-  const OverviewScreen({super.key, required this.projectId, this.initialPeriod = const PeriodFilter.days(7)});
+  const OverviewScreen({super.key, required this.projectId, this.initialPeriod = const PeriodFilter.days(1)});
 
   final String projectId;
   final PeriodFilter initialPeriod;
@@ -96,6 +96,12 @@ class _OverviewScreenState extends State<OverviewScreen> {
         ]);
         data = {...results[0] as Map<String, dynamic>, ...results[1] as Map<String, dynamic>};
         recent = (results[2] as List).cast<Map<String, dynamic>>().take(5).toList();
+      }
+      try {
+        final friction = await _api.fetchFriction(widget.projectId, period: _period);
+        data = {...data, 'frictionSessions': friction['frictionSessions'] ?? 0};
+      } catch (_) {
+        data = {...data, 'frictionSessions': data['frictionSessions'] ?? 0};
       }
       if (mounted) {
         setState(() {
@@ -206,6 +212,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
               StatCard(label: 'Peak error hour', value: formatHour(jsonInt(d['peakErrorHour'])), icon: Icons.warning_amber_outlined, color: AppTheme.warning, hint: '${d['peakErrorHourCount'] ?? 0} err'),
               StatCard(label: 'Logged-in users', value: '${d['uniqueUsers'] ?? d['uniqueUsersToday']}', icon: Icons.people_outline, color: AppTheme.success, delta: _delta('uniqueUsers'), hint: 'Excludes guest UUIDs', onTap: () => context.go(Uri(path: '/p/$pid/users', queryParameters: _period.toQuery()).toString())),
               StatCard(label: 'Sessions', value: '${d['completedSessions'] ?? 0}', icon: Icons.play_circle_outline, color: AppTheme.accentPurple, onTap: () => context.go(Uri(path: '/p/$pid/sessions', queryParameters: _period.toQuery()).toString())),
+              StatCard(label: 'Friction sessions', value: '${d['frictionSessions'] ?? 0}', icon: Icons.report_gmailerrorred_outlined, color: AppTheme.warning, onTap: () => context.go(Uri(path: '/p/$pid/friction', queryParameters: _period.toQuery()).toString())),
               StatCard(label: 'Crashes', value: '${d['crashes'] ?? d['crashesToday']}', icon: Icons.bolt, color: AppTheme.error, delta: _delta('crashes'), deltaGoodWhenDown: true, onTap: () => context.go(Uri(path: '/p/$pid/events', queryParameters: _period.mergeQuery({'type': 'crash'})).toString())),
               StatCard(label: 'Open issues', value: '${d['openIssues']}', icon: Icons.bug_report_outlined, color: AppTheme.accentPurple, onTap: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.toQuery()).toString())),
               if (d['latestRelease'] case final String rel)

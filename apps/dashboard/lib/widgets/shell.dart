@@ -8,6 +8,7 @@ import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/date_range.dart';
+import '../utils/project_nav.dart';
 import '../utils/responsive.dart';
 import 'dashboard_footer.dart';
 import 'scout_logo.dart';
@@ -31,26 +32,12 @@ class _DashboardShellState extends State<DashboardShell> {
   bool _wafVisible = true;
   bool _apiHitsVisible = false;
   String? _lastPath;
+  bool? _advancedOpenOverride;
 
-  List<(IconData, IconData, String, String)> _navItems() => [
-        (Icons.dashboard_outlined, Icons.dashboard, 'Overview', ''),
-        (Icons.people_outline, Icons.people, 'Logged-in users', '/users'),
-        (Icons.devices_outlined, Icons.devices, 'Devices', '/devices'),
-        (Icons.play_circle_outline, Icons.play_circle, 'Sessions', '/sessions'),
-        (Icons.insights_outlined, Icons.insights, 'Analytics', '/analytics'),
-        (Icons.inbox_outlined, Icons.inbox, 'Triage inbox', '/triage'),
-        (Icons.bug_report_outlined, Icons.bug_report, 'Issues', '/issues'),
-        (Icons.list_alt_outlined, Icons.list_alt, 'Events', '/events'),
-        (Icons.manage_search_outlined, Icons.manage_search, 'Advanced search', '/search'),
-        if (_wafVisible) (Icons.security_outlined, Icons.security, 'WAF rejects', '/waf'),
-        if (_apiHitsVisible) (Icons.query_stats_outlined, Icons.query_stats, 'API hits', '/api-hits'),
-        (Icons.public_outlined, Icons.public, 'Geography', '/geo'),
-        (Icons.terminal_outlined, Icons.terminal, 'UI errors', '/logs'),
-        (Icons.description_outlined, Icons.description, 'Reports', '/reports'),
-        (Icons.monitor_heart_outlined, Icons.monitor_heart, 'Server health', '/health-check'),
-        (Icons.notifications_outlined, Icons.notifications, 'Notifications', '/notifications'),
-        (Icons.tune_outlined, Icons.tune, 'Settings', '/settings'),
-      ];
+  List<ProjectNavItem> _navItems() => projectNavItems(
+        wafVisible: _wafVisible,
+        apiHitsVisible: _apiHitsVisible,
+      );
 
   @override
   void initState() {
@@ -125,13 +112,7 @@ class _DashboardShellState extends State<DashboardShell> {
   int _selectedIndex(BuildContext context) {
     final path = GoRouterState.of(context).uri.path;
     if (widget.projectId == null) return 0;
-    final items = _navItems();
-    for (var i = items.length - 1; i >= 0; i--) {
-      final suffix = items[i].$4;
-      if (suffix.isEmpty) continue;
-      if (path.contains(suffix)) return i;
-    }
-    return 0;
+    return projectNavIndexForPath(_navItems(), path);
   }
 
   String _locationFor(int i, BuildContext context) {
@@ -140,7 +121,7 @@ class _DashboardShellState extends State<DashboardShell> {
     if (id == null) return '/projects';
     final items = _navItems();
     if (i < 0 || i >= items.length) return '/projects';
-    final suffix = items[i].$4;
+    final suffix = items[i].suffix;
     final path = suffix.isEmpty ? '/p/$id' : '/p/$id$suffix';
     return Uri(path: path, queryParameters: periodQ).toString();
   }
@@ -183,32 +164,62 @@ class _DashboardShellState extends State<DashboardShell> {
     }
 
     final items = _navItems();
+    final advancedOpen =
+        _advancedOpenOverride ?? projectNavIsAdvanced(items, selected);
+    Widget tile(int i) => _NavTile(
+          icon: items[i].icon,
+          activeIcon: items[i].activeIcon,
+          label: items[i].label,
+          selected: selected == i,
+          extended: extended,
+          location: _locationFor(i, context),
+          onTap: () => _onNav(i, context),
+        );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(extended ? 16 : 12, 0, extended ? 16 : 12, 8),
-          child: Text(
-            'MONITORING',
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w700,
-              color: AppTheme.onSidebarMuted.withValues(alpha: 0.85),
-              letterSpacing: 1.1,
-            ),
-          ),
-        ),
         for (var i = 0; i < items.length; i++)
-          _NavTile(
-            icon: items[i].$1,
-            activeIcon: items[i].$2,
-            label: items[i].$3,
-            selected: selected == i,
-            extended: extended,
-            location: _locationFor(i, context),
-            onTap: () => _onNav(i, context),
-          ),
+          if (items[i].group == ProjectNavGroup.primary) tile(i),
+        _AdvancedToggle(
+          extended: extended,
+          expanded: advancedOpen,
+          selected: !advancedOpen && projectNavIsAdvanced(items, selected),
+          onTap: () => setState(() => _advancedOpenOverride = !advancedOpen),
+        ),
+        if (advancedOpen)
+          for (var i = 0; i < items.length; i++)
+            if (items[i].group == ProjectNavGroup.advanced) tile(i),
       ],
+    );
+  }
+
+  Widget _pinnedProjectNav(BuildContext context,
+      {required bool extended, required int selected}) {
+    if (widget.projectId == null) return const SizedBox.shrink();
+    final items = _navItems();
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AppTheme.sidebarBorder)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < items.length; i++)
+              if (items[i].group == ProjectNavGroup.footer)
+                _NavTile(
+                  icon: items[i].icon,
+                  activeIcon: items[i].activeIcon,
+                  label: items[i].label,
+                  selected: selected == i,
+                  extended: extended,
+                  location: _locationFor(i, context),
+                  onTap: () => _onNav(i, context),
+                ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -271,6 +282,9 @@ class _DashboardShellState extends State<DashboardShell> {
     DashboardScope.projectId = widget.projectId;
     final path = GoRouterState.of(context).uri.path;
     DashboardScope.route = path;
+    if (_lastPath != null && _lastPath != path) {
+      _advancedOpenOverride = null;
+    }
     if (_lastPath != null && _lastPath!.contains('/settings') && !path.contains('/settings')) {
       _refreshNavVisibility();
     }
@@ -329,9 +343,17 @@ class _DashboardShellState extends State<DashboardShell> {
                           ),
                         ),
                       Expanded(
-                          child: SingleChildScrollView(
-                              child: _sidebarNav(context,
-                                  extended: true, selected: selected))),
+                        child: Column(
+                          children: [
+                            Expanded(
+                                child: SingleChildScrollView(
+                                    child: _sidebarNav(context,
+                                        extended: true, selected: selected))),
+                            _pinnedProjectNav(context,
+                                extended: true, selected: selected),
+                          ],
+                        ),
+                      ),
                       _sidebarFooter(context, extended: true),
                     ],
                   ),
@@ -395,9 +417,17 @@ class _DashboardShellState extends State<DashboardShell> {
                     ),
                   ),
                 Expanded(
-                    child: SingleChildScrollView(
-                        child: _sidebarNav(context,
-                            extended: extended, selected: selected))),
+                  child: Column(
+                    children: [
+                      Expanded(
+                          child: SingleChildScrollView(
+                              child: _sidebarNav(context,
+                                  extended: extended, selected: selected))),
+                      _pinnedProjectNav(context,
+                          extended: extended, selected: selected),
+                    ],
+                  ),
+                ),
                 _sidebarFooter(context, extended: extended),
               ],
             ),
@@ -577,6 +607,74 @@ class _TopBar extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _AdvancedToggle extends StatelessWidget {
+  const _AdvancedToggle(
+      {required this.extended,
+      required this.expanded,
+      required this.selected,
+      required this.onTap});
+
+  final bool extended;
+  final bool expanded;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = selected ? AppTheme.sidebarActive : AppTheme.onSidebarMuted;
+    final tile = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        hoverColor: AppTheme.sidebarHover.withValues(alpha: 0.6),
+        child: Container(
+          margin:
+              EdgeInsets.symmetric(horizontal: extended ? 10 : 8, vertical: 2),
+          padding: EdgeInsets.symmetric(
+              horizontal: extended ? 12 : 0, vertical: 11),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppTheme.sidebarActive.withValues(alpha: 0.14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: selected
+                ? Border.all(color: AppTheme.sidebarActive.withValues(alpha: 0.35))
+                : null,
+          ),
+          child: Row(
+            mainAxisAlignment:
+                extended ? MainAxisAlignment.start : MainAxisAlignment.center,
+            children: [
+              Icon(expanded ? Icons.expand_less : Icons.layers_outlined,
+                  color: accent, size: 20),
+              if (extended) ...[
+                const SizedBox(width: 12),
+                Expanded(
+                    child: Text('Advanced',
+                        style: TextStyle(
+                            color: accent,
+                            fontSize: 13,
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.w500))),
+                Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                    color: accent, size: 18),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+    return Semantics(
+      container: true,
+      button: true,
+      expanded: expanded,
+      label: 'Advanced',
+      onTap: onTap,
+      child: extended ? tile : Tooltip(message: 'Advanced', child: tile),
     );
   }
 }

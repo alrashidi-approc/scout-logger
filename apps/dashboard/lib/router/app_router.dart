@@ -10,6 +10,7 @@ import '../screens/link_fallback_screen.dart';
 import '../screens/auth_screen.dart';
 import '../screens/event_detail_screen.dart';
 import '../screens/events_screen.dart';
+import '../screens/friction_screen.dart';
 import '../screens/advanced_search_screen.dart';
 import '../screens/issue_detail_screen.dart';
 import '../screens/issues_screen.dart';
@@ -144,7 +145,7 @@ GoRouter createRouter() {
               s,
               OverviewScreen(
                 projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters),
+                initialPeriod: PeriodFilter.parse(s.uri.queryParameters, defaultDays: 1),
               ),
             ),
           ),
@@ -152,7 +153,7 @@ GoRouter createRouter() {
             path: '/p/:projectId/stats',
             redirect: (_, state) {
               final q = state.uri.queryParameters;
-              final period = PeriodFilter.parse(q);
+              final period = PeriodFilter.parse(q, defaultDays: 1);
               return Uri(path: '/p/${state.pathParameters['projectId']}', queryParameters: period.toQuery()).toString();
             },
           ),
@@ -203,12 +204,23 @@ GoRouter createRouter() {
             ],
           ),
           GoRoute(
+            path: '/p/:projectId/friction',
+            pageBuilder: (c, s) => scoutPage(
+              s,
+              FrictionScreen(
+                projectId: s.pathParameters['projectId']!,
+                initialPeriod: PeriodFilter.parse(s.uri.queryParameters),
+              ),
+            ),
+          ),
+          GoRoute(
             path: '/p/:projectId/sessions',
             pageBuilder: (c, s) => scoutPage(
               s,
               SessionsScreen(
                 projectId: s.pathParameters['projectId']!,
                 initialPeriod: PeriodFilter.parse(s.uri.queryParameters),
+                frictionOnly: s.uri.queryParameters['friction'] == '1',
               ),
             ),
             routes: [

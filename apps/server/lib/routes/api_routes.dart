@@ -707,6 +707,15 @@ Handler apiRoutes(
     });
   });
 
+  router.get('/projects/<id>/analytics/friction', (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final friction = await analytics.frictionSummary(id, window: _window(request.url.queryParameters, defaultDays: 7));
+      return Response.ok(jsonEncode({'ok': true, 'friction': friction}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
   router.get('/projects/<id>/analytics/funnel', (Request request, String id) async {
     return _api(() async {
       final guard = await _projectGuard(request, id, authStore);
@@ -784,6 +793,7 @@ Handler apiRoutes(
         'endedAt': events.last['occurredAt'],
         'durationMs': null,
         'timeline': <Map<String, dynamic>>[],
+        'friction': <Map<String, dynamic>>[],
       };
       timeline['events'] = events;
       timeline['eventCount'] = events.length;

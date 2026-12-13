@@ -436,6 +436,13 @@ class ScoutApi {
     return routes.map((r) => r.toString()).toList();
   }
 
+  Future<Map<String, dynamic>> fetchFriction(String projectId, {PeriodFilter? period}) async {
+    final uri = _uri('/api/projects/$projectId/analytics/friction').replace(queryParameters: (period ?? const PeriodFilter.days(7)).toQuery());
+    final res = await _client.get(uri, headers: _headers);
+    _ok(res);
+    return jsonMap((jsonDecode(res.body) as Map)['friction']);
+  }
+
   Future<Map<String, dynamic>> fetchFunnel(String projectId, List<String> steps, {PeriodFilter? period}) async {
     final uri = _uri('/api/projects/$projectId/analytics/funnel').replace(queryParameters: {
       'steps': steps.join(','),

@@ -68,13 +68,13 @@ class MonitorScheduler {
 
     final envLabel = _envScopeLabel(t.environments);
     // Spikes: never use all environments — release/production only when '*' or empty.
-    final envFilter = _releaseEnvFilter(t.environments);
+    final envFilter = releaseEnvFilter(t.environments);
 
     final fired = <(String, String)>[]; // (metric, message)
     if (t.isAnomaly) {
       final w = await scout.windowedCounts(projectId, windowMinutes: t.windowMinutes, environments: envFilter);
-      _anomaly('error', w.errors, t, fired);
-      _anomaly('crash', w.crashes, t, fired);
+      anomaly('error', w.errors, t, fired);
+      anomaly('crash', w.crashes, t, fired);
     } else {
       final counts = await scout.incidentCounts(projectId, minutes: t.windowMinutes, environments: envFilter);
       if (t.errorCount > 0 && counts.errors >= t.errorCount) {
@@ -124,28 +124,6 @@ class MonitorScheduler {
         urgency: 'emergency',
       );
       await _fanOut(projectId, name, cfg, platform, t.channels, job, dedupMinutes: t.windowMinutes);
-    }
-  }
-
-  void _anomaly(String metric, List<int> counts, ThresholdConfig t, List<(String, String)> fired) {
-    final floor = metric == 'error' ? t.errorCount : t.crashCount;
-    if (floor <= 0 || counts.length < 4) return;
-    final current = counts.first;
-    if (current < floor) return;
-
-    final history = counts.sublist(1);
-    final mean = history.reduce((a, b) => a + b) / history.length;
-    final variance = history.map((c) => (c - mean) * (c - mean)).reduce((a, b) => a + b) / history.length;
-    final stddev = variance <= 0 ? 0.0 : math.sqrt(variance);
-    final limit = stddev == 0 ? mean : mean + t.sensitivity * stddev;
-
-    if (current > limit) {
-      final baseline = mean.toStringAsFixed(1);
-      fired.add((
-        metric,
-        '$current ${metric}s in the last ${t.windowMinutes} min — '
-            '${t.sensitivity.toStringAsFixed(0)}σ spike above baseline (~$baseline/window).'
-      ));
     }
   }
 
@@ -253,13 +231,36 @@ class MonitorScheduler {
   }
 }
 
+/// Spike vs history: floor, ≥4 windows, then current > mean (zero variance) or mean + k·σ.
+void anomaly(String metric, List<int> counts, ThresholdConfig t, List<(String, String)> fired) {
+  final floor = metric == 'error' ? t.errorCount : t.crashCount;
+  if (floor <= 0 || counts.length < 4) return;
+  final current = counts.first;
+  if (current < floor) return;
+
+  final history = counts.sublist(1);
+  final mean = history.reduce((a, b) => a + b) / history.length;
+  final variance = history.map((c) => (c - mean) * (c - mean)).reduce((a, b) => a + b) / history.length;
+  final stddev = variance <= 0 ? 0.0 : math.sqrt(variance);
+  final limit = stddev == 0 ? mean : mean + t.sensitivity * stddev;
+
+  if (current > limit) {
+    final baseline = mean.toStringAsFixed(1);
+    fired.add((
+      metric,
+      '$current ${metric}s in the last ${t.windowMinutes} min — '
+          '${t.sensitivity.toStringAsFixed(0)}σ spike above baseline (~$baseline/window).'
+    ));
+  }
+}
+
 String _envScopeLabel(List<String> environments) {
-  final filtered = _releaseEnvFilter(environments);
+  final filtered = releaseEnvFilter(environments);
   return filtered.join(', ');
 }
 
 /// Spike monitors only count release environments (production / prod / release).
-List<String> _releaseEnvFilter(List<String> environments) {
+List<String> releaseEnvFilter(List<String> environments) {
   const release = {'production', 'prod', 'release'};
   if (environments.isEmpty || environments.contains('*')) {
     return const ['production'];

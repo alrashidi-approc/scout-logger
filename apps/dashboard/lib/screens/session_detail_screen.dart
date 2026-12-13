@@ -8,6 +8,7 @@ import '../services/api_client.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
 import '../widgets/event_detail_widgets.dart';
+import '../utils/friction_view.dart';
 import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
@@ -102,6 +103,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     final s = _session!;
     final timeline = jsonListMaps(s['timeline']);
     final events = jsonListMaps(s['events']);
+    final friction = jsonListMaps(s['friction']);
     final started = DateTime.tryParse(s['startedAt'] as String? ?? '');
     final ended = DateTime.tryParse(s['endedAt'] as String? ?? '');
     final lastSeen = DateTime.tryParse(s['lastSeenAt'] as String? ?? '');
@@ -142,6 +144,32 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
               ),
             ),
           ),
+          if (friction.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('Friction', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                  const SizedBox(height: 8),
+                  const Text('Session-level technical friction derived from navigation and network events.', style: TextStyle(color: AppTheme.muted, fontSize: 13)),
+                  const SizedBox(height: 12),
+                  for (final signal in friction)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        [
+                          frictionKindLabel(signal['kind']?.toString()),
+                          if (signal['route'] != null) '${signal['route']}',
+                          if (signal['traceId'] != null) 'trace ${signal['traceId']}',
+                        ].join(' · '),
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                ]),
+              ),
+            ),
+          ],
           if (events.isNotEmpty) ...[
             const SizedBox(height: 16),
             Card(

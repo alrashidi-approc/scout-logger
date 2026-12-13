@@ -24,5 +24,6 @@ Domain terms for specs, tickets, and ADRs. Keep entries short.
 | **Emergency** | Highest urgency: new crash/crash regression, health-check fail/timeout, or spike over threshold (prod only) |
 | **Alert channel** | Slack, WhatsApp, or email sink; people are targeted by being on that channel (not by Scout roles in Phase 1) |
 | **Uptime monitor** | Light automatic URL ping every 10 minutes from Scout (not the full health script); downtime confirmed with 2m+4m retries before emergency alert; probe history retained ~30 days for shareable outage reports |
+| **Friction signal** | Session-level technical friction derived from screen trail / network events, or sent later by the SDK (`payload.friction`). Not an Issue by itself |
 
 Add terms when `/grill-with-docs` locks a new domain word.

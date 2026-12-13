@@ -298,7 +298,10 @@ class AnalyticsStore {
         FROM events
         WHERE project_id = @pid AND session_id = @sid
           AND $sqlHideSessionHeartbeat
-        ORDER BY jsonb_array_length(COALESCE(payload->'breadcrumbs', '[]'::jsonb)) DESC, occurred_at DESC
+        ORDER BY GREATEST(
+          CASE WHEN jsonb_typeof(payload->'breadcrumbs') = 'array' THEN jsonb_array_length(payload->'breadcrumbs') ELSE 0 END,
+          CASE WHEN jsonb_typeof(payload->'screenTrail') = 'array' THEN jsonb_array_length(payload->'screenTrail') ELSE 0 END
+        ) DESC, occurred_at DESC
         LIMIT 1
       '''),
       parameters: {'pid': projectId, 'sid': sessionId},
@@ -309,16 +312,251 @@ class AnalyticsStore {
       timeline = _mergeTrail(_jsonField(rows.first[0]), _jsonField(rows.first[1]));
     }
 
+    final endedAt = s[3] != null ? (s[3] as DateTime).toUtc().toIso8601String() : null;
+    final events = await _sessionFrictionEvents(conn, projectId, sessionId);
+    final frictionTrail = rows.isNotEmpty
+        ? _frictionTrail(_jsonField(rows.first[0]), _jsonField(rows.first[1]))
+        : timeline;
+    final friction = detectFrictionSignals(
+      sessionId: sessionId,
+      trail: frictionTrail,
+      events: events,
+      endedAt: endedAt,
+      slowThresholdMs: await _slowThresholdMs(conn, projectId),
+    );
+
     return {
       'id': s[0],
       'userId': s[1],
       'startedAt': (s[2] as DateTime).toUtc().toIso8601String(),
-      'endedAt': s[3] != null ? (s[3] as DateTime).toUtc().toIso8601String() : null,
+      'endedAt': endedAt,
       'durationMs': s[4],
       'lastSeenAt': s[5] != null ? (s[5] as DateTime).toUtc().toIso8601String() : null,
       'isActive': s[3] == null,
       'timeline': timeline,
+      'friction': [for (final signal in friction) signal.toJson()],
     };
+  }
+
+  Future<Map<String, dynamic>> frictionSummary(String projectId, {int days = 7, TimeWindow? window}) async {
+    final conn = await db.connect();
+    final w = window ?? TimeWindow.lastDays(days);
+    final slowThresholdMs = await _slowThresholdMs(conn, projectId);
+    final sessionRows = await conn.execute(
+      Sql.named('''
+        SELECT id, ended_at, friction_kinds, friction_signals, friction_stale, friction_threshold_ms
+        FROM app_sessions
+        WHERE project_id = @pid
+          AND (@since::timestamptz IS NULL OR started_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR started_at < @until::timestamptz)
+      '''),
+      parameters: {'pid': projectId, ...timeParams(w)},
+    );
+    if (sessionRows.isEmpty) {
+      return {'totalSessions': 0, 'frictionSessions': 0, 'byKind': <String, int>{}, 'sessions': <Map<String, dynamic>>[]};
+    }
+
+    final stored = {
+      for (final r in sessionRows)
+        r[0] as String: (
+          endedAt: r[1] == null ? null : (r[1] as DateTime).toUtc().toIso8601String(),
+          kinds: _stringList(r[2]),
+          signals: _signalMaps(r[3]),
+          stale: r[4] == true || r[5] != slowThresholdMs,
+        ),
+    };
+    final staleIds = [for (final e in stored.entries) if (e.value.stale) e.key];
+    final recomputed = staleIds.isEmpty
+        ? const <String, ({List<String> kinds, List<Map<String, dynamic>> signals})>{}
+        : await _recomputeSessionFriction(conn, projectId, staleIds, slowThresholdMs, {
+            for (final id in staleIds) id: stored[id]!.endedAt,
+          });
+
+    final sessions = <Map<String, dynamic>>[];
+    final byKind = <String, int>{};
+    for (final id in stored.keys) {
+      final row = recomputed[id];
+      final kinds = row?.kinds ?? stored[id]!.kinds;
+      final signals = row?.signals ?? stored[id]!.signals;
+      if (kinds.isEmpty) continue;
+      for (final kind in kinds) {
+        byKind[kind] = (byKind[kind] ?? 0) + 1;
+      }
+      sessions.add({'id': id, 'kinds': kinds, 'signals': signals});
+    }
+
+    return {
+      'totalSessions': stored.length,
+      'frictionSessions': sessions.length,
+      'byKind': byKind,
+      'sessions': sessions,
+    };
+  }
+
+  /// Newest stale sessions first. Returns how many rows were written.
+  Future<int> backfillSessionFriction({int limit = 80}) async {
+    final conn = await db.connect();
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT project_id, id, ended_at
+        FROM app_sessions
+        WHERE friction_stale
+        ORDER BY started_at DESC
+        LIMIT @lim
+      '''),
+      parameters: {'lim': limit.clamp(1, 200)},
+    );
+    if (rows.isEmpty) return 0;
+
+    final byProject = <String, List<({String id, String? endedAt})>>{};
+    for (final r in rows) {
+      byProject.putIfAbsent(r[0] as String, () => []).add((
+        id: r[1] as String,
+        endedAt: r[2] == null ? null : (r[2] as DateTime).toUtc().toIso8601String(),
+      ));
+    }
+    var written = 0;
+    for (final entry in byProject.entries) {
+      final threshold = await _slowThresholdMs(conn, entry.key);
+      final ids = [for (final s in entry.value) s.id];
+      final ended = {for (final s in entry.value) s.id: s.endedAt};
+      final computed = await _recomputeSessionFriction(conn, entry.key, ids, threshold, ended);
+      written += computed.length;
+    }
+    return written;
+  }
+
+  Future<Map<String, ({List<String> kinds, List<Map<String, dynamic>> signals})>> _recomputeSessionFriction(
+    Session conn,
+    String projectId,
+    List<String> ids,
+    int slowThresholdMs,
+    Map<String, String?> endedById,
+  ) async {
+    if (ids.isEmpty) return const {};
+    final revRows = await conn.execute(
+      Sql.named('SELECT id, friction_rev FROM app_sessions WHERE project_id = @pid AND id = ANY(@ids)'),
+      parameters: {'pid': projectId, 'ids': ids},
+    );
+    final revById = {for (final r in revRows) r[0] as String: r[1] as int};
+
+    final trailRows = await conn.execute(
+      Sql.named('''
+        SELECT DISTINCT ON (session_id) session_id, payload->'breadcrumbs' AS crumbs, payload->'screenTrail' AS trail
+        FROM events
+        WHERE project_id = @pid
+          AND session_id = ANY(@ids)
+          AND $sqlHideSessionHeartbeat
+        ORDER BY session_id, GREATEST(
+          CASE WHEN jsonb_typeof(payload->'breadcrumbs') = 'array' THEN jsonb_array_length(payload->'breadcrumbs') ELSE 0 END,
+          CASE WHEN jsonb_typeof(payload->'screenTrail') = 'array' THEN jsonb_array_length(payload->'screenTrail') ELSE 0 END
+        ) DESC, occurred_at DESC
+      '''),
+      parameters: {'pid': projectId, 'ids': ids},
+    );
+    final trailById = {
+      for (final r in trailRows) r[0] as String: _frictionTrail(_jsonField(r[1]), _jsonField(r[2])),
+    };
+
+    final eventRows = await conn.execute(
+      Sql.named('''
+        SELECT session_id, type, occurred_at, payload
+        FROM events
+        WHERE project_id = @pid
+          AND session_id = ANY(@ids)
+          AND $sqlHideSessionHeartbeat
+        ORDER BY session_id, occurred_at ASC
+      '''),
+      parameters: {'pid': projectId, 'ids': ids},
+    );
+    final eventsById = <String, List<Map<String, dynamic>>>{};
+    for (final r in eventRows) {
+      final sid = r[0] as String;
+      eventsById.putIfAbsent(sid, () => []).add({
+        'type': r[1],
+        'occurredAt': (r[2] as DateTime).toUtc().toIso8601String(),
+        'payload': _jsonField(r[3]) is Map ? Map<String, dynamic>.from(_jsonField(r[3]) as Map) : <String, dynamic>{},
+      });
+    }
+
+    final out = <String, ({List<String> kinds, List<Map<String, dynamic>> signals})>{};
+    for (final id in ids) {
+      final detected = detectFrictionSignals(
+        sessionId: id,
+        trail: trailById[id] ?? const [],
+        events: eventsById[id] ?? const [],
+        endedAt: endedById[id],
+        slowThresholdMs: slowThresholdMs,
+      );
+      final kinds = {for (final s in detected) s.kind}.toList()..sort();
+      final signals = [for (final s in detected) s.toJson()];
+      out[id] = (kinds: kinds, signals: signals);
+      final rev = revById[id];
+      if (rev == null) continue;
+      await conn.execute(
+        Sql.named('''
+          UPDATE app_sessions SET
+            friction_kinds = @kinds::text[],
+            friction_signals = @signals::jsonb,
+            friction_threshold_ms = @thr,
+            friction_stale = false
+          WHERE project_id = @pid AND id = @id AND friction_rev = @rev
+        '''),
+        parameters: {
+          'pid': projectId,
+          'id': id,
+          'rev': rev,
+          'kinds': kinds,
+          'signals': jsonEncode(signals),
+          'thr': slowThresholdMs,
+        },
+      );
+    }
+    return out;
+  }
+
+  List<String> _stringList(dynamic value) {
+    if (value is List) return [for (final v in value) v.toString()];
+    return const [];
+  }
+
+  List<Map<String, dynamic>> _signalMaps(dynamic value) {
+    final raw = _jsonField(value);
+    if (raw is! List) return const [];
+    return [
+      for (final item in raw)
+        if (item is Map) Map<String, dynamic>.from(item),
+    ];
+  }
+
+  Future<List<Map<String, dynamic>>> _sessionFrictionEvents(Session conn, String projectId, String sessionId) async {
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT type, occurred_at, payload
+        FROM events
+        WHERE project_id = @pid AND session_id = @sid AND $sqlHideSessionHeartbeat
+        ORDER BY occurred_at ASC
+      '''),
+      parameters: {'pid': projectId, 'sid': sessionId},
+    );
+    return [
+      for (final r in rows)
+        {
+          'type': r[0],
+          'occurredAt': (r[1] as DateTime).toUtc().toIso8601String(),
+          'payload': _jsonField(r[2]) is Map ? Map<String, dynamic>.from(_jsonField(r[2]) as Map) : <String, dynamic>{},
+        },
+    ];
+  }
+
+  Future<int> _slowThresholdMs(Session conn, String projectId) async {
+    final rows = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    final raw = rows.firstOrNull?[0];
+    final settings = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+    return ProjectRemoteConfig.fromSettings(settings).sdk.resolved().networkSlowThresholdMs ?? 3000;
   }
 
   bool _reachedStep(List<String> routes, List<String> steps, int target) {
@@ -338,6 +576,18 @@ class AnalyticsStore {
       for (final step in trail)
         if (step is Map && step['route'] != null) step['route'].toString(),
     ];
+  }
+
+  /// Prefer `screenTrail` so old and new SDKs keep the same navigation contract.
+  /// Fall back to the previous breadcrumb merge when a payload has no trail.
+  List<Map<String, dynamic>> _frictionTrail(dynamic crumbs, dynamic trail) {
+    if (trail is List && trail.isNotEmpty) {
+      return [
+        for (final step in trail)
+          if (step is Map) Map<String, dynamic>.from(step),
+      ];
+    }
+    return _mergeTrail(crumbs, trail);
   }
 
   List<Map<String, dynamic>> _mergeTrail(dynamic crumbs, dynamic trail) {
