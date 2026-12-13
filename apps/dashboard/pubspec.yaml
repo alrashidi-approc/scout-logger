@@ -1,7 +1,7 @@
 name: scout_dashboard
 description: Scout Logger — Flutter Web dashboard
 publish_to: none
-version: 0.1.1+73
+version: 0.1.1+75
 
 environment:
   sdk: ^3.5.0
@@ -23,6 +23,12 @@ dependencies:
   printing: ^5.13.0
   scout_models:
     path: ../../packages/scout_models
+
+# image 4.11.0 calls archive ZLibDecoder.decodeLazy, which needs archive >=4.4.
+# pdf 3.12.x (last on Dart 3.11) caps archive at <4.1.0. Pin until Flutter/Dart
+# allows pdf >=3.13.1.
+dependency_overrides:
+  image: 4.10.1
 
 dev_dependencies:
   flutter_test:

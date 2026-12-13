@@ -231,10 +231,44 @@ class Report {
         snapshotUrl: j['snapshotUrl'] as String?,
         goNoGo: j['goNoGo'] as String?,
       );
+
+  /// Markdown handoff for app teams (Improvement Report copy/paste).
+  String toMarkdownBacklog() {
+    final buf = StringBuffer()
+      ..writeln('# $projectName — improvement backlog')
+      ..writeln()
+      ..writeln('_${title}_ · ${from.toIso8601String().substring(0, 10)} → ${to.toIso8601String().substring(0, 10)}')
+      ..writeln();
+    for (final s in sections) {
+      buf.writeln('## ${s.title}');
+      buf.writeln();
+      for (final k in s.kpis) {
+        final delta = k.deltaPct == null
+            ? ''
+            : ' (${k.deltaPct! >= 0 ? '+' : ''}${k.deltaPct!.toStringAsFixed(0)}%)';
+        buf.writeln('- **${k.label}:** ${k.value}$delta');
+      }
+      if (s.kpis.isNotEmpty) buf.writeln();
+      for (final t in s.tables) {
+        buf.writeln('### ${t.title}');
+        buf.writeln();
+        if (t.columns.isNotEmpty) {
+          buf.writeln('| ${t.columns.join(' | ')} |');
+          buf.writeln('| ${t.columns.map((_) => '---').join(' | ')} |');
+        }
+        for (final r in t.rows) {
+          buf.writeln('| ${r.cells.join(' | ')} |');
+        }
+        buf.writeln();
+      }
+    }
+    return buf.toString().trim();
+  }
 }
 
 enum ReportType {
   executiveSummary('executive-summary', 'Executive Summary'),
+  improvement('improvement', 'Improvement Report'),
   release('release', 'Release Report');
 
   const ReportType(this.id, this.label);

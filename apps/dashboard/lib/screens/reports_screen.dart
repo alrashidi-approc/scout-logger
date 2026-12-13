@@ -6,6 +6,7 @@ import 'package:scout_models/scout_models.dart';
 import '../services/api_client.dart';
 import '../services/dashboard_log_service.dart';
 import '../services/screen_cache.dart';
+import '../utils/clipboard.dart';
 import '../utils/date_range.dart';
 import '../utils/report_pdf.dart';
 import '../utils/responsive.dart';
@@ -169,6 +170,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
           onPeriodTap: _openPeriodPicker,
           actions: [
             IconButton(onPressed: _load, icon: const Icon(Icons.refresh), tooltip: 'Refresh'),
+            if (report != null && _type == ReportType.improvement)
+              IconButton(
+                onPressed: () => copyWithFeedback(
+                  context,
+                  report.toMarkdownBacklog(),
+                  message: 'Improvement backlog copied',
+                ),
+                icon: const Icon(Icons.content_paste_go_outlined),
+                tooltip: 'Copy handoff markdown',
+              ),
             _pdfSplitButton(report),
           ],
         ),

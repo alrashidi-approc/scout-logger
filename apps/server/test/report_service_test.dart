@@ -84,4 +84,40 @@ void main() {
     expect(rows.first.cells[1], 'crash');
     expect(rows.map((r) => r.cells[1]).toList(), ['crash', 'error', 'network']);
   });
+
+  test('improvementPriority ranks crashes and fat errors above network', () {
+    expect(ReportService.improvementPriority('crash', 50), 'P0');
+    expect(ReportService.improvementPriority('crash', 10), 'P1');
+    expect(ReportService.improvementPriority('error', 500), 'P0');
+    expect(ReportService.improvementPriority('error', 50), 'P1');
+    expect(ReportService.improvementPriority('error', 5), 'P2');
+    expect(ReportService.improvementPriority('network', 50000), 'P2');
+  });
+
+  test('improvementBacklogRows puts P0 crashes first and parks network in appendix shape', () {
+    final backlog = ReportService.improvementBacklogRows([
+      {
+        'title': 'GET /app-version · Transport failure',
+        'type': 'network',
+        'count': 2800,
+        'version': '1.1.0',
+      },
+      {
+        'title': 'Null check operator used on a null value',
+        'type': 'crash',
+        'count': 24297,
+        'version': '1.1.0',
+      },
+      {
+        'title': 'Exception: ui_stuck_loading',
+        'type': 'error',
+        'count': 1176,
+        'version': '1.1.0',
+      },
+    ]);
+    expect(backlog.app.first.cells[0], 'P0');
+    expect(backlog.app.first.cells[1], contains('Null check'));
+    expect(backlog.app.map((r) => r.cells[2]), isNot(contains('network')));
+    expect(backlog.network.single.cells[2], 'network');
+  });
 }

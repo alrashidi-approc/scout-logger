@@ -37,5 +37,34 @@ void main() {
     expect(back.sections.single.charts.single.series.single.values, [1, 2]);
     expect(back.sections.single.tables.single.rows.single.cells, ['Crash A', '5']);
     expect(ReportType.fromId('release'), ReportType.release);
+    expect(ReportType.fromId('improvement'), ReportType.improvement);
+  });
+
+  test('toMarkdownBacklog renders priority table', () {
+    final report = Report(
+      type: ReportType.improvement.id,
+      title: 'Improvement Report · Engineering',
+      projectName: 'Egypt Consualte',
+      from: DateTime.utc(2026, 12, 1),
+      to: DateTime.utc(2026, 12, 10),
+      generatedAt: DateTime.utc(2026, 12, 10),
+      sections: const [
+        ReportSection(
+          title: 'App fix backlog',
+          tables: [
+            ReportTable(
+              title: 'Ranked defects',
+              columns: ['Priority', 'Signal', 'Type', 'Version', 'Events'],
+              rows: [
+                ReportTableRow(cells: ['P0', 'Null check', 'crash', '1.1.0', '24297']),
+              ],
+            ),
+          ],
+        ),
+      ],
+    );
+    final md = report.toMarkdownBacklog();
+    expect(md, contains('# Egypt Consualte — improvement backlog'));
+    expect(md, contains('| P0 | Null check | crash | 1.1.0 | 24297 |'));
   });
 }

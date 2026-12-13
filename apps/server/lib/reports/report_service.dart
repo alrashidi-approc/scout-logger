@@ -43,9 +43,11 @@ class ReportService {
 
     final verdict = _verdict(stats, digest);
     final highlights = _highlights(stats, digest, releases, audience, deliverySummary);
-    final sections = type == ReportType.release
-        ? _releaseSections(stats, digest, releases, audience, deliverySummary)
-        : _executiveSections(stats, digest, audience, deliverySummary);
+    final sections = switch (type) {
+      ReportType.release => _releaseSections(stats, digest, releases, audience, deliverySummary),
+      ReportType.improvement => _improvementSections(stats, digest, audience),
+      ReportType.executiveSummary => _executiveSections(stats, digest, audience, deliverySummary),
+    };
 
     return Report(
       type: type.id,
@@ -151,6 +153,51 @@ class ReportService {
       goNoGo: report.goNoGo,
       sections: sections,
     );
+  }
+
+  List<ReportSection> _improvementSections(
+    Map<String, dynamic> stats,
+    ({List<Map<String, dynamic>> issues, int regressions, int newIssues}) digest,
+    ReportAudience audience,
+  ) {
+    final deltas = (stats['deltas'] as Map?) ?? const {};
+    final backlog = improvementBacklogRows(digest.issues, limit: _issueLimit(audience));
+    final sections = <ReportSection>[
+      ReportSection(
+        title: 'Health snapshot',
+        kpis: [
+          ReportKpi(label: 'Error rate', value: _pct(stats['errorRatePct'])),
+          ReportKpi(label: 'Crash-free', value: _pct(stats['crashFreeRatePct'])),
+          ReportKpi(label: 'Errors', value: _int(stats['errors']), deltaPct: _d(deltas['errors'])),
+          ReportKpi(label: 'Crashes', value: _int(stats['crashes']), deltaPct: _d(deltas['crashes'])),
+          ReportKpi(label: 'Open issues', value: _int(stats['openIssues'])),
+          ReportKpi(label: 'New issues', value: '${digest.newIssues}'),
+        ],
+      ),
+      ReportSection(
+        title: 'App fix backlog',
+        tables: [
+          ReportTable(
+            title: 'Ranked defects for the app team (network parked below)',
+            columns: const ['Priority', 'Signal', 'Type', 'Version', 'Events'],
+            rows: backlog.app,
+          ),
+        ],
+      ),
+    ];
+    if (backlog.network.isNotEmpty) {
+      sections.add(ReportSection(
+        title: 'Network / ops appendix',
+        tables: [
+          ReportTable(
+            title: 'Connectivity & transport — soft-fail in app; not P0 product bugs',
+            columns: const ['Priority', 'Signal', 'Type', 'Version', 'Events'],
+            rows: backlog.network,
+          ),
+        ],
+      ));
+    }
+    return sections;
   }
 
   List<ReportSection> _executiveSections(
@@ -478,6 +525,55 @@ class ReportService {
       }
     }
     return buf.toString().trim();
+  }
+
+  /// P0–P2 for the Improvement Report app backlog.
+  static String improvementPriority(String type, int count) {
+    return switch (type) {
+      'crash' when count >= 50 => 'P0',
+      'crash' => 'P1',
+      'error' when count >= 500 => 'P0',
+      'error' when count >= 50 => 'P1',
+      'error' => 'P2',
+      _ => 'P2',
+    };
+  }
+
+  /// Split digest issues into app backlog vs network appendix (engineering ranking).
+  static ({List<ReportTableRow> app, List<ReportTableRow> network}) improvementBacklogRows(
+    List<Map<String, dynamic>> issues, {
+    int limit = 12,
+  }) {
+    final ranked = balancedTopIssues(issues, limit: 40, audience: ReportAudience.engineering);
+    final app = <ReportTableRow>[];
+    final network = <ReportTableRow>[];
+    for (final row in ranked) {
+      final type = row.cells.length > 1 ? row.cells[1] : '';
+      final events = int.tryParse(row.cells.length > 3 ? row.cells[3] : '') ?? 0;
+      final priority = improvementPriority(type, events);
+      final enriched = ReportTableRow(
+        cells: [priority, row.cells[0], type, row.cells.length > 2 ? row.cells[2] : '—', '$events'],
+        issueId: row.issueId,
+      );
+      if (type == 'network') {
+        network.add(enriched);
+      } else {
+        app.add(enriched);
+      }
+    }
+    int priRank(String p) => switch (p) {
+          'P0' => 0,
+          'P1' => 1,
+          _ => 2,
+        };
+    app.sort((a, b) {
+      final c = priRank(a.cells[0]).compareTo(priRank(b.cells[0]));
+      if (c != 0) return c;
+      final ae = int.tryParse(a.cells[4]) ?? 0;
+      final be = int.tryParse(b.cells[4]) ?? 0;
+      return be.compareTo(ae);
+    });
+    return (app: app.take(limit).toList(), network: network.take(8).toList());
   }
 
   /// Ranked top issues. Engineering prefers crashes/app errors over raw transport volume;
