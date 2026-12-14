@@ -78,6 +78,12 @@ List<ProjectNavItem> projectNavItems({
           suffix: '/triage',
           group: ProjectNavGroup.advanced),
       const ProjectNavItem(
+          icon: Icons.science_outlined,
+          activeIcon: Icons.science,
+          label: 'Problems',
+          suffix: '/problems',
+          group: ProjectNavGroup.advanced),
+      const ProjectNavItem(
           icon: Icons.manage_search_outlined,
           activeIcon: Icons.manage_search,
           label: 'Advanced search',

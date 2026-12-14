@@ -948,7 +948,7 @@ class NetworkReadablePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final readable = view.networkReadable;
-    if (readable.isEmpty) return const SizedBox.shrink();
+    if (readable.isEmpty && view.network.isEmpty) return const SizedBox.shrink();
 
     final fault = view.networkFault;
     final faultClass = fault?.faultClass.name ?? str(readable['faultClass']) ?? 'unknown';
@@ -1037,6 +1037,8 @@ class NetworkReadablePanel extends StatelessWidget {
                 ),
               ),
         ],
+        const SizedBox(height: 14),
+        ..._postmanFacts(view, readable),
         if (curl != null) ...[
           const SizedBox(height: 12),
           Align(
@@ -1050,6 +1052,99 @@ class NetworkReadablePanel extends StatelessWidget {
         ],
       ],
     );
+  }
+
+  static List<Widget> _postmanFacts(EventView view, Map readable) {
+    final network = view.network;
+    final failure = asMap(network['failure']);
+    final kind = str(readable['failureKind']) ?? str(failure['kind']) ?? inferNetworkFailureKind(network);
+    final status = int.tryParse('${network['statusCode'] ?? ''}');
+    final label = kind == null || kind.isEmpty
+        ? str(readable['failureLabel']) ?? str(readable['faultLabel'])
+        : networkFailureLabel(kind, statusCode: status, reason: str(failure['reason']));
+    final phase = str(failure['phase']);
+    final method = str(network['method']) ?? 'GET';
+    final url = str(network['url']) ?? str(network['path']) ?? '';
+    final host = str(failure['host']) ?? Uri.tryParse(url)?.host ?? '';
+    final route = str(asMap(readable['request'])['path']) ?? url;
+    final headers = asMap(failure['responseHeaders']).isNotEmpty
+        ? asMap(failure['responseHeaders'])
+        : asMap(asMap(network['response'])['headers']);
+    final body = asMap(network['response'])['body'] ?? network['responseBody'];
+    final failed = network['hasResponse'] != true || (status != null && status >= 400) || (str(network['error'])?.isNotEmpty ?? false);
+    final timings = asMap(failure['timings']);
+    final conn = asMap(failure['connectivity']);
+    final connectivity = str(conn['type']) ?? str(view.device['connectivity']);
+    final online = conn['isOnline'] ?? view.device['isOnline'];
+    final masked = network['bodyMasked'] == true || network['masked'] == true;
+    final facts = <(String, String)>[
+      ('Request', '$method $url'),
+      if (host.isNotEmpty) ('Host', host),
+      if (route.isNotEmpty) ('Route', route),
+      if (label != null && label.isNotEmpty) ('Status', phase == null || phase.isEmpty ? label : '$label · $phase'),
+      if (kind != null && kind.isNotEmpty) ('Failure', kind),
+      if (str(failure['exception']) != null) ('Exception', str(failure['exception'])!),
+      if (failure['osErrno'] != null) ('Errno', '${failure['osErrno']}${str(failure['osMessage']) == null ? '' : ' · ${failure['osMessage']}'}'),
+      if (headers.isNotEmpty) ('Headers', headers.entries.map((e) => '${e.key}: ${e.value}').join('\n')),
+      if (connectivity != null) ('Connectivity', '$connectivity${online == null ? '' : ' · online=$online'}'),
+    ];
+    return [
+      const Text('Network', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.muted)),
+      const SizedBox(height: 8),
+      if (label != null && label.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(color: AppTheme.error.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(6)),
+              child: Text(
+                phase == null || phase.isEmpty ? label : '$label · $phase',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppTheme.error),
+              ),
+            ),
+          ),
+        ),
+      for (final fact in facts)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            SizedBox(width: 96, child: Text(fact.$1, style: const TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w700))),
+            Expanded(child: SelectableText(fact.$2, style: const TextStyle(fontSize: 12, height: 1.4))),
+          ]),
+        ),
+      if (failed && body != null) ...[
+        Row(children: [
+          const Text('Body', style: TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w700)),
+          if (masked) ...[
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(color: AppTheme.warning.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(4)),
+              child: const Text('masked', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppTheme.warning)),
+            ),
+          ],
+        ]),
+        const SizedBox(height: 4),
+        SelectableText(_clipBody(body), style: const TextStyle(fontSize: 12, fontFamily: 'monospace', height: 1.4)),
+      ],
+      if (timings.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text(
+          [
+            for (final key in ['dnsMs', 'connectMs', 'tlsMs', 'ttfbMs', 'totalMs'])
+              if (timings[key] != null) '$key ${timings[key]}',
+          ].join(' · '),
+          style: const TextStyle(fontSize: 12, color: AppTheme.muted),
+        ),
+      ],
+    ];
+  }
+
+  static String _clipBody(Object body) {
+    final text = body is String ? body : body.toString();
+    return text.length <= 2048 ? text : '${text.substring(0, 2048)}…';
   }
 
   static IconData _outcomeIcon(String outcome) => switch (outcome) {

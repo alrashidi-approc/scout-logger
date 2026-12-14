@@ -97,6 +97,97 @@ void main() {
     expect(again.targets[1].lastStatus, 'down');
   });
 
+  test('legacy targets default expectedReachability to public', () {
+    final t = UptimeTarget.fromJson({'url': 'https://mobileserver.epa.gov.kw'});
+    expect(t.expectedReachability, kUptimeReachabilityPublic);
+    expect(t.note, isNull);
+  });
+
+  test('fromUrlsText keeps geo-restricted mark and note for the same url', () {
+    final prev = [
+      const UptimeTarget(
+        url: 'https://mobileserver.epa.gov.kw',
+        expectedReachability: kUptimeReachabilityGeoRestricted,
+        note: 'Kuwait-only',
+        lastStatus: 'probe_unreachable',
+      ),
+    ];
+    final cfg = UptimeMonitorConfig.fromUrlsText(
+      enabled: true,
+      text: 'https://mobileserver.epa.gov.kw\nhttps://public.example.com',
+      previous: prev,
+    );
+    expect(cfg.targets.first.expectedReachability, kUptimeReachabilityGeoRestricted);
+    expect(cfg.targets.first.note, 'Kuwait-only');
+    expect(cfg.targets.first.lastStatus, 'probe_unreachable');
+    expect(cfg.targets[1].expectedReachability, kUptimeReachabilityPublic);
+  });
+
+  test('probe_unreachable is not an alert and is not an outage', () {
+    expect(uptimeShouldAlert(previousStatus: 'confirming', newStatus: kUptimeStatusProbeUnreachable), isFalse);
+    expect(uptimeShouldAlert(previousStatus: 'ok', newStatus: kUptimeStatusProbeUnreachable), isFalse);
+    expect(
+      uptimeShouldStartConfirm(
+        previousStatus: kUptimeStatusProbeUnreachable,
+        reachable: false,
+        confirmInFlight: false,
+      ),
+      isFalse,
+    );
+    final samples = [
+      UptimeProbeSample(
+        url: 'https://mobileserver.epa.gov.kw',
+        status: kUptimeStatusProbeUnreachable,
+        checkedAt: DateTime.utc(2026, 12, 6, 10),
+      ),
+    ];
+    expect(collapseUptimeOutages(samples), isEmpty);
+    expect(uptimeStatusLabel(kUptimeStatusProbeUnreachable), contains('Unreachable from probe region'));
+  });
+
+  test('timeout + device successes stay probe-unreachable; no successes go down', () {
+    expect(
+      uptimeRegionAwareStatus(
+        probeStatus: 'timeout',
+        probeDetail: 'TimeoutException after 10s (no response from this server)',
+        expectedReachability: kUptimeReachabilityPublic,
+        deviceSuccessesLastHour: 500,
+        fallbackStatus: 'down',
+      ),
+      kUptimeStatusProbeUnreachable,
+    );
+    expect(
+      uptimeRegionAwareStatus(
+        probeStatus: 'timeout',
+        probeDetail: 'TimeoutException after 10s',
+        expectedReachability: kUptimeReachabilityPublic,
+        deviceSuccessesLastHour: 0,
+        fallbackStatus: 'down',
+      ),
+      'down',
+    );
+    expect(
+      uptimeRegionAwareStatus(
+        probeStatus: 'timeout',
+        probeDetail: 'Connection refused',
+        expectedReachability: kUptimeReachabilityGeoRestricted,
+        deviceSuccessesLastHour: 0,
+        fallbackStatus: 'down',
+      ),
+      kUptimeStatusProbeUnreachable,
+    );
+    expect(
+      uptimeRegionAwareStatus(
+        probeStatus: 'fail',
+        probeDetail: 'DNS failed: Failed host lookup',
+        expectedReachability: kUptimeReachabilityPublic,
+        deviceSuccessesLastHour: 500,
+        fallbackStatus: 'down',
+      ),
+      'down',
+    );
+  });
+
   test('collapseUptimeOutages merges consecutive unavailable probes', () {
     final samples = [
       UptimeProbeSample(

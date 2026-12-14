@@ -28,6 +28,9 @@ else
 fi
 
 WEB="${DASH}/build/web"
+if [[ -f "${DASH}/web/bootstrap.json" ]]; then
+  cp "${DASH}/web/bootstrap.json" "${WEB}/bootstrap.json"
+fi
 INDEX="${WEB}/index.html"
 BOOT="${WEB}/flutter_bootstrap.js"
 

@@ -19,7 +19,8 @@ Middleware corsMiddleware(ServerConfig config) => (Handler inner) {
           if (allow != null) 'Access-Control-Allow-Origin': allow,
           if (allow != null && allow != '*') 'Vary': 'Origin',
           'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Origin, Content-Type, Accept, Authorization, X-API-Key',
+          'Access-Control-Allow-Headers': 'Origin, Content-Type, Accept, Authorization, X-API-Key, If-None-Match',
+          'Access-Control-Expose-Headers': 'ETag',
         };
         if (request.method == 'OPTIONS') return Response.ok('', headers: headers);
         final response = await inner(request);
@@ -42,8 +43,14 @@ Response jsonOk(Object body, {int status = 200}) => Response(
       headers: {'Content-Type': 'application/json; charset=utf-8'},
     );
 
-Response jsonErr(String message, {int status = 400}) =>
-    Response(status, body: jsonEncode({'ok': false, 'error': message}), headers: {'Content-Type': 'application/json'});
+Response jsonErr(String message, {int status = 400}) => Response(
+      status,
+      body: jsonEncode({'ok': false, 'error': message}),
+      headers: {
+        'Content-Type': 'application/json',
+        if (status == 503) 'Retry-After': '30',
+      },
+    );
 
 const maxBodyBytes = 10 * 1024 * 1024;
 
@@ -73,6 +80,17 @@ String? remoteIp(Request request) {
   final info = request.context['shelf.io.connection_info'];
   if (info is HttpConnectionInfo) return info.remoteAddress.address;
   return null;
+}
+
+/// Client IP for rate limits. `CF-Connecting-IP` is used only with `cloudflare`
+/// and a loopback peer (cloudflared). Spoofed headers from other peers are ignored.
+String? clientIp(Request request, {String trustedProxy = ''}) {
+  final peer = remoteIp(request);
+  if (trustedProxy == 'cloudflare' && peer != null && (InternetAddress.tryParse(peer)?.isLoopback ?? false)) {
+    final cf = request.headers['cf-connecting-ip']?.trim();
+    if (cf != null && cf.isNotEmpty) return cf.split(',').first.trim();
+  }
+  return peer;
 }
 
 Map<String, String> headerMap(Request request) =>

@@ -27,6 +27,7 @@ class HealthCheckReportCard extends StatefulWidget {
         'ok' => AppTheme.success,
         'skipped' => AppTheme.muted,
         'timeout' => AppTheme.warning,
+        'probe_unreachable' => AppTheme.muted,
         _ => AppTheme.error,
       };
 
@@ -34,6 +35,7 @@ class HealthCheckReportCard extends StatefulWidget {
         'ok' => Icons.check_circle_outline,
         'skipped' => Icons.skip_next_outlined,
         'timeout' => Icons.schedule_outlined,
+        'probe_unreachable' => Icons.public_off_outlined,
         _ => Icons.error_outline,
       };
 
@@ -902,7 +904,7 @@ class _NetworkProbePanel extends StatelessWidget {
     final summary = probe['summary'] as String? ?? '';
     final hint = probe['hint'] as String?;
     final scoutHost = probe['scoutHost'] as String?;
-    final hasIssue = probes.any((p) => p['status'] != 'ok');
+    final hasIssue = probes.any((p) => p['status'] != 'ok' && p['status'] != 'probe_unreachable');
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -932,13 +934,14 @@ class _NetworkProbePanel extends StatelessWidget {
             const SizedBox(height: 12),
             ...probes.map((p) {
               final status = p['status'] as String? ?? 'fail';
-              final color = HealthCheckReportCard.statusColor(status == 'ok' ? 'ok' : status == 'timeout' ? 'timeout' : 'fail');
+              final mapped = status == 'ok' || status == 'timeout' || status == 'probe_unreachable' ? status : 'fail';
+              final color = HealthCheckReportCard.statusColor(mapped);
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(HealthCheckReportCard.statusIcon(status == 'ok' ? 'ok' : status == 'timeout' ? 'timeout' : 'fail'), size: 18, color: color),
+                    Icon(HealthCheckReportCard.statusIcon(mapped), size: 18, color: color),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Column(

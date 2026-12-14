@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:scout_models/scout_models.dart';
+
 const networkProbeTimeout = Duration(seconds: 10);
 
 /// Unique https origins found in a health-check script (config URLs, endpoint strings).
@@ -154,6 +156,44 @@ Future<Map<String, dynamic>> runNetworkProbe(String script) async {
         ? 'Timeouts from Scout but OK in the mobile app usually mean geo/IP firewall — this server may not be on an allowed network.'
         : null,
   };
+}
+
+/// Reclassify timeout/refused probes when devices reached the same host recently.
+Map<String, dynamic> applyProbeRegionAwareness(
+  Map<String, dynamic> probe, {
+  required Map<String, int> deviceSuccessesByHost,
+  Map<String, String> expectedReachabilityByHost = const {},
+}) {
+  final probes = (probe['probes'] as List?)
+          ?.whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList() ??
+      <Map<String, dynamic>>[];
+  var regionMiss = 0;
+  for (final row in probes) {
+    final host = (row['host']?.toString() ?? '').toLowerCase();
+    final status = row['status']?.toString();
+    if (status == 'ok') continue;
+    final next = uptimeRegionAwareStatus(
+      probeStatus: status,
+      probeDetail: row['detail']?.toString(),
+      expectedReachability: parseUptimeReachability(expectedReachabilityByHost[host]),
+      deviceSuccessesLastHour: deviceSuccessesByHost[host] ?? 0,
+      fallbackStatus: status ?? 'fail',
+    );
+    if (next != kUptimeStatusProbeUnreachable) continue;
+    regionMiss++;
+    row['status'] = kUptimeStatusProbeUnreachable;
+    row['detail'] = kUptimeProbeUnreachableLabel;
+  }
+  final out = Map<String, dynamic>.from(probe)..['probes'] = probes;
+  if (regionMiss > 0) {
+    out['hint'] =
+        'Unreachable from probe region (likely geo-restricted). Device traffic to the same host succeeded in the last hour.';
+    final ok = probes.where((p) => p['status'] == 'ok').length;
+    out['summary'] = '$ok/${probes.length} hosts reachable · $regionMiss unreachable from probe region';
+  }
+  return out;
 }
 
 Map<String, dynamic> mergeReportWithProbe(

@@ -45,7 +45,12 @@ class IssuesScreen extends StatefulWidget {
 }
 
 class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
+  static const _pageSize = 50;
+  final _scroll = ScrollController();
   List<Map<String, dynamic>> _issues = [];
+  String? _cursor;
+  bool _hasMore = false;
+  bool _loadingMore = false;
   bool _sortBySeverity = false;
 
   static const _sevRank = {'high': 0, 'medium': 1, 'low': 2};
@@ -93,7 +98,19 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     environment = widget.initialEnvironment;
     appVersion = widget.initialAppVersion;
     deviceName = widget.initialDeviceName;
+    _scroll.addListener(_onScroll);
     if (!_restore()) _load();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients || !_hasMore || _loadingMore || loading) return;
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) _loadMore();
   }
 
   bool _restore() {
@@ -102,12 +119,19 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     final issues = cached['issues'];
     if (issues is! List) return false;
     _issues = issues.cast<Map<String, dynamic>>();
+    _cursor = cached['cursor'] as String?;
+    _hasMore = cached['hasMore'] == true;
     restoreFacets(cached);
     return true;
   }
 
   @override
-  void writeCache() => ScreenCache.instance.write(_cacheKey, {'issues': _issues, ...facetCache});
+  void writeCache() => ScreenCache.instance.write(_cacheKey, {
+        'issues': _issues,
+        'cursor': _cursor,
+        'hasMore': _hasMore,
+        ...facetCache,
+      });
 
   void _syncUrl() {
     final q = <String, String>{};
@@ -123,7 +147,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
   }
 
   Future<void> _load() => loadList(
-        () => api.fetchIssues(
+        () => api.fetchIssuesPage(
           widget.projectId,
           type: _typeFilter,
           status: _statusFilter,
@@ -135,9 +159,46 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
           hideNoise: _hideNoise,
           byPriority: _byPriority,
           firstRelease: _firstRelease,
+          limit: _pageSize,
         ),
-        (issues) => _issues = issues,
+        (page) {
+          _issues = (page['issues'] as List).cast<Map<String, dynamic>>();
+          _hasMore = page['hasMore'] == true;
+          _cursor = page['nextCursor'] as String?;
+        },
       );
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore || _cursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await api.fetchIssuesPage(
+        widget.projectId,
+        type: _typeFilter,
+        status: _statusFilter,
+        period: period,
+        q: search.isEmpty ? null : search,
+        environment: environment,
+        appVersion: appVersion,
+        deviceName: deviceName,
+        hideNoise: _hideNoise,
+        byPriority: _byPriority,
+        firstRelease: _firstRelease,
+        limit: _pageSize,
+        cursor: _cursor,
+      );
+      if (!mounted) return;
+      setState(() {
+        _issues = [..._issues, ...(page['issues'] as List).cast<Map<String, dynamic>>()];
+        _hasMore = page['hasMore'] == true;
+        _cursor = page['nextCursor'] as String?;
+        _loadingMore = false;
+      });
+      writeCache();
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
 
   void _apply({
     String? type,
@@ -199,6 +260,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
       onRefresh: _load,
       child: CustomScrollView(
         key: PageStorageKey('issues-${widget.projectId}'),
+        controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
           SliverPadding(
@@ -256,11 +318,11 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
                         onSelected: (v) => _apply(byPriority: v),
                       ),
                       FilterChip(
-                        avatar: const Icon(Icons.volume_off_outlined, size: 16),
+                        avatar: const Icon(Icons.graphic_eq, size: 16),
                         label: const Text('Signal'),
                         selected: _hideNoise,
                         onSelected: (v) => _apply(hideNoise: v),
-                        tooltip: 'Hide noise-tagged issues (default on). Off = All.',
+                        tooltip: 'Hide noise, expected, and device-loop issues (default on). Off = All.',
                       ),
                       SizedBox(
                         width: 220,
@@ -310,6 +372,18 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
                     );
                   },
                   childCount: _issues.length,
+                ),
+              ),
+            ),
+          if (_hasMore)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: insets.copyWith(bottom: pad),
+                child: Center(
+                  child: TextButton(
+                    onPressed: _loadingMore ? null : _loadMore,
+                    child: Text(_loadingMore ? 'Loading…' : 'Load more'),
+                  ),
                 ),
               ),
             ),

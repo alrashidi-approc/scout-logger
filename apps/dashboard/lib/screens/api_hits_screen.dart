@@ -127,6 +127,7 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
     final totals = _data['totals'] is Map ? Map<String, dynamic>.from(_data['totals'] as Map) : const {};
     final hits = totals['hits'] as int? ?? 0;
     final errors = totals['errors'] as int? ?? 0;
+    final expected = totals['expected'] as int? ?? 0;
     final peak = series.fold<Map<String, dynamic>?>(
       null,
       (best, p) => (p['events'] as int? ?? 0) > (best?['events'] as int? ?? 0) ? p : best,
@@ -237,6 +238,12 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
                   icon: Icons.error_outline,
                   color: AppTheme.error,
                 ),
+                StatCard(
+                  label: 'Expected outcomes',
+                  value: fmt.format(expected),
+                  hint: 'Business results excluded from errors',
+                  icon: Icons.check_circle_outline,
+                ),
               ],
             ),
             const SizedBox(height: 20),
@@ -251,6 +258,22 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
                 title: 'Top endpoints',
                 subtitle: 'Success vs errors; numbers match the ranking below',
                 child: _TopEndpointsChart(endpoints: endpoints.take(10).toList()),
+              ),
+            ],
+            if (endpoints.any((e) => (e['expected'] as int? ?? 0) > 0)) ...[
+              const SizedBox(height: 16),
+              DashboardPanel(
+                title: 'Expected outcomes',
+                subtitle: 'Per route · not counted as errors',
+                child: RankList(
+                  items: [
+                    for (final e in endpoints)
+                      if ((e['expected'] as int? ?? 0) > 0) e,
+                  ],
+                  labelOf: (e) => '${e['key']}',
+                  countOf: (e) => e['expected'] as int? ?? 0,
+                  onTap: (e) => _apply(endpoint: '${e['key']}'),
+                ),
               ),
             ],
             const SizedBox(height: 16),

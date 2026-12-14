@@ -14,7 +14,7 @@ Future<void> main() async {
   if (db == null) return skipDbTests();
   final store = ScoutStore(db);
 
-  test('searchLogs matches raw event JSON', () async {
+  test('advanced search matches message, route, and user id', () async {
     await (await db.connect()).execute("INSERT INTO projects (id, name, slug) VALUES ('deep', 'deep', 'deep')");
     final now = DateTime.now().toUtc();
     await store.ingestBatch(projectId: 'deep', keyId: 'k', enrichment: const {}, events: [
@@ -24,7 +24,8 @@ Future<void> main() async {
         payload: {
           'message': 'POST /orders',
           'level': 'info',
-          'user': {'id': 'user-9', 'phone': '+966511122233'},
+          'user': {'id': 'user-9', 'phone': '+966511122233', 'email': 'alice@example.com'},
+          'screen': {'currentRoute': '/checkout'},
           'network': {
             'url': 'https://api.test/orders',
             'method': 'POST',
@@ -37,14 +38,18 @@ Future<void> main() async {
     ]);
 
     final window = TimeWindow.lastDays(7);
-    final request = await store.searchLogs('deep', q: 'ORD-7781-JSON', window: window);
-    final response = await store.searchLogs('deep', q: 'REF-4412-JSON', window: window);
+    final message = await store.searchLogs('deep', q: 'POST /orders', window: window);
+    final route = await store.searchLogs('deep', q: '/checkout', window: window);
+    final user = await store.searchLogs('deep', q: 'user-9', window: window);
+    final body = await store.searchLogs('deep', q: 'ORD-7781-JSON', window: window);
     final phone = await store.searchLogs('deep', q: '511122233', window: window);
     final miss = await store.searchLogs('deep', q: 'zzznomatch', window: window);
 
-    expect((request['events'] as List).single['matchSnippet'], contains('ORD-7781-JSON'));
-    expect((response['events'] as List).single['matchSnippet'], contains('REF-4412-JSON'));
-    expect((phone['events'] as List).single['matchSnippet'], contains('511122233'));
+    expect((message['events'] as List).single['matchSnippet'], contains('POST /orders'));
+    expect((route['events'] as List), isNotEmpty);
+    expect((user['events'] as List).single['userId'], 'user-9');
+    expect(body['events'], isEmpty);
+    expect(phone['events'], isEmpty);
     expect(miss['events'], isEmpty);
 
     final plan = await db.pool.runTx((tx) async {

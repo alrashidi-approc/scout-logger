@@ -1,3 +1,5 @@
+import 'network_failure.dart';
+
 /// How to treat a failed network call — for alerts, issues, and UX.
 ///
 /// - [critical] — engineering / infra (5xx, missing API, transport)
@@ -14,6 +16,8 @@ class NetworkFaultInfo {
     required this.alertWorthy,
     required this.issueWorthy,
     required this.operationalError,
+    this.failureKind,
+    this.failureLabel,
   });
 
   final NetworkFaultClass faultClass;
@@ -23,6 +27,20 @@ class NetworkFaultInfo {
   final bool alertWorthy;
   final bool issueWorthy;
   final bool operationalError;
+  final String? failureKind;
+  final String? failureLabel;
+
+  NetworkFaultInfo withFailure({String? failureKind, String? failureLabel, String? label}) => NetworkFaultInfo(
+        faultClass: faultClass,
+        kind: kind,
+        label: label ?? this.label,
+        actionHint: actionHint,
+        alertWorthy: alertWorthy,
+        issueWorthy: issueWorthy,
+        operationalError: operationalError,
+        failureKind: failureKind ?? this.failureKind,
+        failureLabel: failureLabel ?? this.failureLabel,
+      );
 
   Map<String, dynamic> toJson() => {
         'faultClass': faultClass.name,
@@ -32,6 +50,8 @@ class NetworkFaultInfo {
         'alertWorthy': alertWorthy,
         'issueWorthy': issueWorthy,
         'operationalError': operationalError,
+        if (failureKind != null) 'failureKind': failureKind,
+        if (failureLabel != null) 'failureLabel': failureLabel,
       };
 
   static const editableFaultClasses = [
@@ -56,6 +76,8 @@ class NetworkFaultInfo {
       alertWorthy: m['alertWorthy'] == true,
       issueWorthy: m['issueWorthy'] == true,
       operationalError: m['operationalError'] == true,
+      failureKind: m['failureKind']?.toString(),
+      failureLabel: m['failureLabel']?.toString(),
     );
   }
 }
@@ -196,150 +218,199 @@ NetworkFaultInfo classifyNetworkFault(
   final statusCode = int.tryParse('${network['statusCode'] ?? ''}');
   final hasResponse = network['hasResponse'] == true || statusCode != null;
   final error = network['error']?.toString();
-  final errorType = network['errorType']?.toString();
+  final failureKind = inferNetworkFailureKind(network);
+  final failure = network['failure'] is Map ? Map<String, dynamic>.from(network['failure'] as Map) : const <String, dynamic>{};
+  final reason = (failure['reason'] ?? network['reason'])?.toString();
+  final failureLabel = failureKind == null ? null : networkFailureLabel(failureKind, statusCode: statusCode, reason: reason);
 
   if (!hasResponse || (statusCode == null && error != null && error.isNotEmpty)) {
+    final conn = failure['connectivity'] is Map ? Map<String, dynamic>.from(failure['connectivity'] as Map) : const <String, dynamic>{};
+    final offline = conn['isOnline'] == false ||
+        conn['type']?.toString() == 'none' ||
+        network['deviceOnline'] == false ||
+        network['deviceConnectivity']?.toString() == 'none' ||
+        failureKind == 'device_offline';
+    if (offline) {
+      final kind = failureKind ?? 'device_offline';
+      return NetworkFaultInfo(
+        faultClass: NetworkFaultClass.user,
+        kind: 'transport',
+        label: 'Client offline',
+        actionHint: 'Device was offline — not a server incident.',
+        alertWorthy: false,
+        issueWorthy: false,
+        operationalError: false,
+        failureKind: kind == 'client_offline' ? 'device_offline' : kind,
+        failureLabel: 'Client offline',
+      );
+    }
+    final kind = failureKind ?? 'unknown';
+    final label = failureLabel ?? 'Transport failure';
+    if (isClientSideFailureKind(kind)) {
+      return NetworkFaultInfo(
+        faultClass: NetworkFaultClass.user,
+        kind: 'transport',
+        label: label,
+        actionHint: 'Client-side network condition — not a server incident.',
+        alertWorthy: false,
+        issueWorthy: false,
+        operationalError: false,
+        failureKind: kind,
+        failureLabel: label,
+      );
+    }
+    final config = kCriticalConfigFailureKinds.contains(kind);
     return NetworkFaultInfo(
       faultClass: NetworkFaultClass.critical,
       kind: 'transport',
-      label: 'Transport failure',
-      actionHint: 'No usable HTTP response — check connectivity, TLS, timeouts, or client config.',
+      label: kind == 'unknown' ? 'Transport failure' : label,
+      actionHint: config
+          ? 'DNS, TLS, or certificate problem — check host config and trust store.'
+          : 'No usable HTTP response — check connectivity, TLS, timeouts, or client config.',
       alertWorthy: true,
       issueWorthy: true,
       operationalError: true,
+      failureKind: kind,
+      failureLabel: kind == 'unknown' ? 'Transport failure' : label,
     );
   }
 
-  if (statusCode == null) {
-    return const NetworkFaultInfo(
+  NetworkFaultInfo httpFault() {
+    if (statusCode == null) {
+      return const NetworkFaultInfo(
+        faultClass: NetworkFaultClass.unknown,
+        kind: 'unknown',
+        label: 'Unknown outcome',
+        actionHint: 'Inspect request/response payload for status and error fields.',
+        alertWorthy: false,
+        issueWorthy: false,
+        operationalError: false,
+      );
+    }
+
+    if (statusCode < 400) {
+      return const NetworkFaultInfo(
+        faultClass: NetworkFaultClass.success,
+        kind: 'success',
+        label: 'Success',
+        actionHint: 'No action required.',
+        alertWorthy: false,
+        issueWorthy: false,
+        operationalError: false,
+      );
+    }
+
+    final override = faultOverrides?[statusCode];
+    if (override != null) return networkFaultInfoForClass(override, statusCode: statusCode);
+
+    if (statusCode >= 500) {
+      return NetworkFaultInfo(
+        faultClass: NetworkFaultClass.critical,
+        kind: 'server_error',
+        label: 'Server error',
+        actionHint: 'Backend failed — check server logs, deployment health, and dependencies.',
+        alertWorthy: true,
+        issueWorthy: true,
+        operationalError: true,
+      );
+    }
+
+    if (statusCode == 404) {
+      return const NetworkFaultInfo(
+        faultClass: NetworkFaultClass.critical,
+        kind: 'endpoint_missing',
+        label: 'API not found',
+        actionHint: 'Route or resource missing — fix client URL, API version, or register the endpoint.',
+        alertWorthy: true,
+        issueWorthy: true,
+        operationalError: true,
+      );
+    }
+
+    if (statusCode == 401) {
+      return const NetworkFaultInfo(
+        faultClass: NetworkFaultClass.auth,
+        kind: 'unauthorized',
+        label: 'Unauthorized',
+        actionHint: 'Usually handled in-app — refresh session, re-login, or fix auth headers.',
+        alertWorthy: false,
+        issueWorthy: false,
+        operationalError: false,
+      );
+    }
+
+    if (statusCode == 403) {
+      return const NetworkFaultInfo(
+        faultClass: NetworkFaultClass.auth,
+        kind: 'forbidden',
+        label: 'Forbidden',
+        actionHint: 'User lacks permission — verify roles, scopes, or account state in the app.',
+        alertWorthy: false,
+        issueWorthy: false,
+        operationalError: false,
+      );
+    }
+
+    if (statusCode == 422 || statusCode == 400 || statusCode == 413) {
+      return NetworkFaultInfo(
+        faultClass: NetworkFaultClass.user,
+        kind: statusCode == 422 ? 'validation' : 'bad_request',
+        label: statusCode == 422 ? 'Validation error' : 'Bad request',
+        actionHint: 'User input or request shape — show field errors; not a server incident.',
+        alertWorthy: false,
+        issueWorthy: false,
+        operationalError: false,
+      );
+    }
+
+    if (statusCode == 408 || statusCode == 504) {
+      return const NetworkFaultInfo(
+        faultClass: NetworkFaultClass.critical,
+        kind: 'timeout',
+        label: 'Timeout',
+        actionHint: 'Upstream or client timed out — check latency, retries, and gateway limits.',
+        alertWorthy: true,
+        issueWorthy: true,
+        operationalError: true,
+      );
+    }
+
+    if (statusCode == 429) {
+      return const NetworkFaultInfo(
+        faultClass: NetworkFaultClass.critical,
+        kind: 'rate_limited',
+        label: 'Rate limited',
+        actionHint: 'Too many requests — backoff, cache, or raise API limits.',
+        alertWorthy: true,
+        issueWorthy: true,
+        operationalError: true,
+      );
+    }
+
+    if (statusCode == 409) {
+      return const NetworkFaultInfo(
+        faultClass: NetworkFaultClass.user,
+        kind: 'conflict',
+        label: 'Conflict',
+        actionHint: 'Business rule conflict — guide the user to resolve state (duplicate, stale data).',
+        alertWorthy: false,
+        issueWorthy: false,
+        operationalError: false,
+      );
+    }
+
+    return NetworkFaultInfo(
       faultClass: NetworkFaultClass.unknown,
-      kind: 'unknown',
-      label: 'Unknown outcome',
-      actionHint: 'Inspect request/response payload for status and error fields.',
+      kind: 'client_error',
+      label: 'Client error ($statusCode)',
+      actionHint: 'Review API contract and client handling for HTTP $statusCode.',
       alertWorthy: false,
       issueWorthy: false,
       operationalError: false,
     );
   }
 
-  if (statusCode < 400) {
-    return const NetworkFaultInfo(
-      faultClass: NetworkFaultClass.success,
-      kind: 'success',
-      label: 'Success',
-      actionHint: 'No action required.',
-      alertWorthy: false,
-      issueWorthy: false,
-      operationalError: false,
-    );
-  }
-
-  final override = faultOverrides?[statusCode];
-  if (override != null) return networkFaultInfoForClass(override, statusCode: statusCode);
-
-  if (statusCode >= 500) {
-    return NetworkFaultInfo(
-      faultClass: NetworkFaultClass.critical,
-      kind: 'server_error',
-      label: 'Server error',
-      actionHint: 'Backend failed — check server logs, deployment health, and dependencies.',
-      alertWorthy: true,
-      issueWorthy: true,
-      operationalError: true,
-    );
-  }
-
-  if (statusCode == 404) {
-    return const NetworkFaultInfo(
-      faultClass: NetworkFaultClass.critical,
-      kind: 'endpoint_missing',
-      label: 'API not found',
-      actionHint: 'Route or resource missing — fix client URL, API version, or register the endpoint.',
-      alertWorthy: true,
-      issueWorthy: true,
-      operationalError: true,
-    );
-  }
-
-  if (statusCode == 401) {
-    return const NetworkFaultInfo(
-      faultClass: NetworkFaultClass.auth,
-      kind: 'unauthorized',
-      label: 'Unauthorized',
-      actionHint: 'Usually handled in-app — refresh session, re-login, or fix auth headers.',
-      alertWorthy: false,
-      issueWorthy: false,
-      operationalError: false,
-    );
-  }
-
-  if (statusCode == 403) {
-    return const NetworkFaultInfo(
-      faultClass: NetworkFaultClass.auth,
-      kind: 'forbidden',
-      label: 'Forbidden',
-      actionHint: 'User lacks permission — verify roles, scopes, or account state in the app.',
-      alertWorthy: false,
-      issueWorthy: false,
-      operationalError: false,
-    );
-  }
-
-  if (statusCode == 422 || statusCode == 400 || statusCode == 413) {
-    return NetworkFaultInfo(
-      faultClass: NetworkFaultClass.user,
-      kind: statusCode == 422 ? 'validation' : 'bad_request',
-      label: statusCode == 422 ? 'Validation error' : 'Bad request',
-      actionHint: 'User input or request shape — show field errors; not a server incident.',
-      alertWorthy: false,
-      issueWorthy: false,
-      operationalError: false,
-    );
-  }
-
-  if (statusCode == 408 || statusCode == 504) {
-    return const NetworkFaultInfo(
-      faultClass: NetworkFaultClass.critical,
-      kind: 'timeout',
-      label: 'Timeout',
-      actionHint: 'Upstream or client timed out — check latency, retries, and gateway limits.',
-      alertWorthy: true,
-      issueWorthy: true,
-      operationalError: true,
-    );
-  }
-
-  if (statusCode == 429) {
-    return const NetworkFaultInfo(
-      faultClass: NetworkFaultClass.critical,
-      kind: 'rate_limited',
-      label: 'Rate limited',
-      actionHint: 'Too many requests — backoff, cache, or raise API limits.',
-      alertWorthy: true,
-      issueWorthy: true,
-      operationalError: true,
-    );
-  }
-
-  if (statusCode == 409) {
-    return const NetworkFaultInfo(
-      faultClass: NetworkFaultClass.user,
-      kind: 'conflict',
-      label: 'Conflict',
-      actionHint: 'Business rule conflict — guide the user to resolve state (duplicate, stale data).',
-      alertWorthy: false,
-      issueWorthy: false,
-      operationalError: false,
-    );
-  }
-
-  return NetworkFaultInfo(
-    faultClass: NetworkFaultClass.unknown,
-    kind: 'client_error',
-    label: 'Client error ($statusCode)',
-    actionHint: 'Review API contract and client handling for HTTP $statusCode.',
-    alertWorthy: false,
-    issueWorthy: false,
-    operationalError: false,
-  );
+  final mapped = httpFault();
+  if (failureKind == null && failureLabel == null) return mapped;
+  return mapped.withFailure(failureKind: failureKind, failureLabel: failureLabel);
 }

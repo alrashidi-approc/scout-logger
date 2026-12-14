@@ -25,10 +25,15 @@ class DevicesScreen extends StatefulWidget {
 }
 
 class _DevicesScreenState extends State<DevicesScreen> {
+  static const _pageSize = 50;
   final _api = ScoutApi();
+  final _scroll = ScrollController();
   List<Map<String, dynamic>> _devices = [];
   bool _loading = true;
   bool _refreshing = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+  String? _cursor;
   bool _hasData = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
@@ -44,13 +49,34 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     if (!_restore()) _load();
   }
 
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients || !_hasMore || _loadingMore || _loading) return;
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) _loadMore();
+  }
+
   bool _restore() {
-    final cached = ScreenCache.instance.read<List<Map<String, dynamic>>>(_cacheKey);
-    if (cached == null) return false;
-    _devices = cached;
+    final cached = ScreenCache.instance.read<Object>(_cacheKey);
+    if (cached is List) {
+      _devices = cached.cast<Map<String, dynamic>>();
+    } else if (cached is Map) {
+      final devices = cached['devices'];
+      if (devices is! List) return false;
+      _devices = devices.cast<Map<String, dynamic>>();
+      _cursor = cached['cursor'] as String?;
+      _hasMore = cached['hasMore'] == true;
+    } else {
+      return false;
+    }
     _hasData = true;
     _loading = false;
     _refreshing = false;
@@ -77,8 +103,16 @@ class _DevicesScreenState extends State<DevicesScreen> {
       );
     });
     try {
-      final devices = await _api.fetchDevices(widget.projectId, period: _period, q: _search.isEmpty ? null : _search);
-      ScreenCache.instance.write(_cacheKey, devices);
+      final page = await _api.fetchDevicesPage(
+        widget.projectId,
+        period: _period,
+        limit: _pageSize,
+        q: _search.isEmpty ? null : _search,
+      );
+      final devices = (page['devices'] as List).cast<Map<String, dynamic>>();
+      _cursor = page['nextCursor'] as String?;
+      _hasMore = page['hasMore'] == true;
+      ScreenCache.instance.write(_cacheKey, {'devices': devices, 'cursor': _cursor, 'hasMore': _hasMore});
       if (mounted) setState(() {
         _devices = devices;
         _hasData = true;
@@ -112,6 +146,30 @@ class _DevicesScreenState extends State<DevicesScreen> {
       setState(() {});
     } else {
       _load();
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore || _cursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await _api.fetchDevicesPage(
+        widget.projectId,
+        period: _period,
+        limit: _pageSize,
+        q: _search.isEmpty ? null : _search,
+        cursor: _cursor,
+      );
+      if (!mounted) return;
+      setState(() {
+        _devices = [..._devices, ...(page['devices'] as List).cast<Map<String, dynamic>>()];
+        _hasMore = page['hasMore'] == true;
+        _cursor = page['nextCursor'] as String?;
+        _loadingMore = false;
+      });
+      ScreenCache.instance.write(_cacheKey, {'devices': _devices, 'cursor': _cursor, 'hasMore': _hasMore});
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -167,9 +225,20 @@ class _DevicesScreenState extends State<DevicesScreen> {
             onRefresh: _load,
             child: ListView.builder(
               key: PageStorageKey('devices-${widget.projectId}'),
+              controller: _scroll,
               padding: pageInsets(context, top: 12, bottom: pagePad(context)),
-              itemCount: _devices.length,
-              itemBuilder: (_, i) => _DeviceCard(device: _devices[i], onTap: () => _openDevice(_devices[i])),
+              itemCount: _devices.length + (_hasMore ? 1 : 0),
+              itemBuilder: (_, i) {
+                if (i >= _devices.length) {
+                  return Center(
+                    child: TextButton(
+                      onPressed: _loadingMore ? null : _loadMore,
+                      child: Text(_loadingMore ? 'Loading…' : 'Load more'),
+                    ),
+                  );
+                }
+                return _DeviceCard(device: _devices[i], onTap: () => _openDevice(_devices[i]));
+              },
             ),
           ),
         ),

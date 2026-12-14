@@ -32,11 +32,16 @@ class SessionsScreen extends StatefulWidget {
 }
 
 class _SessionsScreenState extends State<SessionsScreen> {
+  static const _pageSize = 50;
   final _api = ScoutApi();
+  final _scroll = ScrollController();
   List<Map<String, dynamic>> _sessions = [];
   Map<String, List<String>> _frictionKinds = {};
   bool _loading = true;
   bool _refreshing = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+  String? _cursor;
   bool _hasData = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
@@ -55,7 +60,19 @@ class _SessionsScreenState extends State<SessionsScreen> {
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     if (!_restore()) _load();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients || !_hasMore || _loadingMore || _loading) return;
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) _loadMore();
   }
 
   bool _restore() {
@@ -65,6 +82,8 @@ class _SessionsScreenState extends State<SessionsScreen> {
     final kinds = cached['frictionKinds'];
     if (sessions is! List || kinds is! Map) return false;
     _sessions = sessions.cast<Map<String, dynamic>>();
+    _cursor = cached['cursor'] as String?;
+    _hasMore = cached['hasMore'] == true;
     _frictionKinds = {
       for (final e in kinds.entries)
         e.key.toString(): (e.value as List).map((k) => k.toString()).toList(),
@@ -89,7 +108,10 @@ class _SessionsScreenState extends State<SessionsScreen> {
       );
     });
     try {
-      final sessions = await _api.fetchSessions(widget.projectId, period: _period, limit: 100);
+      final page = await _api.fetchSessionsPage(widget.projectId, period: _period, limit: _pageSize);
+      final sessions = (page['sessions'] as List).cast<Map<String, dynamic>>();
+      _hasMore = page['hasMore'] == true;
+      _cursor = page['nextCursor'] as String?;
       var kinds = <String, List<String>>{};
       try {
         final friction = await _api.fetchFriction(widget.projectId, period: _period);
@@ -100,7 +122,12 @@ class _SessionsScreenState extends State<SessionsScreen> {
           kinds[id] = [for (final k in (row['kinds'] as List? ?? const [])) k.toString()];
         }
       } catch (_) {}
-      ScreenCache.instance.write(_cacheKey, {'sessions': sessions, 'frictionKinds': kinds});
+      ScreenCache.instance.write(_cacheKey, {
+        'sessions': sessions,
+        'frictionKinds': kinds,
+        'cursor': _cursor,
+        'hasMore': _hasMore,
+      });
       if (mounted) setState(() {
         _sessions = sessions;
         _frictionKinds = kinds;
@@ -140,6 +167,30 @@ class _SessionsScreenState extends State<SessionsScreen> {
     return '${sec ~/ 60}m ${sec % 60}s';
   }
 
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore || _cursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await _api.fetchSessionsPage(widget.projectId, period: _period, limit: _pageSize, cursor: _cursor);
+      if (!mounted) return;
+      final more = (page['sessions'] as List).cast<Map<String, dynamic>>();
+      setState(() {
+        _sessions = [..._sessions, ...more];
+        _hasMore = page['hasMore'] == true;
+        _cursor = page['nextCursor'] as String?;
+        _loadingMore = false;
+      });
+      ScreenCache.instance.write(_cacheKey, {
+        'sessions': _sessions,
+        'frictionKinds': _frictionKinds,
+        'cursor': _cursor,
+        'hasMore': _hasMore,
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
   void _openPeriodPicker() => showPeriodPicker(context, current: _period, onSelected: _setPeriod);
 
   @override
@@ -176,9 +227,18 @@ class _SessionsScreenState extends State<SessionsScreen> {
             onRefresh: _load,
             child: ListView.builder(
               key: PageStorageKey('sessions-${widget.projectId}'),
+              controller: _scroll,
               padding: pageInsets(context, top: 12, bottom: pagePad(context)),
-              itemCount: _visibleSessions.length,
+              itemCount: _visibleSessions.length + (_hasMore ? 1 : 0),
               itemBuilder: (_, i) {
+                if (i >= _visibleSessions.length) {
+                  return Center(
+                    child: TextButton(
+                      onPressed: _loadingMore ? null : _loadMore,
+                      child: Text(_loadingMore ? 'Loading…' : 'Load more'),
+                    ),
+                  );
+                }
                 final s = _visibleSessions[i];
                 final started = DateTime.tryParse(s['startedAt'] as String? ?? '');
                 final open = s['isActive'] == true || s['endedAt'] == null;

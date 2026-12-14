@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:postgres/postgres.dart';
 import 'package:scout_server/config/env_file.dart';
+import 'package:scout_server/db/schema_requirements.dart';
 
 class DbConfig {
   DbConfig({
@@ -91,17 +92,38 @@ class ScoutDb {
 
   Future<void> ping() => pool.execute('SELECT 1');
 
-  /// Runs [body] with a 5s statement_timeout when [q] is a search, so a bad
-  /// search can't hold a dashboard connection for the pool's 30s.
+  SchemaRequirements? _schema;
+
+  Future<SchemaRequirements> ensureSchema({bool refresh = false}) async {
+    if (!refresh && _schema != null) return _schema!;
+    return _schema = await SchemaRequirements.load(this);
+  }
+
+  /// List/search reads run under a 5s statement_timeout so a bad query can't
+  /// hold a dashboard connection for the pool's 30s. [q] is unused.
   Future<T> search<T>(String? q, Future<T> Function(Session session) body) async {
-    if (q == null || q.isEmpty) return body(pool);
     try {
       return await pool.runTx((tx) async {
         await tx.execute("SET LOCAL statement_timeout = '5s'");
+        await tx.execute('SET LOCAL jit = off');
         return body(tx);
       });
     } on ServerException catch (e) {
       if (e.code == '57014') throw SearchTimeoutException();
+      rethrow;
+    }
+  }
+
+  /// Dashboard pages that scan a time window; 57014 becomes [PeriodTimeoutException].
+  Future<T> timed<T>(String timeout, Future<T> Function(Session session) body) async {
+    try {
+      return await pool.runTx((tx) async {
+        await tx.execute("SET LOCAL statement_timeout = '$timeout'");
+        await tx.execute('SET LOCAL jit = off');
+        return body(tx);
+      });
+    } on ServerException catch (e) {
+      if (e.code == '57014') throw PeriodTimeoutException();
       rethrow;
     }
   }
@@ -110,6 +132,11 @@ class ScoutDb {
 class SearchTimeoutException implements Exception {
   @override
   String toString() => 'Search timed out, narrow the period';
+}
+
+class PeriodTimeoutException implements Exception {
+  @override
+  String toString() => 'narrow the period';
 }
 
 class MigrationLockTimeoutException implements Exception {
@@ -124,7 +151,7 @@ class MigrationLockTimeoutException implements Exception {
 /// Runs on a dedicated connection so long migrations aren't cut by the pools'
 /// `statement_timeout`.
 ///
-/// `NNN_name.concurrent.sql` files (one `CREATE INDEX CONCURRENTLY` each) run
+/// `NNN_name.concurrent.sql` files (one CREATE/DROP INDEX CONCURRENTLY each) run
 /// only when [concurrent] is set (`bin/migrate.dart`); boot skips them so a long
 /// index build never blocks startup.
 Future<void> runMigrations(ScoutDb db, {bool concurrent = false, Directory? dir}) async {
@@ -199,10 +226,16 @@ Future<void> _migrate(Connection conn, Directory dir, {required bool concurrent}
 /// Outside a transaction (required by CONCURRENTLY). A failed build leaves an
 /// INVALID index that `IF NOT EXISTS` would later accept, so drop it and fail.
 Future<void> _migrateConcurrently(Connection conn, String name, String sql) async {
-  final index = RegExp(r'INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)', caseSensitive: false)
+  final drop = RegExp(r'DROP\s+INDEX\s+CONCURRENTLY\s+(?:IF\s+EXISTS\s+)?(\w+)', caseSensitive: false)
       .firstMatch(sql)
       ?.group(1);
-  if (index == null) throw StateError('$name: expected a single CREATE INDEX CONCURRENTLY statement');
+  final index = drop ??
+      RegExp(r'CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(\w+)', caseSensitive: false)
+          .firstMatch(sql)
+          ?.group(1);
+  if (index == null) {
+    throw StateError('$name: expected a single CREATE or DROP INDEX CONCURRENTLY statement');
+  }
   await conn.execute("SET lock_timeout = '5s'");
   await conn.execute('SET statement_timeout = 0');
   try {
@@ -212,6 +245,17 @@ Future<void> _migrateConcurrently(Connection conn, String name, String sql) asyn
     } catch (e) {
       error = e;
       if (!conn.isOpen) rethrow;
+    }
+    if (drop != null) {
+      final gone = await conn.execute(
+        Sql.named('SELECT to_regclass(@i)'),
+        parameters: {'i': index},
+      );
+      if (gone.first[0] != null) {
+        throw error ?? StateError('$name: index $index is still present');
+      }
+      if (error != null) throw error;
+      return;
     }
     final valid = await conn.execute(
       Sql.named('SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(@i)'),

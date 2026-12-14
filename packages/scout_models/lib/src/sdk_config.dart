@@ -14,10 +14,20 @@ class ProjectSdkConfig {
     this.networkLogScope,
     this.networkFaultByStatusCode,
     this.expectedNetworkResponses,
+    this.captureFailedBodies,
+    this.captureSuccessBodies,
+    this.maxFailedBodyBytes,
   });
 
   static const defaultEnabledLevels = ['error', 'info', 'warning', 'success'];
   static const defaultNetworkLogScope = 'all';
+
+  factory ProjectSdkConfig.privacyDefaults() => const ProjectSdkConfig(
+        networkLogScope: 'errorsAndSlow',
+        captureFailedBodies: true,
+        captureSuccessBodies: false,
+        maxFailedBodyBytes: 2048,
+      );
 
   final List<String>? enabledLevels;
   final bool? enableFlutterHooks;
@@ -28,6 +38,9 @@ class ProjectSdkConfig {
   final String? networkLogScope;
   final Map<int, String>? networkFaultByStatusCode;
   final List<ExpectedNetworkResponse>? expectedNetworkResponses;
+  final bool? captureFailedBodies;
+  final bool? captureSuccessBodies;
+  final int? maxFailedBodyBytes;
 
   factory ProjectSdkConfig.fromJson(Map<String, dynamic>? json) {
     if (json == null || json.isEmpty) return const ProjectSdkConfig();
@@ -44,6 +57,9 @@ class ProjectSdkConfig {
           : null,
       networkFaultByStatusCode: normalizeNetworkFaultByStatusCode(json['networkFaultByStatusCode']),
       expectedNetworkResponses: normalizeExpectedNetworkResponses(json['expectedNetworkResponses']),
+      captureFailedBodies: json['captureFailedBodies'] as bool?,
+      captureSuccessBodies: json['captureSuccessBodies'] as bool?,
+      maxFailedBodyBytes: _clampFailedBodyBytes(json['maxFailedBodyBytes']),
     );
   }
 
@@ -58,6 +74,9 @@ class ProjectSdkConfig {
         networkLogScope: normalizeNetworkLogScope(networkLogScope),
         networkFaultByStatusCode: normalizeNetworkFaultByStatusCode(networkFaultByStatusCode),
         expectedNetworkResponses: normalizeExpectedNetworkResponses(expectedNetworkResponses),
+        captureFailedBodies: captureFailedBodies ?? true,
+        captureSuccessBodies: captureSuccessBodies ?? false,
+        maxFailedBodyBytes: _clampFailedBodyBytes(maxFailedBodyBytes) ?? 2048,
       );
 
   ProjectSdkConfig mergePatch(Map<String, dynamic> patch) {
@@ -87,6 +106,11 @@ class ProjectSdkConfig {
       expectedNetworkResponses: m.containsKey('expectedNetworkResponses')
           ? normalizeExpectedNetworkResponses(m['expectedNetworkResponses'])
           : expectedNetworkResponses,
+      captureFailedBodies: m.containsKey('captureFailedBodies') ? m['captureFailedBodies'] as bool? : captureFailedBodies,
+      captureSuccessBodies:
+          m.containsKey('captureSuccessBodies') ? m['captureSuccessBodies'] as bool? : captureSuccessBodies,
+      maxFailedBodyBytes:
+          m.containsKey('maxFailedBodyBytes') ? _clampFailedBodyBytes(m['maxFailedBodyBytes']) : maxFailedBodyBytes,
     );
   }
 
@@ -104,6 +128,9 @@ class ProjectSdkConfig {
           },
         if (expectedNetworkResponses != null && expectedNetworkResponses!.isNotEmpty)
           'expectedNetworkResponses': expectedNetworkResponses!.map((e) => e.toJson()).toList(),
+        if (captureFailedBodies != null) 'captureFailedBodies': captureFailedBodies,
+        if (captureSuccessBodies != null) 'captureSuccessBodies': captureSuccessBodies,
+        if (maxFailedBodyBytes != null) 'maxFailedBodyBytes': maxFailedBodyBytes,
       };
 
   Map<String, dynamic> toClientJson() => resolved().toJson();
@@ -161,6 +188,12 @@ List<String> normalizeEnabledLevels(List<dynamic>? raw) {
   return ['error', 'info', 'warning', 'success'].where(picked.contains).toList();
 }
 
+int? _clampFailedBodyBytes(dynamic raw) {
+  final n = raw is int ? raw : int.tryParse('$raw');
+  if (n == null) return null;
+  return n.clamp(256, 8192);
+}
+
 int? clampSlowThreshold(dynamic raw) {
   if (raw == null) return null;
   final n = raw is int ? raw : int.tryParse(raw.toString());
@@ -191,7 +224,7 @@ List<int> normalizeStatusCodes(List<dynamic>? raw) {
   return codes.toList()..sort();
 }
 
-const kNetworkLogScopes = ['all', 'errorsOnly', 'slowOnly'];
+const kNetworkLogScopes = ['all', 'errorsOnly', 'slowOnly', 'errorsAndSlow'];
 
 /// Wire values: `all`, `errorsOnly`, `slowOnly`.
 String normalizeNetworkLogScope(dynamic raw) {
@@ -200,6 +233,7 @@ String normalizeNetworkLogScope(dynamic raw) {
   return switch (s) {
     'errors_only' || 'errorsOnly' => 'errorsOnly',
     'slow_only' || 'slowOnly' => 'slowOnly',
+    'errors_and_slow' || 'errorsAndSlow' => 'errorsAndSlow',
     'all' => 'all',
     _ => kNetworkLogScopes.contains(s) ? s : ProjectSdkConfig.defaultNetworkLogScope,
   };

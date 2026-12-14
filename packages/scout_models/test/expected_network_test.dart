@@ -125,6 +125,161 @@ void main() {
       expect(r['issueWorthy'], isTrue);
     });
 
+    test('outcomes 404+transport cover 404, timeout, and /:id/ route variant', () {
+      final rule = ExpectedNetworkResponse(
+        method: 'POST',
+        path: empCardPath,
+        statusCodes: const [404],
+        outcomes: const ['404', 'transport'],
+        label: 'Employee has no photo',
+      );
+      Map<String, dynamic> readable(Map<String, dynamic> network) =>
+          networkReadableFrom(network, expectedResponses: [rule]);
+
+      for (final network in [
+        {'method': 'POST', 'url': empCardPath, 'statusCode': 404, 'hasResponse': true},
+        {
+          'method': 'POST',
+          'url': empCardPath,
+          'hasResponse': false,
+          'errorType': 'connectionTimeout',
+          'error': 'connectionTimeout',
+        },
+        {'method': 'POST', 'url': '/:id$empCardPath', 'statusCode': 404, 'hasResponse': true},
+        {
+          'method': 'POST',
+          'url': 'https://h/123$empCardPath',
+          'hasResponse': false,
+          'errorType': 'connectionTimeout',
+        },
+      ]) {
+        final r = readable(network);
+        expect(r['faultKind'], 'expected', reason: '$network');
+        expect(r['issueWorthy'], isFalse);
+        expect(r['alertWorthy'], isFalse);
+        expect(r['operationalError'], isFalse);
+        expect(r['faultLabel'], contains('Employee has no photo'));
+      }
+
+      final server = readable({
+        'method': 'POST',
+        'url': empCardPath,
+        'statusCode': 500,
+        'hasResponse': true,
+      });
+      expect(server['faultKind'], 'server_error');
+      expect(server['faultClass'], 'critical');
+      expect(server['issueWorthy'], isTrue);
+    });
+
+    test('legacy 404-only rules still skip transport', () {
+      final r = networkReadableFrom(
+        {
+          'method': 'POST',
+          'url': empCardPath,
+          'hasResponse': false,
+          'errorType': 'connectionTimeout',
+        },
+        expectedResponses: [empCardRule],
+      );
+      expect(r['faultKind'], 'transport');
+      expect(r['issueWorthy'], isTrue);
+    });
+
+    test('outcomes can target failure kinds such as receive_timeout', () {
+      final rule = ExpectedNetworkResponse(
+        method: 'POST',
+        path: '/EPAMobileAppServices/resources/empCardImageM',
+        outcomes: const ['404', 'receive_timeout'],
+        label: 'no photo yet',
+      );
+      expect(
+        networkReadableFrom(
+          {
+            'method': 'POST',
+            'url': '/EPAMobileAppServices/resources/empCardImageM',
+            'statusCode': 404,
+            'hasResponse': true,
+          },
+          expectedResponses: [rule],
+        )['faultKind'],
+        'expected',
+      );
+      expect(
+        networkReadableFrom(
+          {
+            'method': 'POST',
+            'url': '/EPAMobileAppServices/resources/empCardImageM',
+            'hasResponse': false,
+            'errorType': 'receiveTimeout',
+          },
+          expectedResponses: [rule],
+        )['faultKind'],
+        'expected',
+      );
+      expect(
+        networkReadableFrom(
+          {
+            'method': 'POST',
+            'url': '/EPAMobileAppServices/resources/empCardImageM',
+            'hasResponse': false,
+            'error': 'Connection refused',
+          },
+          expectedResponses: [rule],
+        )['faultKind'],
+        isNot('expected'),
+      );
+      expect(ExpectedNetworkResponse.fromJson(rule.toJson()).outcomes, containsAll(['404', 'receive_timeout']));
+    });
+
+    test('timeout outcome matches HTTP 504 and receiveTimeout, not a generic drop', () {
+      final rule = ExpectedNetworkResponse(
+        method: 'GET',
+        path: '/pay',
+        outcomes: const ['timeout'],
+        label: 'Payment timed out',
+      );
+      expect(
+        networkReadableFrom(
+          {'method': 'GET', 'url': '/pay', 'statusCode': 504, 'hasResponse': true},
+          expectedResponses: [rule],
+        )['faultKind'],
+        'expected',
+      );
+      expect(
+        networkReadableFrom(
+          {'method': 'GET', 'url': '/pay', 'hasResponse': false, 'errorType': 'receiveTimeout'},
+          expectedResponses: [rule],
+        )['faultKind'],
+        'expected',
+      );
+      expect(
+        networkReadableFrom(
+          {'method': 'GET', 'url': '/pay', 'hasResponse': false, 'errorType': 'connectionError'},
+          expectedResponses: [rule],
+        )['faultKind'],
+        'transport',
+      );
+    });
+
+    test('any outcome matches failures but not HTTP 200', () {
+      final rule = ExpectedNetworkResponse(method: 'GET', path: '/x', outcomes: const ['any']);
+      expect(
+        networkReadableFrom(
+          {'method': 'GET', 'url': '/x', 'statusCode': 500, 'hasResponse': true},
+          expectedResponses: [rule],
+        )['faultKind'],
+        'expected',
+      );
+      expect(
+        networkReadableFrom(
+          {'method': 'GET', 'url': '/x', 'statusCode': 200, 'hasResponse': true},
+          expectedResponses: [rule],
+        )['faultKind'],
+        'success',
+      );
+    });
+
     test('expected rule overrides client-supplied readable fault', () {
       final r = networkReadableFrom(
         {
@@ -169,5 +324,41 @@ void main() {
       final twice = upsertExpectedNetworkResponse(once, empCardRule);
       expect(twice, hasLength(1));
     });
+
+    test('round-trips outcomes and label', () {
+      final sdk = ProjectSdkConfig(
+        expectedNetworkResponses: [
+          ExpectedNetworkResponse(
+            method: 'POST',
+            path: empCardPath,
+            statusCodes: const [404],
+            outcomes: const ['404', 'transport'],
+            label: 'Employee has no photo',
+          ),
+        ],
+      );
+      final parsed = ProjectSdkConfig.fromJson(sdk.toJson());
+      expect(parsed.expectedNetworkRules.single.outcomes, ['404', 'transport']);
+      expect(parsed.expectedNetworkRules.single.label, 'Employee has no photo');
+    });
+  });
+
+  test('404 in Critical is overridden by expected-404 rules', () {
+    final n = expected404OverrideRouteCount(
+      [
+        ExpectedNetworkResponse(method: 'POST', path: empCardPath, outcomes: const ['404', 'transport']),
+        ExpectedNetworkResponse(method: 'GET', path: '/other', statusCodes: const [404]),
+        ExpectedNetworkResponse(method: 'GET', path: '/ok', outcomes: const ['transport']),
+      ],
+      faultOverrides: {404: NetworkFaultClass.critical},
+    );
+    expect(n, 2);
+    expect(
+      expected404OverrideRouteCount(
+        [ExpectedNetworkResponse(method: 'POST', path: empCardPath, statusCodes: const [404])],
+        faultOverrides: {404: NetworkFaultClass.user},
+      ),
+      0,
+    );
   });
 }

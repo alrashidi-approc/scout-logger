@@ -133,6 +133,15 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
   String _urlsTextFromUptime(Map<String, dynamic>? uptime) =>
       UptimeMonitorConfig.fromJson(uptime).urlsText;
 
+  List<Map<String, dynamic>> _targetsPayload() {
+    final cfg = UptimeMonitorConfig.fromUrlsText(
+      enabled: _uptimeEnabled,
+      text: _uptimeUrlCtrl.text,
+      previous: UptimeMonitorConfig.fromJson(_uptime).targets,
+    );
+    return [for (final t in cfg.targets) t.toJson()];
+  }
+
   @override
   void initState() {
     super.initState();
@@ -194,6 +203,7 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
         widget.projectId,
         enabled: _uptimeEnabled,
         urlsText: _uptimeUrlCtrl.text,
+        targets: _targetsPayload(),
       );
       if (!mounted) return;
       setState(() {
@@ -223,6 +233,7 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
         widget.projectId,
         enabled: _uptimeEnabled,
         urlsText: _uptimeUrlCtrl.text,
+        targets: _targetsPayload(),
       );
       final result = await _api.checkHealthCheckUptime(widget.projectId);
       if (!mounted) return;
@@ -243,11 +254,13 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
       }
       final msg = statuses.contains('down')
           ? 'Server unreachable — emergency alert after confirm retries'
-          : statuses.contains('confirming')
-              ? 'Unreachable — confirming with retries before alert'
-              : statuses.isNotEmpty && statuses.every((s) => s == 'ok')
-                  ? 'Server reachable'
-                  : 'Uptime check finished';
+          : statuses.contains('probe_unreachable')
+              ? 'Unreachable from probe region (likely geo-restricted) — no emergency'
+              : statuses.contains('confirming')
+                  ? 'Unreachable — confirming with retries before alert'
+                  : statuses.isNotEmpty && statuses.every((s) => s == 'ok' || s == 'disabled')
+                      ? 'Server reachable'
+                      : 'Uptime check finished';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       try {
         final history = await _api.fetchUptimeHistory(widget.projectId);
@@ -384,6 +397,19 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
             onEnabled: (v) => setState(() => _uptimeEnabled = v),
             onSave: _saveUptime,
             onCheckNow: _checkUptimeNow,
+            onReachability: (url, reachability) {
+              final cfg = UptimeMonitorConfig.fromJson(_uptime);
+              setState(() {
+                _uptime = cfg
+                    .copyWith(targets: [
+                      for (final t in cfg.targets)
+                        t.url.trim() == url.trim()
+                            ? t.copyWith(expectedReachability: reachability)
+                            : t,
+                    ])
+                    .toJson();
+              });
+            },
           ),
           if (_uptimeEnabled && _uptimeHistory != null) ...[
             const SizedBox(height: 16),
@@ -604,6 +630,7 @@ class _UptimeCard extends StatelessWidget {
     required this.onEnabled,
     required this.onSave,
     required this.onCheckNow,
+    required this.onReachability,
   });
 
   final bool enabled;
@@ -615,6 +642,7 @@ class _UptimeCard extends StatelessWidget {
   final ValueChanged<bool> onEnabled;
   final VoidCallback onSave;
   final VoidCallback onCheckNow;
+  final void Function(String url, String reachability) onReachability;
 
   @override
   Widget build(BuildContext context) {
@@ -665,13 +693,19 @@ class _UptimeCard extends StatelessWidget {
               keyboardType: TextInputType.url,
               autocorrect: false,
             ),
-            if (targets.any((t) => t['lastStatus'] != null)) ...[
+            if (targets.isNotEmpty) ...[
               const SizedBox(height: 12),
-              for (final t in targets)
+              for (final t in targets) ...[
+                _UptimeReachabilityRow(
+                  target: t,
+                  onChanged: (v) => onReachability(t['url']?.toString() ?? '', v),
+                ),
                 if (t['lastStatus'] != null) ...[
-                  _UptimeStatusRow(target: t),
                   const SizedBox(height: 8),
+                  _UptimeStatusRow(target: t),
                 ],
+                const SizedBox(height: 8),
+              ],
             ] else
               const SizedBox(height: 12),
             Wrap(
@@ -708,6 +742,37 @@ class _UptimeCard extends StatelessWidget {
   }
 }
 
+class _UptimeReachabilityRow extends StatelessWidget {
+  const _UptimeReachabilityRow({required this.target, required this.onChanged});
+
+  final Map<String, dynamic> target;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = target['url']?.toString() ?? '';
+    final value = parseUptimeReachability(target['expectedReachability']);
+    return Row(
+      children: [
+        Expanded(
+          child: Text(url, style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+        ),
+        DropdownButton<String>(
+          value: value,
+          items: const [
+            DropdownMenuItem(value: kUptimeReachabilityPublic, child: Text('Public')),
+            DropdownMenuItem(value: kUptimeReachabilityGeoRestricted, child: Text('Geo-restricted')),
+            DropdownMenuItem(value: kUptimeReachabilityDisabled, child: Text('Disabled')),
+          ],
+          onChanged: (v) {
+            if (v != null) onChanged(v);
+          },
+        ),
+      ],
+    );
+  }
+}
+
 class _UptimeStatusRow extends StatelessWidget {
   const _UptimeStatusRow({required this.target});
 
@@ -719,24 +784,21 @@ class _UptimeStatusRow extends StatelessWidget {
     final ok = status == 'ok';
     final down = status == 'down';
     final confirming = status == 'confirming';
+    final grey = status == kUptimeStatusProbeUnreachable || status == 'disabled';
     final color = ok
         ? AppTheme.success
         : down
             ? AppTheme.error
             : confirming
                 ? AppTheme.warning
-                : AppTheme.muted;
+                : grey
+                    ? AppTheme.muted
+                    : AppTheme.muted;
     final url = target['url']?.toString() ?? '';
     final detail = target['lastDetail']?.toString();
     final checkedAt = target['lastCheckedAt']?.toString();
     final latency = target['lastLatencyMs'];
-    final label = down
-        ? 'DOWN'
-        : ok
-            ? 'OK'
-            : confirming
-                ? 'CONFIRMING'
-                : status.toUpperCase();
+    final label = uptimeStatusLabel(status);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(12),
@@ -755,6 +817,11 @@ class _UptimeStatusRow extends StatelessWidget {
           if (confirming)
             const Text(
               'Failed once — rechecking in 2m then 4m before alerting',
+              style: TextStyle(fontSize: 12),
+            ),
+          if (status == kUptimeStatusProbeUnreachable)
+            const Text(
+              'Probe cannot reach this host; devices still can. No emergency alert.',
               style: TextStyle(fontSize: 12),
             ),
           if (detail != null)

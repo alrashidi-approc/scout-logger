@@ -23,7 +23,7 @@ class IssueSignalsScheduler {
     if (_running) return;
     _running = true;
     try {
-      await store.refreshIssueSignals();
+      await store.withJobLock('issue-signals', store.refreshIssueSignals);
     } catch (e, st) {
       stderr.writeln('issue signals error: $e\n$st');
     } finally {

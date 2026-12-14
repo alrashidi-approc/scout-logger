@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly Scout Logger Postgres dump
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+Persistent=true
+Unit=scout-backup.service
+
+[Install]
+WantedBy=timers.target

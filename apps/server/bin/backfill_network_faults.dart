@@ -5,6 +5,7 @@ import 'package:postgres/postgres.dart';
 import 'package:scout_models/scout_models.dart';
 import 'package:scout_server/config/server_config.dart';
 import 'package:scout_server/db/scout_db.dart';
+import 'package:scout_server/util/event_filters.dart';
 import 'package:scout_server/util/event_search_text.dart';
 
 /// One-shot: compute `network.readable.fault` for historical network events
@@ -17,6 +18,13 @@ Future<void> main(List<String> args) async {
     final db = ScoutDb(config.dbConfig);
     await db.ping();
     final conn = await db.connect();
+    final payload = sqlFullPayload(details: config.payloadSplit);
+    final detailsConflict = (await conn.execute(
+          "SELECT 1 FROM pg_partitioned_table t JOIN pg_class c ON c.oid = t.partrelid WHERE c.relname = 'event_details'",
+        ))
+            .isNotEmpty
+        ? '(event_id, received_at)'
+        : '(event_id)';
 
     final overridesByProject = await _loadOverrides(conn);
     stdout.writeln('Loaded fault overrides for ${overridesByProject.length} project(s).');
@@ -25,10 +33,10 @@ Future<void> main(List<String> args) async {
     while (true) {
       final rows = await conn.execute(
         Sql.named('''
-          SELECT id, project_id, payload FROM events
+          SELECT id, project_id, $payload FROM events
           WHERE type = 'network'
-            AND payload->'network' IS NOT NULL
-            AND (payload->'network'->'readable'->'fault') IS NULL
+            AND $payload->'network' IS NOT NULL
+            AND ($payload->'network'->'readable'->'fault') IS NULL
           LIMIT @lim
         '''),
         parameters: {'lim': batch},
@@ -38,14 +46,29 @@ Future<void> main(List<String> args) async {
       for (final r in rows) {
         final id = r[0] as String;
         final pid = r[1] as String;
-        final payload = Map<String, dynamic>.from(r[2] as Map);
-        final network = Map<String, dynamic>.from(payload['network'] as Map);
+        final next = Map<String, dynamic>.from(r[2] as Map);
+        final network = Map<String, dynamic>.from(next['network'] as Map);
         network['readable'] = networkReadableFrom(network, faultOverrides: overridesByProject[pid]);
-        payload['network'] = network;
-        await conn.execute(
-          Sql.named('UPDATE events SET payload = @p::jsonb, search_text = @t WHERE id = @id'),
-          parameters: {'p': jsonEncode(payload), 't': eventSearchText(payload), 'id': id},
-        );
+        next['network'] = network;
+        if (config.payloadSplit) {
+          await conn.execute(
+            Sql.named('''
+              INSERT INTO event_details (event_id, received_at, payload, enrichment)
+              VALUES (@id, now(), @p::jsonb, NULL)
+              ON CONFLICT $detailsConflict DO UPDATE SET payload = EXCLUDED.payload
+            '''),
+            parameters: {'id': id, 'p': jsonEncode(next)},
+          );
+          await conn.execute(
+            Sql.named('UPDATE events SET payload = @hot::jsonb, search_text = @t WHERE id = @id'),
+            parameters: {'hot': jsonEncode(eventSummary(next)), 't': eventSearchText(next), 'id': id},
+          );
+        } else {
+          await conn.execute(
+            Sql.named('UPDATE events SET payload = @p::jsonb, search_text = @t WHERE id = @id'),
+            parameters: {'p': jsonEncode(next), 't': eventSearchText(next), 'id': id},
+          );
+        }
       }
       total += rows.length;
       stdout.writeln('Backfilled $total events...');

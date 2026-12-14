@@ -55,6 +55,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
   bool _sharing = false;
   bool _addingNote = false;
   List<Map<String, dynamic>> _members = [];
+  bool _insightsReady = false;
   final _noteCtrl = TextEditingController();
   Object? _error;
 
@@ -82,6 +83,9 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     } else if (!_restore()) {
       _load();
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _insightsReady = true);
+    });
   }
 
   bool _restore() {
@@ -299,7 +303,10 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
             ]),
           ),
           IconButton(onPressed: shared ? null : _load, icon: const Icon(Icons.refresh)),
-          if (!shared)
+        ]),
+        if (!shared) ...[
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: [
             OutlinedButton.icon(
               onPressed: _sharing ? null : _share,
               icon: _sharing
@@ -307,7 +314,6 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
                   : const Icon(Icons.link, size: 18),
               label: const Text('Share link'),
             ),
-          if (!shared)
             OutlinedButton.icon(
               onPressed: () => showNotifyTeamSheet(
                 context,
@@ -318,39 +324,38 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
               icon: const Icon(Icons.campaign_outlined, size: 18),
               label: const Text('Notify team'),
             ),
-          if (!shared && status == 'open') ...[
-            FilledButton.icon(
-              onPressed: _updating ? null : () => _setStatus('resolved'),
-              icon: _updating
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.check_circle_outline, size: 18),
-              label: const Text('Resolve'),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
-              onPressed: _updating ? null : () => _setStatus('ignored'),
-              icon: const Icon(Icons.notifications_off_outlined, size: 18),
-              label: const Text('Mute'),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
-              onPressed: _updating ? null : _markAsExpected,
-              icon: const Icon(Icons.check_circle_outline, size: 18),
-              label: const Text('Not an issue'),
-            ),
-          ] else if (!shared && status == 'resolved')
-            OutlinedButton.icon(
-              onPressed: _updating ? null : () => _setStatus('open'),
-              icon: const Icon(Icons.replay, size: 18),
-              label: const Text('Reopen'),
-            )
-          else if (!shared && status == 'ignored')
-            OutlinedButton.icon(
-              onPressed: _updating ? null : () => _setStatus('open'),
-              icon: const Icon(Icons.notifications_active_outlined, size: 18),
-              label: const Text('Unmute'),
-            ),
-        ]),
+            if (status == 'open') ...[
+              FilledButton.icon(
+                onPressed: _updating ? null : () => _setStatus('resolved'),
+                icon: _updating
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.check_circle_outline, size: 18),
+                label: const Text('Resolve'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _updating ? null : () => _setStatus('ignored'),
+                icon: const Icon(Icons.notifications_off_outlined, size: 18),
+                label: const Text('Mute'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _updating ? null : _markAsExpected,
+                icon: const Icon(Icons.check_circle_outline, size: 18),
+                label: const Text('Not an issue'),
+              ),
+            ] else if (status == 'resolved')
+              OutlinedButton.icon(
+                onPressed: _updating ? null : () => _setStatus('open'),
+                icon: const Icon(Icons.replay, size: 18),
+                label: const Text('Reopen'),
+              )
+            else if (status == 'ignored')
+              OutlinedButton.icon(
+                onPressed: _updating ? null : () => _setStatus('open'),
+                icon: const Icon(Icons.notifications_active_outlined, size: 18),
+                label: const Text('Unmute'),
+              ),
+          ]),
+        ],
         const SizedBox(height: 24),
         Wrap(
           spacing: 14,
@@ -362,6 +367,22 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
             _statTile('Status', issue['status'] as String? ?? 'open', Icons.flag_outlined),
           ],
         ),
+        if (issue['routeHealth'] is Map) ...[
+          const SizedBox(height: 20),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.health_and_safety_outlined),
+              title: Text('Route health: ${(issue['routeHealth'] as Map)['verdict'] ?? 'isolated'}'),
+              subtitle: Text(
+                '${(issue['routeHealth'] as Map)['installs'] ?? 0} installs · ${(issue['routeHealth'] as Map)['failures'] ?? 0} failures',
+              ),
+            ),
+          ),
+        ],
+        if (issue['networkBreakdown'] is Map) ...[
+          const SizedBox(height: 20),
+          _networkBreakdownCard(Map<String, dynamic>.from(issue['networkBreakdown'] as Map)),
+        ],
         if (_signalsCard(issue) case final card?) ...[
           const SizedBox(height: 20),
           card,
@@ -370,7 +391,10 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
         SmartSummaryCard(summary: SmartIssueSummary.fromIssue(issue, events)),
         if (issue['insights'] is Map) ...[
           const SizedBox(height: 20),
-          _insightsCard(Map<String, dynamic>.from(issue['insights'] as Map)),
+          if (_insightsReady)
+            _insightsCard(Map<String, dynamic>.from(issue['insights'] as Map))
+          else
+            const SizedBox(height: 72, child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
         ],
         if (!shared) ...[
           const SizedBox(height: 20),
@@ -441,6 +465,42 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
   String _memberLabel(Map<String, dynamic> m) {
     final name = (m['displayName'] as String?)?.trim();
     return name != null && name.isNotEmpty ? '$name (${m['email']})' : '${m['email']}';
+  }
+
+  Widget _networkBreakdownCard(Map<String, dynamic> breakdown) {
+    Widget group(String title, dynamic rows) {
+      final items = rows is List ? rows.whereType<Map>().toList() : const <Map>[];
+      if (items.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppTheme.muted)),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in items)
+                Chip(label: Text('${item['key']} · ${item['count']}', style: const TextStyle(fontSize: 12))),
+            ],
+          ),
+        ]),
+      );
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Network breakdown', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          const SizedBox(height: 12),
+          group('Failure kinds', breakdown['kinds']),
+          group('Status codes', breakdown['statuses']),
+          group('Connectivity', breakdown['connectivity']),
+          group('Countries', breakdown['countries']),
+        ]),
+      ),
+    );
   }
 
   Widget _assigneeCard(Map<String, dynamic> issue) {

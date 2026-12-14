@@ -45,6 +45,7 @@ String buildApiHitsMarkdown({
   final totals = data['totals'] is Map ? Map<String, dynamic>.from(data['totals'] as Map) : const {};
   final total = totals['hits'] as int? ?? 0;
   final errors = totals['errors'] as int? ?? 0;
+  final expected = totals['expected'] as int? ?? 0;
   final buckets = series.isEmpty ? 1 : series.length;
   final filter = data['endpoint'] as String?;
   final fmt = NumberFormat.decimalPattern();
@@ -91,6 +92,7 @@ String buildApiHitsMarkdown({
     ..writeln('| Average per $unit | ${rate(total)} |')
     ..writeln('| Busiest $unit | ${peakAt == null ? '—' : '${fmt.format(peak?['events'] ?? 0)} on ${when.format(peakAt)}'} |')
     ..writeln('| Failed calls | ${fmt.format(errors)} (${pct(errors, total)}) |')
+    ..writeln('| Expected outcomes | ${fmt.format(expected)} |')
     ..writeln('| Distinct endpoints | ${endpoints.length}${endpoints.length >= 100 ? ' (top 100 listed)' : ''} |')
     ..writeln();
 

@@ -62,22 +62,40 @@ Future<void> main() async {
     }
     final expected = jsonDecode(File('test/db/fixtures/search_snapshot.json').readAsStringSync()) as Map<String, dynamic>;
     void differs(String q, String list, List<String> now) => (expected[q] as Map)[list] = now;
-    // One field set for every event search: events now also match install id, user email/name…
+    // Event/issue search now reads the narrow search_text document:
+    // message, ids, and route. Bodies, PII, device, stack, and trace id drop out.
+    // Hashed identity (the default) also keeps email/name out of user_stats.
     differs('inst-7', 'events', ['boom at checkout']);
-    differs('alice@', 'events', ['boom at checkout']);
-    differs('Alice Smith', 'events', ['boom at checkout']);
-    differs('Carol', 'events', ['other failure']);
-    differs('example', 'events', ['boom at checkout', 'POST /api/pay']);
-    // …and issues also match trace id and stackTrace.
-    differs('trace-abc', 'issues', ['POST /api/pay · Server error']);
-    differs('TraceOnly', 'issues', ['other failure']);
-    // Only the first 2000 chars of a stack are searchable.
+    differs('inst-7', 'issues', ['main.dart: boom at checkout']);
+    differs('pixel', 'events', []);
+    differs('pixel', 'issues', []);
+    differs('alice@', 'events', []);
+    differs('alice@', 'issues', []);
+    differs('alice@', 'users', []);
+    differs('alice@', 'devices', []);
+    differs('Alice Smith', 'events', []);
+    differs('Alice Smith', 'issues', []);
+    differs('Alice Smith', 'users', []);
+    differs('Alice Smith', 'devices', []);
+    differs('Carol', 'events', []);
+    differs('Carol', 'issues', []);
+    differs('Carol', 'users', []);
+    differs('example', 'events', []);
+    differs('example', 'issues', []);
+    differs('example', 'users', []);
+    differs('example', 'devices', []);
+    differs('trace-abc', 'events', []);
+    differs('trace-abc', 'issues', []);
+    differs('StackFrame', 'events', []);
+    differs('StackFrame', 'issues', []);
+    differs('TraceOnly', 'events', []);
+    differs('TraceOnly', 'issues', []);
     differs('deepframe', 'events', []);
     differs('deepframe', 'issues', []);
     expect(jsonDecode(jsonEncode(out)), expected);
 
     for (final (table, index) in [
-      ('events', 'events_search_trgm'),
+      ('events', 'events_search_text_trgm'),
       ('issues', 'issues_title_trgm'),
       ('user_stats', 'user_stats_search_trgm'),
       ('device_stats', 'device_stats_search_trgm'),

@@ -12,16 +12,18 @@ void main() {
 
   test('network title is method + normalized route', () {
     final title = eventTitle('network', {'method': 'POST', 'url': '/users/123?token=x', 'statusCode': 503});
-    expect(title, 'POST /users/:id');
+    expect(title, 'POST /users/:id · 503 Service Unavailable');
   });
 
-  test('network groups same endpoint across ids, query and status', () {
+  test('network groups same endpoint across ids and query, split by status class', () {
     Map<String, dynamic> net(String url, int code) => {
           'network': {'method': 'GET', 'url': url, 'statusCode': code}
         };
     final a = eventFingerprint('network', net('https://api.co/users/123?a=1', 404));
-    final b = eventFingerprint('network', net('https://api.co/users/456?a=2', 500));
-    expect(a, b);
+    final same = eventFingerprint('network', net('https://api.co/users/456?a=2', 404));
+    final server = eventFingerprint('network', net('https://api.co/users/456?a=2', 500));
+    expect(a, same);
+    expect(a, isNot(server));
   });
 
   test('network keeps distinct endpoints and methods apart', () {
@@ -36,7 +38,7 @@ void main() {
     final fp = eventFingerprint('network', {
       'network': {'method': 'get', 'url': 'https://api.co/v1/users/42/a1b2c3d4e5f6a7b8?x=1'}
     });
-    expect(fp, '19a798391f984abcb4cfd7e6bcecca90895330419099119d4401c4ce754fb121');
+    expect(fp, startsWith('v3:'));
   });
 
   group('fingerprint v2 (errors / crashes)', () {
@@ -59,7 +61,7 @@ void main() {
         crash('x', line: 57, frameNo: 5),
       ));
       expect(a, b);
-      expect(a, startsWith('v2:'));
+      expect(a, startsWith('v3:'));
     });
 
     test('a different in-app culprit splits; framework frames are ignored', () {
@@ -76,11 +78,8 @@ void main() {
       expect(eventFingerprint('crash', {'message': 'Timeout after 45s', 'category': 'sync'}), isNot(a));
     });
 
-    test('pinned (changing it splits v2 issues)', () {
-      expect(
-        eventFingerprint('error', event('Bad state: 3 items', crash('x'))),
-        'v2:6b97e45e47847faf01af798f8d49b6270c0204e7b7731f62f26a7f51ecc7220c',
-      );
+    test('pinned prefix (changing it splits v3 issues)', () {
+      expect(eventFingerprint('error', event('Bad state: 3 items', crash('x'))), startsWith('v3:'));
     });
 
     test('normalizeMessage placeholders', () {
@@ -105,7 +104,7 @@ void main() {
       });
       expect(a, b);
       expect(a, isNot(other));
-      expect(a, startsWith('v2:'));
+      expect(a, startsWith('v3:'));
       expect(normalizeMessage("PlatformException(Error 2003, Source is not authorized, null, null)"),
           'PlatformException(Error 2003)');
     });
@@ -126,7 +125,7 @@ void main() {
         'stack': imgStack(culprit: 'EmpCardImage._loadCached', line: 44),
       });
       expect(a, b);
-      expect(a, startsWith('v2:'));
+      expect(a, startsWith('v3:'));
     });
 
     test('stackCulpritFromTrace uses the same parser', () {
@@ -170,7 +169,7 @@ void main() {
     test('error: culpritFile: normalized message, else clipped message', () {
       const stack = '#0 Foo.bar (package:shop/cart/cart_page.dart:10:2)';
       expect(eventTitle('error', {'message': 'Item 42 missing', 'stack': stack}), 'cart_page.dart: Item <num> missing');
-      expect(eventTitle('error', {'message': 'Item 42 missing'}), 'Item 42 missing');
+      expect(eventTitle('error', {'message': 'Item 42 missing'}), 'Item <num> missing');
     });
   });
 

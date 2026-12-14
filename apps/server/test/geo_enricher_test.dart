@@ -26,14 +26,39 @@ void main() {
     final result = await geo.lookup({}, remoteIp: '127.0.0.1');
     expect(result.country, 'LO');
     expect(result.countryName, 'Local');
+    expect(result.city, isNull);
+    expect(result.latitude, isNull);
   });
 
-  test('parseIpApiBody reads country code', () {
-    final result = GeoEnricher.parseIpApiBody(
-      '{"status":"success","country":"Egypt","countryCode":"EG","regionName":"Cairo","city":"Cairo"}',
-    );
-    expect(result?.country, 'EG');
-    expect(result?.countryName, 'Egypt');
+  test('lookup uses CF-IPCountry only behind trusted cloudflare loopback', () async {
+    final trusted = GeoEnricher(enabled: true, trustedProxy: 'cloudflare');
+    final hit = await trusted.lookup({'cf-ipcountry': 'KW'}, remoteIp: '127.0.0.1');
+    expect(hit.country, 'KW');
+    expect(hit.city, isNull);
+    expect(hit.region, isNull);
+    expect(hit.latitude, isNull);
+
+    final spoofed = await trusted.lookup({'cf-ipcountry': 'KW'}, remoteIp: '203.0.113.10');
+    expect(spoofed.country, isNot('KW'));
+
+    final untrusted = await geo.lookup({'cf-ipcountry': 'KW'}, remoteIp: '127.0.0.1');
+    expect(untrusted.country, isNot('KW'));
+  });
+
+  test('lookup without a trusted country header leaves country unknown', () async {
+    final result = await geo.lookup({}, remoteIp: '203.0.113.10');
+    expect(result.country, '??');
+    expect(result.city, isNull);
+  });
+
+  test('hashIp is empty without a salt and salted /24 hashes differ', () {
+    expect(geo.hashIp('203.0.113.10'), '');
+    final salted = GeoEnricher(enabled: true, hashSalt: 'pepper');
+    final a = salted.hashIp('203.0.113.10');
+    final b = salted.hashIp('203.0.113.99');
+    expect(a, isNotEmpty);
+    expect(a, b);
+    expect(a, isNot(GeoEnricher(enabled: true, hashSalt: 'other').hashIp('203.0.113.10')));
   });
 
   test('resolveForEvent prefers IP over device locale', () {

@@ -5,6 +5,7 @@ export 'src/ingest.dart';
 export 'src/api_responses.dart';
 export 'src/navigation.dart';
 export 'src/network_fault.dart';
+export 'src/network_failure.dart';
 export 'src/network_readable.dart';
 export 'src/expected_network.dart';
 export 'src/route.dart';

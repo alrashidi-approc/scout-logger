@@ -12,6 +12,20 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+if [[ "${DRY_RUN:-0}" == "1" ]]; then
+  echo "Deploy order:"
+  echo "  1. build dashboard + Linux server/migrate binaries"
+  echo "  2. rsync to the VPS"
+  echo "  3. compose build server"
+  echo "  4. compose down; compose up -d db"
+  echo "  5. compose run --rm server /app/migrate   # schema + concurrent indexes; abort on failure"
+  echo "  6. compose down"
+  echo "  7. compose.sh up -d                       # restart only after migrate succeeds"
+  echo "  8. wait for /health"
+  echo "  9. compose run --rm server /app/migrate --backfills"
+  exit 0
+fi
+
 # shellcheck source=lib/load-env.sh
 source "${ROOT}/scripts/lib/load-env.sh"
 # shellcheck source=lib/ssh-opts.sh
@@ -120,6 +134,7 @@ ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" bash -s <<EOF
 set -euo pipefail
 cd '${HETZNER_DIR}'
 bash scripts/server-bootstrap.sh
+bash scripts/pg-tune.sh
 # The watchdog would recreate the stack (killing migrations) while /health is down.
 systemctl stop scout-watchdog.timer 2>/dev/null || true
 trap 'systemctl start scout-watchdog.timer 2>/dev/null || true' EXIT

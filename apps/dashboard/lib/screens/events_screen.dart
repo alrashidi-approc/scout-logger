@@ -59,6 +59,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
   int _offset = 0;
   int _total = 0;
   bool _hasMore = false;
+  String? _cursor;
+  bool _loadingMore = false;
   late String? _kindFilter;
   late String? _levelFilter;
   late String? _categoryFilter;
@@ -111,7 +113,13 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       _ => 'focus',
     };
     _groupKey = widget.initialGroupKey;
+    _scroll.addListener(_onScroll);
     if (!_restore()) _load();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients || !_hasMore || _loadingMore || loading) return;
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) _loadMore();
   }
 
   bool _restore() {
@@ -164,7 +172,10 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
   }
 
   Future<void> _load({bool resetOffset = false}) {
-    if (resetOffset) _offset = 0;
+    if (resetOffset) {
+      _offset = 0;
+      _cursor = null;
+    }
     return loadList(
       () => api.fetchEvents(
         widget.projectId,
@@ -178,7 +189,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
         appVersion: appVersion,
         deviceName: deviceName,
         limit: _pageSize,
-        offset: _offset,
+        offset: _cursor == null ? _offset : 0,
+        cursor: _cursor,
         view: _groupKey != null ? 'all' : _view,
         groupKey: _groupKey,
       ),
@@ -188,8 +200,47 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
         _total = page['total'] as int? ?? (_isGrouped ? _groups.length : _events.length);
         _hasMore = page['hasMore'] == true;
         _offset = page['offset'] as int? ?? _offset;
+        _cursor = page['nextCursor'] as String?;
       },
     );
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await api.fetchEvents(
+        widget.projectId,
+        type: _kindFilter,
+        level: _levelFilter,
+        category: _categoryFilter,
+        period: period,
+        q: search.isEmpty ? null : search,
+        country: _country,
+        environment: environment,
+        appVersion: appVersion,
+        deviceName: deviceName,
+        limit: _pageSize,
+        offset: 0,
+        cursor: _cursor,
+        view: _groupKey != null ? 'all' : _view,
+        groupKey: _groupKey,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (_isGrouped) {
+          _groups = [..._groups, ...jsonListMaps(page['groups'])];
+        } else {
+          _events = [..._events, ...jsonListMaps(page['events'])];
+        }
+        _hasMore = page['hasMore'] == true;
+        _cursor = page['nextCursor'] as String?;
+        _loadingMore = false;
+      });
+      writeCache();
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
+    }
   }
 
   void _apply({
@@ -240,6 +291,7 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       }
       if (clearGroup) _groupKey = null;
       _offset = 0;
+      _cursor = null;
     });
     _syncUrl();
     if (_restore()) {
@@ -247,13 +299,6 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     } else {
       _load();
     }
-  }
-
-  void _page(int offset) {
-    _offset = offset;
-    _syncUrl();
-    _load();
-    if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
   String _filterSummary() {
@@ -272,9 +317,7 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     if (deviceName != null) parts.add(deviceName!);
     final shown = _isGrouped ? _groups.length : _events.length;
     if (_total == 0) return '${parts.join(' · ')} · 0 ${_isGrouped ? 'groups' : 'events'}';
-    final from = _offset + 1;
-    final to = _offset + shown;
-    return '${parts.join(' · ')} · showing $from–$to of $_total';
+    return '${parts.join(' · ')} · showing $shown of $_total';
   }
 
   void _openPeriodPicker() => showPeriodPicker(context, current: period, onSelected: (p) => _apply(period: p));
@@ -301,8 +344,6 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
   Widget build(BuildContext context) {
     final pad = pagePad(context);
     final insets = pageInsets(context);
-    final page = _total == 0 ? 1 : (_offset ~/ _pageSize) + 1;
-    final pages = _total == 0 ? 1 : ((_total + _pageSize - 1) ~/ _pageSize);
     final empty = _isGrouped ? _groups.isEmpty : _events.isEmpty;
 
     return Stack(
@@ -452,20 +493,17 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                         children: [
                           Expanded(
                             child: Text(
-                              'Page $page of $pages · $_total total',
+                              '${_isGrouped ? _groups.length : _events.length} of $_total',
                               style: const TextStyle(fontSize: 12, color: AppTheme.muted, fontWeight: FontWeight.w600),
                             ),
                           ),
-                          OutlinedButton(
-                            onPressed:
-                                _offset > 0 && !loading ? () => _page((_offset - _pageSize).clamp(0, _total)) : null,
-                            child: const Text('Previous'),
-                          ),
-                          const SizedBox(width: 8),
-                          OutlinedButton(
-                            onPressed: _hasMore && !loading ? () => _page(_offset + _pageSize) : null,
-                            child: const Text('Next'),
-                          ),
+                          if (_loadingMore)
+                            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                          else if (_hasMore)
+                            OutlinedButton(
+                              onPressed: loading ? null : _loadMore,
+                              child: const Text('Load more'),
+                            ),
                         ],
                       ),
                     ),

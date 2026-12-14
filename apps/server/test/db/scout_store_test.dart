@@ -85,6 +85,7 @@ Future<void> main() async {
   test('concurrent batches with the same fingerprint create one issue', () async {
     final pid = await newProject();
     await Future.wait([for (var i = 0; i < 8; i++) ingest(pid, [error('boom')])]);
+    await store.mergeIssueCounters();
     expect(await count('SELECT count(*)::int FROM issues WHERE project_id = @pid', pid), 1);
     expect(await count('SELECT event_count FROM issues WHERE project_id = @pid', pid), 8);
     expect(await count('SELECT count(*)::int FROM events WHERE project_id = @pid', pid), 8);
@@ -102,6 +103,7 @@ Future<void> main() async {
     final pid = await newProject();
     final result = await ingest(pid, [error('ok 1'), error('bad \u0000 byte'), error('ok 2')]);
     expect(result, {'accepted': 2, 'total': 3, 'rejected': 1, 'configVersion': 1});
+    await store.mergeIssueCounters();
     expect(await count('SELECT count(*)::int FROM events WHERE project_id = @pid', pid), 2);
     expect(await count('SELECT sum(event_count)::int FROM issues WHERE project_id = @pid', pid), 2);
     expect(await count('SELECT sum(events_total)::int FROM daily_stats WHERE project_id = @pid', pid), 2);
@@ -113,6 +115,7 @@ Future<void> main() async {
       for (var i = 0; i < 6; i++) ingest(pid, i.isEven ? [error('x'), error('y')] : [error('y'), error('x')]),
     ]);
     expect(results.map((r) => r['rejected']), everyElement(0));
+    await store.mergeIssueCounters();
     expect(await count('SELECT count(*)::int FROM events WHERE project_id = @pid', pid), 12);
     expect(await count('SELECT sum(event_count)::int FROM issues WHERE project_id = @pid', pid), 12);
   });
@@ -138,6 +141,7 @@ Future<void> main() async {
     for (final e in events) {
       await ingest(single, [e]);
     }
+    await store.mergeIssueCounters();
 
     Future<String> snapshot(String table, String pid) async => (await (await db.connect()).execute(
           Sql.named('''
@@ -164,7 +168,7 @@ Future<void> main() async {
     expect(await count('SELECT sum(event_count)::int FROM issues WHERE project_id = @pid', batched), 4);
   });
 
-  test('project eventCount equals the stored non-heartbeat event COUNT, before and after retention', () async {
+  test('project eventCount is daily_stats received; storedEventCount tracks remaining raw rows', () async {
     final pid = await newProject();
     final now = DateTime.now().toUtc();
     IngestEvent at(String type, Duration ago, Map<String, dynamic> payload) =>
@@ -182,21 +186,26 @@ Future<void> main() async {
       at('error', day * 100, {'message': 'expired error'}),
       at('not_a_type', Duration.zero, {}),
     ]);
-    Future<void> expectStoredCount(int expected) async {
-      expect(await count('SELECT count(*)::int FROM events WHERE project_id = @pid AND NOT is_heartbeat', pid), expected);
-      expect((await store.fetchProjectById(pid))!['eventCount'], expected);
+    Future<void> expectCounts({required int received, required int stored}) async {
+      expect(await count('SELECT count(*)::int FROM events WHERE project_id = @pid AND NOT is_heartbeat', pid), stored);
+      expect(await count('SELECT COALESCE(sum(events_total), 0)::int FROM daily_stats WHERE project_id = @pid', pid), received);
+      final row = (await store.fetchProjectById(pid))!;
+      expect(row['eventCount'], received);
+      expect(row['storedEventCount'], stored);
       final listed = await store.listProjects(admin: true);
-      expect(listed.firstWhere((p) => p['id'] == pid)['eventCount'], expected);
+      expect(listed.firstWhere((p) => p['id'] == pid)['eventCount'], received);
+      expect(listed.firstWhere((p) => p['id'] == pid)['storedEventCount'], stored);
     }
 
-    await expectStoredCount(7);
+    await expectCounts(received: 7, stored: 7);
     expect(await store.purgeExpiredEvents(pid, retention: const ProjectRetentionConfig()), 2);
-    await expectStoredCount(5);
+    await expectCounts(received: 7, stored: 5);
   });
 
   test('issue correlations and the event detail issue summary', () async {
     final pid = await newProject();
     await ingest(pid, [for (var i = 0; i < 5; i++) error('corr')]);
+    await store.mergeIssueCounters();
     await (await db.connect()).execute(
       Sql.named('''
         UPDATE events e SET
@@ -249,7 +258,7 @@ Future<void> main() async {
     await send(['boom']);
     expect(notifications.sent.last, '$pid:boom@v1-boom');
     final links = await (await db.connect()).execute(
-      Sql.named("SELECT title, predecessor_id FROM issues WHERE project_id = @pid AND fingerprint LIKE 'v2:%' ORDER BY title"),
+      Sql.named("SELECT title, predecessor_id FROM issues WHERE project_id = @pid AND fingerprint LIKE 'v3:%' ORDER BY title"),
       parameters: {'pid': pid},
     );
     expect(links.map((r) => r.toList()), [['boom', 'v1-boom'], ['fresh', null], ['old', null]]);
@@ -316,10 +325,13 @@ Future<void> main() async {
         );
     const affected = 'SELECT affected_users FROM issues WHERE project_id = @pid';
     await ingest(pid, [by('alice'), by('bob'), by(null), by('alice')]);
+    await store.mergeIssueCounters();
     expect(await count(affected, pid), 2);
     await ingest(pid, [by('alice'), by('carol'), by('carol'), by(null)]);
+    await store.mergeIssueCounters();
     expect(await count(affected, pid), 3);
     await ingest(pid, [by('bob')]);
+    await store.mergeIssueCounters();
     expect(await count(affected, pid), 3);
 
     await (await db.connect()).execute(Sql.named('UPDATE issues SET affected_users = 1 WHERE project_id = @pid'),
@@ -340,7 +352,7 @@ Future<void> main() async {
         .single[0] as String;
 
     await ingest(pid, [ev(const {})]);
-    expect(await title(), 'Token 12 failed');
+    expect(await title(), 'Token <num> failed');
     await ingest(pid, [ev({'summary': 'App Check token missing', 'confidence': 'medium'}, message: 'Token 13 failed')]);
     expect(await title(), 'App Check token missing');
     await ingest(pid, [ev(const {}, message: 'Token 14 failed'), ev({'summary': 'Weak guess', 'confidence': 'low'})]);

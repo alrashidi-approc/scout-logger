@@ -4,7 +4,7 @@ import 'api_client.dart';
 /// Short-lived in-memory cache so Issues/Events/Notifications don't stampede /facets.
 abstract final class FacetsCache {
   static final Map<String, _Entry> _entries = {};
-  static const _ttl = Duration(seconds: 45);
+  static const _ttl = Duration(seconds: 30);
 
   static String _key(
     String projectId, {

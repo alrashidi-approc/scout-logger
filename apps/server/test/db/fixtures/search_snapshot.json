@@ -48,7 +48,7 @@
    "POST /api/pay"
   ],
   "issues": [
-   "POST /api/pay · Server error"
+   "POST /api/pay · 500 Internal Server Error"
   ],
   "users": [],
   "devices": []
@@ -141,7 +141,7 @@
   "events": [],
   "issues": [
    "main.dart: boom at checkout",
-   "POST /api/pay · Server error"
+   "POST /api/pay · 500 Internal Server Error"
   ],
   "users": [
    "user-42",

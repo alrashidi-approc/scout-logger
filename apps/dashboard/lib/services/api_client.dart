@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:scout_models/scout_models.dart';
 
 import '../config/app_config.dart';
+import 'rollup_get_cache.dart';
 import 'dashboard_log_service.dart';
 import '../utils/date_range.dart';
 import 'auth_service.dart';
@@ -31,6 +32,13 @@ class ScoutApi {
   ScoutApi({http.Client? client}) : _client = client ?? http.Client();
 
   final http.Client _client;
+  final _rollupCache = RollupGetCache();
+
+  Future<http.Response> _get(Uri uri) async {
+    final key = uri.toString();
+    final res = await _client.get(uri, headers: {..._headers, ..._rollupCache.headersFor(key)});
+    return _rollupCache.reuse(key, res) ?? _rollupCache.remember(key, res);
+  }
 
   Uri _uri(String path) {
     final base = AppConfig.I.apiBaseUrl;
@@ -130,32 +138,54 @@ class ScoutApi {
     if (appVersion != null) params['appVersion'] = appVersion;
     if (deviceName != null) params['device'] = deviceName;
     final uri = _uri('/api/projects/$projectId/facets').replace(queryParameters: params);
-    final res = await _client.get(uri, headers: _headers);
+    final res = await _get(uri);
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['facets']);
   }
 
-  Future<Map<String, dynamic>> fetchOverview(String projectId, {PeriodFilter? period}) async {
-    final uri = _uri('/api/projects/$projectId/overview').replace(queryParameters: (period ?? const PeriodFilter.days(1)).toQuery());
-    final res = await _client.get(uri, headers: _headers);
+  Future<Map<String, dynamic>> fetchOverview(String projectId, {PeriodFilter? period, bool hideNoise = true}) async {
+    final uri = _uri('/api/projects/$projectId/overview').replace(queryParameters: {
+      ...(period ?? const PeriodFilter.days(1)).toQuery(),
+      'noise': hideNoise ? 'hide' : 'all',
+    });
+    final res = await _get(uri);
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['overview']);
   }
 
-  Future<Map<String, dynamic>> fetchDashboard(String projectId, {PeriodFilter? period}) async {
-    final uri = _uri('/api/projects/$projectId/dashboard').replace(queryParameters: (period ?? const PeriodFilter.days(7)).toQuery());
-    final res = await _client.get(uri, headers: _headers);
+  Future<Map<String, dynamic>> fetchDashboard(String projectId, {PeriodFilter? period, bool hideNoise = true}) async {
+    final uri = _uri('/api/projects/$projectId/dashboard').replace(queryParameters: {
+      ...(period ?? const PeriodFilter.days(7)).toQuery(),
+      'noise': hideNoise ? 'hide' : 'all',
+    });
+    final res = await _get(uri);
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['dashboard']);
   }
 
-  Future<List<Map<String, dynamic>>> fetchUsers(String projectId, {PeriodFilter? period, int limit = 100, String? q}) async {
+  Future<List<Map<String, dynamic>>> fetchUsers(String projectId, {PeriodFilter? period, int limit = 100, String? q}) async =>
+      jsonListMaps((await fetchUsersPage(projectId, period: period, limit: limit, q: q))['users']);
+
+  Future<Map<String, dynamic>> fetchUsersPage(
+    String projectId, {
+    PeriodFilter? period,
+    int limit = 100,
+    String? q,
+    String? cursor,
+  }) async {
     final params = <String, String>{...(period ?? const PeriodFilter.days(7)).toQuery(), 'limit': '$limit'};
     if (q != null && q.isNotEmpty) params['q'] = q;
+    if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
     final uri = _uri('/api/projects/$projectId/users').replace(queryParameters: params);
     final res = await _client.get(uri, headers: _headers);
     _ok(res);
-    return jsonListMaps((jsonDecode(res.body) as Map)['users']);
+    final body = jsonDecode(res.body) as Map;
+    final pag = body['pagination'] is Map ? Map<String, dynamic>.from(body['pagination'] as Map) : <String, dynamic>{};
+    return {
+      'users': jsonListMaps(body['users']),
+      'hasMore': pag['hasMore'] == true,
+      if (pag['nextCursor'] != null) 'nextCursor': pag['nextCursor'],
+    };
   }
 
   Future<Map<String, dynamic>> fetchUser(String projectId, String userId, {PeriodFilter? period}) async {
@@ -165,13 +195,29 @@ class ScoutApi {
     return jsonMap((jsonDecode(res.body) as Map)['user']);
   }
 
-  Future<List<Map<String, dynamic>>> fetchDevices(String projectId, {PeriodFilter? period, int limit = 100, String? q}) async {
+  Future<List<Map<String, dynamic>>> fetchDevices(String projectId, {PeriodFilter? period, int limit = 100, String? q}) async =>
+      jsonListMaps((await fetchDevicesPage(projectId, period: period, limit: limit, q: q))['devices']);
+
+  Future<Map<String, dynamic>> fetchDevicesPage(
+    String projectId, {
+    PeriodFilter? period,
+    int limit = 100,
+    String? q,
+    String? cursor,
+  }) async {
     final params = <String, String>{...(period ?? const PeriodFilter.days(7)).toQuery(), 'limit': '$limit'};
     if (q != null && q.isNotEmpty) params['q'] = q;
+    if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
     final uri = _uri('/api/projects/$projectId/devices').replace(queryParameters: params);
     final res = await _client.get(uri, headers: _headers);
     _ok(res);
-    return jsonListMaps((jsonDecode(res.body) as Map)['devices']);
+    final body = jsonDecode(res.body) as Map;
+    final pag = body['pagination'] is Map ? Map<String, dynamic>.from(body['pagination'] as Map) : <String, dynamic>{};
+    return {
+      'devices': jsonListMaps(body['devices']),
+      'hasMore': pag['hasMore'] == true,
+      if (pag['nextCursor'] != null) 'nextCursor': pag['nextCursor'],
+    };
   }
 
   Future<Map<String, dynamic>> fetchDevice(String projectId, String installId, {PeriodFilter? period}) async {
@@ -181,9 +227,12 @@ class ScoutApi {
     return jsonMap((jsonDecode(res.body) as Map)['device']);
   }
 
-  Future<Map<String, dynamic>> fetchStats(String projectId, {PeriodFilter? period}) async {
-    final uri = _uri('/api/projects/$projectId/stats').replace(queryParameters: (period ?? const PeriodFilter.days(7)).toQuery());
-    final res = await _client.get(uri, headers: _headers);
+  Future<Map<String, dynamic>> fetchStats(String projectId, {PeriodFilter? period, bool hideNoise = true}) async {
+    final uri = _uri('/api/projects/$projectId/stats').replace(queryParameters: {
+      ...(period ?? const PeriodFilter.days(7)).toQuery(),
+      'noise': hideNoise ? 'hide' : 'all',
+    });
+    final res = await _get(uri);
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['stats']);
   }
@@ -214,6 +263,22 @@ class ScoutApi {
     return Report.fromJson(jsonMap((jsonDecode(res.body) as Map)['report']));
   }
 
+  Future<List<Map<String, dynamic>>> fetchProblems(String projectId) async {
+    final res = await _client.get(_uri('/api/projects/$projectId/problems'), headers: _headers);
+    _ok(res);
+    return jsonListMaps((jsonDecode(res.body) as Map)['problems']);
+  }
+
+  Future<Map<String, dynamic>> labelProblem(String projectId, String problemId, String label) async {
+    final res = await _client.patch(
+      _uri('/api/projects/$projectId/problems/$problemId'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'label': label}),
+    );
+    _ok(res);
+    return jsonMap((jsonDecode(res.body) as Map)['problem']);
+  }
+
   Future<List<Map<String, dynamic>>> fetchIssues(
     String projectId, {
     String? type,
@@ -226,8 +291,41 @@ class ScoutApi {
     bool hideNoise = false,
     bool byPriority = false,
     String? firstRelease,
+    int limit = 100,
+    String? cursor,
+  }) async =>
+      jsonListMaps((await fetchIssuesPage(
+        projectId,
+        type: type,
+        status: status,
+        q: q,
+        environment: environment,
+        appVersion: appVersion,
+        deviceName: deviceName,
+        period: period,
+        hideNoise: hideNoise,
+        byPriority: byPriority,
+        firstRelease: firstRelease,
+        limit: limit,
+        cursor: cursor,
+      ))['issues']);
+
+  Future<Map<String, dynamic>> fetchIssuesPage(
+    String projectId, {
+    String? type,
+    String? status,
+    String? q,
+    String? environment,
+    String? appVersion,
+    String? deviceName,
+    PeriodFilter? period,
+    bool hideNoise = false,
+    bool byPriority = false,
+    String? firstRelease,
+    int limit = 50,
+    String? cursor,
   }) async {
-    final params = <String, String>{};
+    final params = <String, String>{'limit': '$limit'};
     if (type != null) params['type'] = type;
     if (status != null) params['status'] = status;
     if (q != null && q.isNotEmpty) params['q'] = q;
@@ -237,11 +335,18 @@ class ScoutApi {
     if (hideNoise) params['noise'] = 'hide';
     if (byPriority) params['sort'] = 'priority';
     if (firstRelease != null) params['firstRelease'] = firstRelease;
+    if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
     params.addAll((period ?? const PeriodFilter.days(30)).toQuery());
     final uri = _uri('/api/projects/$projectId/issues').replace(queryParameters: params);
     final res = await _client.get(uri, headers: _headers);
     _ok(res);
-    return jsonListMaps((jsonDecode(res.body) as Map)['issues']);
+    final body = jsonDecode(res.body) as Map;
+    final pag = body['pagination'] is Map ? Map<String, dynamic>.from(body['pagination'] as Map) : <String, dynamic>{};
+    return {
+      'issues': jsonListMaps(body['issues']),
+      'hasMore': pag['hasMore'] == true,
+      if (pag['nextCursor'] != null) 'nextCursor': pag['nextCursor'],
+    };
   }
 
   Future<Map<String, dynamic>> fetchIssue(String projectId, String issueId) async {
@@ -270,10 +375,12 @@ class ScoutApi {
     PeriodFilter? period,
     int limit = 50,
     int offset = 0,
+    String? cursor,
     String view = 'focus',
     String? groupKey,
   }) async {
     final params = <String, String>{'limit': '$limit', 'offset': '$offset', 'view': view};
+    if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
     if (type != null) params['type'] = type;
     if (level != null) params['level'] = level;
     if (category != null) params['category'] = category;
@@ -297,6 +404,7 @@ class ScoutApi {
       'limit': pag['limit'] as int? ?? limit,
       'offset': pag['offset'] as int? ?? offset,
       'hasMore': pag['hasMore'] == true,
+      if (pag['nextCursor'] != null) 'nextCursor': pag['nextCursor'],
       if (body['waf'] is Map) 'waf': Map<String, dynamic>.from(body['waf'] as Map),
     };
   }
@@ -307,13 +415,15 @@ class ScoutApi {
     PeriodFilter? period,
     int limit = 50,
     int offset = 0,
+    String? cursor,
   }) async {
     final params = <String, String>{
       'q': q,
       'limit': '$limit',
-      'offset': '$offset',
+      'offset': cursor == null ? '$offset' : '0',
       ...(period ?? const PeriodFilter.days(7)).toQuery(),
     };
+    if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
     final uri = _uri('/api/projects/$projectId/search').replace(queryParameters: params);
     final res = await _client.get(uri, headers: _headers);
     _ok(res, projectId: projectId);
@@ -325,6 +435,7 @@ class ScoutApi {
       'limit': pag['limit'] as int? ?? limit,
       'offset': pag['offset'] as int? ?? offset,
       'hasMore': pag['hasMore'] == true,
+      if (pag['nextCursor'] != null) 'nextCursor': pag['nextCursor'],
       'indexing': body['indexing'] == true,
     };
   }
@@ -422,7 +533,7 @@ class ScoutApi {
 
   Future<List<Map<String, dynamic>>> fetchGeo(String projectId, {PeriodFilter? period}) async {
     final uri = _uri('/api/projects/$projectId/geo').replace(queryParameters: (period ?? const PeriodFilter.days(7)).toQuery());
-    final res = await _client.get(uri, headers: _headers);
+    final res = await _get(uri);
     _ok(res);
     return jsonListMaps((jsonDecode(res.body) as Map)['geo']);
   }
@@ -467,11 +578,27 @@ class ScoutApi {
     return jsonListMaps((jsonDecode(res.body) as Map)['releases']);
   }
 
-  Future<List<Map<String, dynamic>>> fetchSessions(String projectId, {PeriodFilter? period, int limit = 50}) async {
-    final uri = _uri('/api/projects/$projectId/sessions').replace(queryParameters: {...(period ?? const PeriodFilter.days(7)).toQuery(), 'limit': '$limit'});
+  Future<List<Map<String, dynamic>>> fetchSessions(String projectId, {PeriodFilter? period, int limit = 50}) async =>
+      jsonListMaps((await fetchSessionsPage(projectId, period: period, limit: limit))['sessions']);
+
+  Future<Map<String, dynamic>> fetchSessionsPage(
+    String projectId, {
+    PeriodFilter? period,
+    int limit = 50,
+    String? cursor,
+  }) async {
+    final params = <String, String>{...(period ?? const PeriodFilter.days(7)).toQuery(), 'limit': '$limit'};
+    if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
+    final uri = _uri('/api/projects/$projectId/sessions').replace(queryParameters: params);
     final res = await _client.get(uri, headers: _headers);
     _ok(res);
-    return jsonListMaps((jsonDecode(res.body) as Map)['sessions']);
+    final body = jsonDecode(res.body) as Map;
+    final pag = body['pagination'] is Map ? Map<String, dynamic>.from(body['pagination'] as Map) : <String, dynamic>{};
+    return {
+      'sessions': jsonListMaps(body['sessions']),
+      'hasMore': pag['hasMore'] == true,
+      if (pag['nextCursor'] != null) 'nextCursor': pag['nextCursor'],
+    };
   }
 
   Future<Map<String, dynamic>> fetchSessionTimeline(String projectId, String sessionId) async {
@@ -517,11 +644,20 @@ class ScoutApi {
     return jsonMap((jsonDecode(res.body) as Map)['script']);
   }
 
-  Future<Map<String, dynamic>> saveHealthCheckUptime(String projectId, {required bool enabled, required String urlsText}) async {
+  Future<Map<String, dynamic>> saveHealthCheckUptime(
+    String projectId, {
+    required bool enabled,
+    required String urlsText,
+    List<Map<String, dynamic>>? targets,
+  }) async {
     final res = await _client.put(
       _uri('/api/projects/$projectId/health-check/uptime'),
       headers: _headers,
-      body: jsonEncode({'enabled': enabled, 'urlsText': urlsText}),
+      body: jsonEncode({
+        'enabled': enabled,
+        'urlsText': urlsText,
+        if (targets != null) 'targets': targets,
+      }),
     );
     _ok(res, projectId: projectId);
     return jsonMap((jsonDecode(res.body) as Map)['uptime']);

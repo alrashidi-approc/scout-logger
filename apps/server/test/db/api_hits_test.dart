@@ -103,6 +103,72 @@ Future<void> main() async {
     expect(r['range'], containsPair('tz', 'UTC'));
   });
 
+  test('expected outcomes are counted per route and excluded from errors', () async {
+    const pid2 = 'api-exp';
+    await (await db.connect()).execute(
+      Sql.named('INSERT INTO projects (id, name, slug) VALUES (@id, @id, @id)'),
+      parameters: {'id': pid2},
+    );
+    await store.updateProjectSettings(pid2, {
+      'sdk': {
+        'expectedNetworkResponses': [
+          {
+            'method': 'POST',
+            'path': '/EPAMobileAppServices/resources/empCardImageM',
+            'outcomes': ['404', 'transport'],
+            'label': 'Employee has no photo',
+          },
+        ],
+      },
+    });
+    await store.lastReclassify;
+    await store.ingestBatch(projectId: pid2, keyId: 'k', enrichment: const {}, events: [
+      IngestEvent(
+        type: 'network',
+        timestamp: '2025-10-06T11:00:00Z',
+        payload: {
+          'network': {
+            'method': 'POST',
+            'url': 'https://h/EPAMobileAppServices/resources/empCardImageM',
+            'statusCode': 404,
+            'hasResponse': true,
+          },
+        },
+      ),
+      IngestEvent(
+        type: 'network',
+        timestamp: '2025-10-06T11:01:00Z',
+        payload: {
+          'network': {
+            'method': 'POST',
+            'url': 'https://h/EPAMobileAppServices/resources/empCardImageM',
+            'hasResponse': false,
+            'errorType': 'connectionTimeout',
+            'error': 'connectionTimeout',
+          },
+        },
+      ),
+      IngestEvent(
+        type: 'network',
+        timestamp: '2025-10-06T11:02:00Z',
+        payload: {
+          'network': {
+            'method': 'POST',
+            'url': 'https://h/EPAMobileAppServices/resources/empCardImageM',
+            'statusCode': 500,
+            'hasResponse': true,
+          },
+        },
+      ),
+    ]);
+    final r = await analytics.apiHits(pid2, from: oct6, to: oct6, tz: 'UTC');
+    expect(r['totals'], containsPair('expected', 2));
+    expect(r['totals'], containsPair('errors', 1));
+    final ep = (r['endpoints'] as List).cast<Map>().single;
+    expect(ep['expected'], 2);
+    expect(ep['errors'], 1);
+  });
+
   test('coverage reports SDK scope and ignored codes', () async {
     final r = await hits(oct6, oct6);
     expect(r['coverage'], containsPair('networkLogScope', 'all'));

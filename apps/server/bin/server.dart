@@ -13,8 +13,11 @@ import 'package:scout_server/notifications/telegram_client.dart';
 import 'package:scout_server/notifications/notification_service.dart';
 import 'package:scout_server/notifications/monitor_scheduler.dart';
 import 'package:scout_server/health_check/uptime_monitor.dart';
+import 'package:scout_server/retention/detection_scheduler.dart';
+import 'package:scout_server/retention/issue_counter_scheduler.dart';
 import 'package:scout_server/retention/issue_signals_scheduler.dart';
 import 'package:scout_server/retention/retention_scheduler.dart';
+import 'package:scout_server/retention/session_sweep_scheduler.dart';
 import 'package:scout_server/retention/friction_backfill.dart';
 import 'package:scout_server/retention/search_text_backfill.dart';
 import 'package:scout_server/reports/report_service.dart';
@@ -27,6 +30,13 @@ Future<void> main() async {
     final db = ScoutDb(config.dbConfig);
     await runMigrations(db);
     await db.ping();
+    final schema = await db.ensureSchema();
+    if (schema.pendingMigrations.isNotEmpty) {
+      stderr.writeln('Pending migrations: ${schema.pendingMigrations.join(', ')}');
+    }
+    if (!schema.frictionReady) {
+      stderr.writeln('Session friction columns missing — friction/sessions return 503 until migration 044 applies');
+    }
 
     final cipher = KeyCipher(config.encryptionKey);
     final platformStore = PlatformStore(db);
@@ -42,9 +52,22 @@ Future<void> main() async {
       dispatcher: dispatcher,
       config: config,
     );
-    final store = ScoutStore(db, cipher: cipher, notifications: notificationService);
+    final store = ScoutStore(
+      db,
+      cipher: cipher,
+      notifications: notificationService,
+      rollupReads: config.rollupReads,
+      ingestV2: config.ingestV2,
+      payloadSplit: config.payloadSplit,
+      eventsPartitions: config.eventsPartitions,
+      uptimeProbeDays: config.uptimeProbeDays,
+      notificationDeliveryDays: config.notificationDeliveryDays,
+      healthCheckRunDays: config.healthCheckRunDays,
+      dashboardLogDays: config.dashboardLogDays,
+      identityDailyStatsDays: config.identityDailyStatsDays,
+    );
     notificationService.scout = store;
-    final analytics = AnalyticsStore(db);
+    final analytics = AnalyticsStore(db, rollupReads: config.rollupReads, payloadSplit: config.payloadSplit);
 
     MonitorScheduler(
       scout: store,
@@ -61,11 +84,17 @@ Future<void> main() async {
       platformStore: platformStore,
       notifications: notificationService,
       config: config,
+      scout: store,
     ).start();
     RetentionScheduler(store: store).start();
     SearchTextBackfill(store: store).start();
-    FrictionBackfill(analytics: analytics).start();
+    if (schema.frictionReady) FrictionBackfill(analytics: analytics, store: store).start();
     IssueSignalsScheduler(store: store).start();
+    DetectionScheduler(store: store).start();
+    if (config.ingestV2) {
+      SessionSweepScheduler(store: store).start();
+      IssueCounterScheduler(store: store).start();
+    }
     final handler = createApp(
       config: config,
       store: store,

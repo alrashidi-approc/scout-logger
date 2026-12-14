@@ -39,6 +39,19 @@ Future<void> main() async {
       expect(await recorded(901), isTrue);
       expect(await one("SELECT indisvalid FROM pg_index WHERE indexrelid = 't900_x'::regclass"), isTrue);    });
 
+    test('drops an index concurrently and records the version', () async {
+      File('${dir.path}/930_t.sql').writeAsStringSync(
+        'CREATE TABLE t930 (x int); CREATE INDEX t930_x ON t930 (x);',
+      );
+      File('${dir.path}/931_t_x.concurrent.sql').writeAsStringSync(
+        'DROP INDEX CONCURRENTLY IF EXISTS t930_x;',
+      );
+
+      await runMigrations(db, dir: dir, concurrent: true);
+      expect(await recorded(931), isTrue);
+      expect(await one("SELECT to_regclass('t930_x')::text"), isNull);
+    });
+
     test('a failed build drops the invalid index and is not recorded', () async {
       File('${dir.path}/910_t.sql').writeAsStringSync('CREATE TABLE t910 (x int); INSERT INTO t910 VALUES (1), (1);');
       File('${dir.path}/911_t_x.concurrent.sql').writeAsStringSync('CREATE UNIQUE INDEX CONCURRENTLY t910_x ON t910 (x);');

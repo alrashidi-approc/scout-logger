@@ -39,6 +39,7 @@ class _AdvancedSearchScreenState extends State<AdvancedSearchScreen> {
   bool _loadingMore = false;
   bool _hasData = false;
   bool _hasMore = false;
+  String? _cursor;
   bool _indexing = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
@@ -66,6 +67,7 @@ class _AdvancedSearchScreenState extends State<AdvancedSearchScreen> {
     if (events is! List) return false;
     _events = [for (final e in events) Map<String, dynamic>.from(e as Map)];
     _hasMore = cached['hasMore'] == true;
+    _cursor = cached['cursor'] as String?;
     _indexing = cached['indexing'] == true;
     _hasData = true;
     _loading = false;
@@ -79,6 +81,7 @@ class _AdvancedSearchScreenState extends State<AdvancedSearchScreen> {
     ScreenCache.instance.write(_cacheKey, <String, Object>{
       'events': _events,
       'hasMore': _hasMore,
+      if (_cursor != null) 'cursor': _cursor!,
       'indexing': _indexing,
     });
   }
@@ -112,13 +115,14 @@ class _AdvancedSearchScreenState extends State<AdvancedSearchScreen> {
         q: _search,
         period: _period,
         limit: _pageSize,
-        offset: more ? _events.length : 0,
+        cursor: more ? _cursor : null,
       );
       final events = (page['events'] as List).cast<Map<String, dynamic>>();
       if (!mounted) return;
       setState(() {
         _events = more ? [..._events, ...events] : events;
         _hasMore = page['hasMore'] == true;
+        _cursor = page['nextCursor'] as String?;
         _indexing = page['indexing'] == true;
         _hasData = true;
         _loading = false;

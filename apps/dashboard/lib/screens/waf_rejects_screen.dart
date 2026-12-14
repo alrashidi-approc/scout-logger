@@ -54,6 +54,7 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
   int _offset = 0;
   int _total = 0;
   bool _hasMore = false;
+  String? _cursor;
   late PeriodFilter _period;
   late String _search;
   String? _environment;
@@ -97,6 +98,7 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
     _total = cached['total'] as int? ?? _events.length;
     _hasMore = cached['hasMore'] == true;
     _offset = cached['offset'] as int? ?? 0;
+    _cursor = cached['cursor'] as String?;
     _environments = (cached['environments'] as List?)?.map((e) => e.toString()).toList() ?? [];
     _appVersions = (cached['appVersions'] as List?)?.map((e) => e.toString()).toList() ?? [];
     _waf = cached['waf'] is Map ? Map<String, dynamic>.from(cached['waf'] as Map) : null;
@@ -113,6 +115,7 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
       'total': _total,
       'hasMore': _hasMore,
       'offset': _offset,
+      'cursor': _cursor,
       'environments': _environments,
       'appVersions': _appVersions,
       'waf': _waf,
@@ -155,7 +158,8 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
         environment: _environment,
         appVersion: _appVersion,
         limit: _pageSize,
-        offset: more ? _offset + _pageSize : 0,
+        offset: 0,
+        cursor: more ? _cursor : null,
         view: 'all',
       );
       if (!mounted) return;
@@ -173,6 +177,7 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
         }
         _total = page['total'] as int? ?? _events.length;
         _hasMore = page['hasMore'] == true;
+        _cursor = page['nextCursor'] as String?;
         _hasData = true;
         _loading = false;
         _refreshing = false;

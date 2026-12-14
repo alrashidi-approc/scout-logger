@@ -6,6 +6,7 @@ import 'package:shelf_router/shelf_router.dart';
 import 'config/server_config.dart';
 import 'middleware/auth_middleware.dart';
 import 'middleware/http_utils.dart';
+import 'middleware/rollup_cache.dart';
 import 'middleware/rate_limit.dart';
 import 'routes/api_routes.dart';
 import 'routes/auth_routes.dart';
@@ -45,29 +46,38 @@ Handler createApp({
       );
   final mail = email ?? EmailService(config);
   final router = Router();
-  final geo = GeoEnricher(enabled: config.geoEnabled);
+  final geo = GeoEnricher(enabled: config.geoEnabled, trustedProxy: config.trustedProxy, hashSalt: config.encryptionKey);
   final web = dashboardWebHandler(config);
   final api = apiRoutes(
     config,
     store,
-    analytics ?? AnalyticsStore(store.db),
+    analytics ?? AnalyticsStore(store.db, rollupReads: config.rollupReads, payloadSplit: config.payloadSplit),
     auth,
     notifications: notifications,
     notificationStore: notificationStore,
   );
   final dash = config.dashboardWebPath;
-  final ipClient = rateLimit(RateLimiter(600, const Duration(minutes: 1)), remoteIp);
-  final keyClient = rateLimit(RateLimiter(20000, const Duration(minutes: 1)), bearerToken);
-  final ipAuth = rateLimit(RateLimiter(30, const Duration(minutes: 1)), remoteIp);
+  final keyClient = rateLimit(RateLimiter(config.ingestKeyLimitPerMin, const Duration(minutes: 1)), bearerToken);
+  final installClient = RateLimiter(config.ingestInstallLimitPerMin, const Duration(minutes: 1));
+  final ipAuth = rateLimit(
+    RateLimiter(config.authIpLimitPerMin, const Duration(minutes: 1)),
+    (req) => clientIp(req, trustedProxy: config.trustedProxy),
+  );
 
-  router.get('/health', (_) => Response.ok('{"ok":true}', headers: {'Content-Type': 'application/json'}));
+  router.get('/health', (_) async {
+    final schema = await store.db.ensureSchema();
+    return Response.ok(
+      jsonEncode({'ok': true, ...schema.toJson()}),
+      headers: {'Content-Type': 'application/json'},
+    );
+  });
   router.get('/', (_) => Response.found('${config.dashboardUrlPath}/'));
   router.get('/scout', (_) => Response.found('${config.dashboardUrlPath}/'));
-  router.post('/v1/events/batch', ipClient(keyClient(ingestRoutes(store, geo))));
-  router.get('/v1/client/config', ipClient(keyClient(clientConfigRoutes(store))));
+  router.post('/v1/events/batch', keyClient(ingestRoutes(store, geo, installLimiter: installClient)));
+  router.get('/v1/client/config', keyClient(clientConfigRoutes(store)));
   router.mount('/v1/share/', shareRoutes(store));
   router.post('/slack/interactions', slackRoutes(config, store));
-  router.post('/telegram/webhook', telegramWebhook(config, notificationStore, store, analytics ?? AnalyticsStore(store.db)));
+  router.post('/telegram/webhook', telegramWebhook(config, notificationStore, store, analytics ?? AnalyticsStore(store.db, rollupReads: config.rollupReads, payloadSplit: config.payloadSplit)));
 
   router.get('/api/dashboard/config', (_) async {
     return Response.ok(
@@ -85,7 +95,7 @@ Handler createApp({
   });
 
   router.mount('/api/auth/', ipAuth(authRoutes(config: config, auth: auth, jwt: tokens, email: mail)));
-  router.mount('/api/', requireAuth(config, tokens, auth)(api));
+  router.mount('/api/', requireAuth(config, tokens, auth)(Pipeline().addMiddleware(rollupCacheMiddleware()).addHandler(api)));
 
   if (web != null) {
     router.get('/$dash', (_) => Response.found('/$dash/'));

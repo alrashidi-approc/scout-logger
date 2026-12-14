@@ -84,34 +84,35 @@ class GeoResolution {
 }
 
 class GeoEnricher {
-  GeoEnricher({required this.enabled});
-
-  static const ipApiFields = 'status,country,countryCode,regionName,city,timezone,lat,lon';
+  GeoEnricher({required this.enabled, this.trustedProxy = '', this.hashSalt = ''});
 
   final bool enabled;
+  final String trustedProxy;
+  final String hashSalt;
 
   Future<GeoLookup> lookup(Map<String, String> headers, {String? remoteIp}) async {
     if (!enabled) return const GeoLookup();
+
+    final cfCountry = _trustedCfCountry(headers, remoteIp);
+    if (cfCountry != null) {
+      return GeoLookup(country: cfCountry, countryName: countryName(cfCountry));
+    }
 
     final ip = clientIp(headers, remoteIp: remoteIp);
     if (ip == null || isPrivateIp(ip)) {
       return const GeoLookup(country: 'LO', countryName: 'Local');
     }
 
-    final hit = _cache[ip];
-    if (hit != null && DateTime.now().isBefore(hit.expires)) return hit.geo;
-
-    final resolved = await resolveIp(ip);
-    final geo = resolved ?? const GeoLookup(country: '??', countryName: 'Unknown');
-    if (_cache.length >= 10000) _cache.remove(_cache.keys.first);
-    _cache[ip] = (
-      geo: geo,
-      expires: DateTime.now().add(resolved == null ? const Duration(minutes: 5) : const Duration(hours: 24)),
-    );
-    return geo;
+    return const GeoLookup(country: '??', countryName: 'Unknown');
   }
 
-  final _cache = <String, ({GeoLookup geo, DateTime expires})>{};
+  String? _trustedCfCountry(Map<String, String> headers, String? remoteIp) {
+    if (trustedProxy != 'cloudflare') return null;
+    if (remoteIp == null || !(InternetAddress.tryParse(remoteIp)?.isLoopback ?? false)) return null;
+    final code = headers['cf-ipcountry']?.trim().toUpperCase();
+    if (code == null || code.length != 2 || code == 'XX' || code == 'T1') return null;
+    return code;
+  }
 
   String? clientIp(Map<String, String> headers, {String? remoteIp}) {
     final forwarded = headers['x-forwarded-for'];
@@ -124,9 +125,9 @@ class GeoEnricher {
   }
 
   String hashIp(String? ip) {
-    if (ip == null || ip.isEmpty) return '';
+    if (hashSalt.isEmpty || ip == null || ip.isEmpty) return '';
     final truncated = ip.contains(':') ? ip : ip.split('.').take(3).join('.');
-    return sha256.convert(utf8.encode(truncated)).toString().substring(0, 16);
+    return sha256.convert(utf8.encode('$hashSalt:$truncated')).toString().substring(0, 16);
   }
 
   static bool isPrivateIp(String ip) {
@@ -236,39 +237,4 @@ class GeoEnricher {
     return names[code.toUpperCase()];
   }
 
-  static Future<GeoLookup?> resolveIp(String ip) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
-    try {
-      final req = await client.getUrl(
-        Uri.parse('http://ip-api.com/json/$ip?fields=$ipApiFields'),
-      );
-      final res = await req.close().timeout(const Duration(seconds: 2));
-      if (res.statusCode != 200) return null;
-      return parseIpApiBody(await res.transform(utf8.decoder).join());
-    } catch (_) {
-      return null;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  static GeoLookup? parseIpApiBody(String body) {
-    try {
-      final j = jsonDecode(body) as Map<String, dynamic>;
-      if (j['status'] != 'success') return null;
-      final code = j['countryCode']?.toString();
-      if (code == null || code.isEmpty) return null;
-      return GeoLookup(
-        country: code.toUpperCase(),
-        countryName: j['country']?.toString() ?? countryName(code),
-        region: j['regionName']?.toString(),
-        city: j['city']?.toString(),
-        timezone: j['timezone']?.toString(),
-        latitude: (j['lat'] as num?)?.toDouble(),
-        longitude: (j['lon'] as num?)?.toDouble(),
-      );
-    } catch (_) {
-      return null;
-    }
-  }
 }

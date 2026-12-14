@@ -1,7 +1,7 @@
 /// SQL ↔ Dart duals: edit both sides (+ a migration if it backs a generated column).
 library;
 
-import 'package:scout_models/scout_models.dart' show isExpectedOrNonOperationalNetwork;
+import 'package:scout_models/scout_models.dart' show apiEndpointPath, isExpectedOrNonOperationalNetwork;
 
 /// SQL fragment — append as `AND $sqlHideSessionHeartbeat` on events queries.
 /// Matches the `WHERE NOT is_heartbeat` partial indexes (016) verbatim.
@@ -69,14 +69,14 @@ const sqlRoutineRetentionEvent = '''
 const sqlErrorRetentionEvent = '(is_error OR issue_id IS NOT NULL)';
 
 /// Stable bucket key for Grouped events view (ephemeral API rollup).
-String sqlEventGroupKey({String alias = ''}) {
+String sqlEventGroupKey({String alias = '', String payload = 'payload'}) {
   final p = alias.isEmpty ? '' : '$alias.';
   return '''
 CASE
   WHEN ${p}issue_id IS NOT NULL THEN 'issue|' || ${p}issue_id::text
   WHEN ${p}type = 'network' THEN
     'network|' || UPPER(COALESCE(${p}payload->'network'->>'method', 'GET')) || '|' ||
-    SPLIT_PART(COALESCE(${p}payload->'network'->>'url', ${p}payload->'network'->>'path', ''), '?', 1)
+    SPLIT_PART(COALESCE($payload->'network'->>'url', $payload->'network'->>'path', ${p}route, ''), '?', 1)
   ELSE
     ${p}type || '|' || LOWER(LEFT(TRIM(BOTH FROM COALESCE(
       NULLIF(${p}payload->>'action', ''),
@@ -166,27 +166,15 @@ regexp_replace(
 const sqlApiEndpointMethod = "UPPER(COALESCE(NULLIF(btrim(payload->'network'->>'method'), ''), 'REQUEST'))";
 
 String sqlDeviceNameExpr({String alias = ''}) {
-  final p = alias.isEmpty ? '' : '$alias.';
-  return "COALESCE(NULLIF(${p}payload->'device'->>'deviceName', ''), NULLIF(${p}payload->'device'->>'deviceModel', ''), NULLIF(${p}payload->'device'->>'model', ''))";
+  final payload = sqlFullPayload(alias: alias);
+  return "COALESCE(NULLIF($payload->'device'->>'deviceName', ''), NULLIF($payload->'device'->>'deviceModel', ''), NULLIF($payload->'device'->>'model', ''))";
 }
 
-/// Text matched by event search. Must stay identical to the `events_search_trgm`
-/// index expression (026) or search falls back to scanning events.
+/// Text matched by event search. Uses `events.search_text` and
+/// `events_search_text_trgm` so ILIKE does not scan payload JSON.
 String sqlEventSearchText({String alias = ''}) {
   final p = alias.isEmpty ? '' : '$alias.';
-  return _searchText([
-    '${p}message',
-    '${p}user_id',
-    '${p}session_id',
-    '${p}install_id',
-    "${p}payload->'network'->>'url'",
-    "${p}payload->'network'->>'traceId'",
-    sqlDeviceNameExpr(alias: alias),
-    "${p}payload->'user'->>'email'",
-    "${p}payload->'user'->>'name'",
-    "left(${p}payload->>'stack', 2000)",
-    "left(${p}payload->>'stackTrace', 2000)",
-  ]);
+  return '${p}search_text';
 }
 
 /// Matches the `user_stats_search_trgm` index (028).
@@ -358,12 +346,58 @@ LOWER(SPLIT_PART(TRIM(BOTH FROM COALESCE(
 )), ';', 1))''';
 }
 
-String sqlNetworkResponseBody({String alias = ''}) {
+Map<String, dynamic>? _networkMap(Map<String, dynamic> payload) {
+  final n = payload['network'];
+  return n is Map ? Map<String, dynamic>.from(n) : null;
+}
+
+int? networkStatusCode(Map<String, dynamic> payload) {
+  final raw = _networkMap(payload)?['statusCode'];
+  if (raw is int) return raw;
+  if (raw is num) return raw.toInt();
+  return int.tryParse('$raw');
+}
+
+String? networkContentType(Map<String, dynamic> payload) {
+  final n = _networkMap(payload);
+  if (n == null) return null;
+  final response = n['response'] is Map ? Map<String, dynamic>.from(n['response'] as Map) : const <String, dynamic>{};
+  final headers = response['headers'] is Map ? Map<String, dynamic>.from(response['headers'] as Map) : const <String, dynamic>{};
+  String? first(List<Object?> values) {
+    for (final v in values) {
+      final s = v?.toString().trim() ?? '';
+      if (s.isNotEmpty) return s;
+    }
+    return null;
+  }
+
+  final raw = first([
+    headers['content-type'],
+    headers['Content-Type'],
+    response['contentType'],
+    response['content-type'],
+    n['contentType'],
+    n['content-type'],
+  ]);
+  if (raw == null) return null;
+  return raw.split(';').first.trim().toLowerCase();
+}
+
+String? networkHitRoute(Map<String, dynamic> payload) {
+  final n = _networkMap(payload);
+  if (n == null) return null;
+  final url = (n['url'] ?? n['path'] ?? '').toString();
+  final route = apiEndpointPath(url);
+  return route.isEmpty ? null : route;
+}
+
+String sqlNetworkResponseBody({String alias = '', String? payload}) {
   final p = alias.isEmpty ? '' : '$alias.';
+  final src = payload ?? '${p}payload';
   return '''
 COALESCE(
-  ${p}payload->'network'->'response'->>'body',
-  ${p}payload->'network'->>'responseBody',
+  $src->'network'->'response'->>'body',
+  $src->'network'->>'responseBody',
   ''
 )''';
 }
@@ -379,25 +413,32 @@ String sqlIsWafRejectEvent({
   String alias = '',
   required List<int> statusCodes,
   required List<String> contentTypes,
+  bool promoted = true,
+  String? payload,
 }) {
   if (statusCodes.isEmpty || contentTypes.isEmpty) return 'FALSE';
   final p = alias.isEmpty ? '' : '$alias.';
+  final src = payload ?? '${p}payload';
   final ct = sqlNetworkContentType(alias: alias);
-  final body = sqlNetworkResponseBody(alias: alias);
+  final body = sqlNetworkResponseBody(alias: alias, payload: src);
   // Text IN is cheaper than ::int cast + digit regex on every network row.
   final codes = _sqlTextList(statusCodes.map((c) => '$c').toList());
   final types = _sqlTextList(contentTypes.map((e) => e.toLowerCase()).toList());
+  final codeExpr = promoted
+      ? 'COALESCE(${p}status_code::text, $src->\'network\'->>\'statusCode\')'
+      : '$src->\'network\'->>\'statusCode\'';
+  final ctExpr = promoted ? 'COALESCE(NULLIF(${p}content_type, \'\'), $ct)' : ct;
   return '''
 (
   ${p}type = 'network'
-  AND (${p}payload->'network'->>'statusCode') IN ($codes)
+  AND $codeExpr IN ($codes)
   AND (
     (
-      $ct <> ''
-      AND $ct IN ($types)
+      $ctExpr <> ''
+      AND $ctExpr IN ($types)
     )
     OR (
-      $ct = ''
+      $ctExpr = ''
       AND LEFT($body, 1024) ~* '(<html|request rejected|cf-ray|attention required|access denied)'
     )
   )
@@ -469,4 +510,67 @@ String? extractWafRequestId(String? html, {String? headerRay}) {
   final ray = headerRay?.trim();
   if (ray != null && ray.isNotEmpty) return ray;
   return null;
+}
+
+const eventSummaryLimit = 512;
+
+/// Filterable JSON kept on `events.payload`. Bodies, breadcrumbs, and device
+/// context live in `event_details`.
+Map<String, dynamic> eventSummary(Map<String, dynamic> payload) {
+  final device = _sumMap(payload['device']);
+  final network = _sumMap(payload['network']);
+  final readable = _sumMap(network['readable']);
+  final screen = _sumMap(payload['screen']);
+  final summary = <String, dynamic>{
+    if (payload['level'] != null) 'level': payload['level'],
+    if (payload['category'] != null) 'category': payload['category'],
+    if (payload['action'] != null) 'action': payload['action'],
+    if (screen['currentRoute'] != null) 'screen': {'currentRoute': screen['currentRoute']},
+    if (device['isSimulator'] != null) 'device': {'isSimulator': device['isSimulator']},
+    if (network.isNotEmpty)
+      'network': {
+        for (final key in ['method', 'statusCode', 'error'])
+          if (network[key] != null) key: key == 'error' ? _sumClip(network[key], 120) : network[key],
+        if (readable.isNotEmpty)
+          'readable': {
+            for (final key in ['faultKind', 'operationalError'])
+              if (readable[key] != null) key: readable[key],
+          },
+      },
+  };
+  return summary;
+}
+
+String? eventFailureKind(Map<String, dynamic> payload) {
+  final readable = _sumMap(_sumMap(payload['network'])['readable']);
+  final failure = readable['failureKind']?.toString();
+  if (failure != null && failure.isNotEmpty) return failure;
+  final fault = readable['faultKind']?.toString();
+  if (fault != null && fault.isNotEmpty) return fault;
+  return null;
+}
+
+String sqlEventsFrom({String alias = '', bool details = true}) => alias.isEmpty ? 'events' : 'events $alias';
+
+String sqlFullPayload({String alias = '', bool details = true}) {
+  final col = alias.isEmpty ? 'payload' : '$alias.payload';
+  if (!details) return col;
+  final id = alias.isEmpty ? 'id' : '$alias.id';
+  final recv = alias.isEmpty ? 'received_at' : '$alias.received_at';
+  return 'COALESCE((SELECT payload FROM event_details WHERE event_id = $id AND received_at = $recv), $col)';
+}
+
+String sqlFullEnrichment({String alias = '', bool details = true}) {
+  final col = alias.isEmpty ? 'enrichment' : '$alias.enrichment';
+  if (!details) return col;
+  final id = alias.isEmpty ? 'id' : '$alias.id';
+  final recv = alias.isEmpty ? 'received_at' : '$alias.received_at';
+  return 'COALESCE((SELECT enrichment FROM event_details WHERE event_id = $id AND received_at = $recv), $col)';
+}
+
+Map<String, dynamic> _sumMap(Object? value) => value is Map ? Map<String, dynamic>.from(value) : const {};
+
+String _sumClip(Object? value, int max) {
+  final text = value?.toString() ?? '';
+  return text.length <= max ? text : text.substring(0, max);
 }

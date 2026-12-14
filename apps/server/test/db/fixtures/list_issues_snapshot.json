@@ -19,16 +19,16 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
-      "eventCount": 2,
+      "eventCount": 1,
       "affectedUsers": 1,
       "topCountry": null,
       "priority": 0,
@@ -43,14 +43,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
+      "regressedAt": null,
+      "severity": "low",
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 3,
       "affectedUsers": 0,
@@ -67,10 +67,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     },
     {
       "type": "error",
@@ -91,10 +91,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     },
     {
       "type": "error",
@@ -115,18 +115,16 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
-    }
-  ],
-  "dnull crash": [
+      "topDevice": "Galaxy S22"
+    },
     {
       "type": "crash",
       "title": "beta crash",
       "status": "open",
-      "eventCount": 2,
+      "eventCount": 1,
       "affectedUsers": 1,
       "topCountry": null,
       "priority": 0,
@@ -141,10 +139,36 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "regressedAt": null,
+      "severity": "low",
+      "level": "fatal",
+      "topDevice": "iPhone 14"
+    }
+  ],
+  "dnull crash": [
+    {
+      "type": "crash",
+      "title": "beta crash",
+      "status": "open",
+      "eventCount": 1,
+      "affectedUsers": 1,
+      "topCountry": null,
+      "priority": 0,
+      "priorityReasons": [],
+      "spike": false,
+      "spikeAt": null,
+      "noiseReason": null,
+      "firstRelease": null,
+      "summary": null,
+      "likelyCause": null,
+      "culprit": null,
+      "autoStatusReason": null,
+      "autoStatusAt": null,
+      "suspects": [],
+      "regressedAt": null,
+      "severity": "low",
+      "level": "fatal",
+      "topDevice": "iPhone 14"
     }
   ],
   "dnull open": [
@@ -167,16 +191,16 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
-      "eventCount": 2,
+      "eventCount": 1,
       "affectedUsers": 1,
       "topCountry": null,
       "priority": 0,
@@ -191,14 +215,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
+      "regressedAt": null,
+      "severity": "low",
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 3,
       "affectedUsers": 0,
@@ -215,10 +239,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     },
     {
       "type": "error",
@@ -239,10 +263,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     },
     {
       "type": "error",
@@ -263,10 +287,34 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
+    },
+    {
+      "type": "crash",
+      "title": "beta crash",
+      "status": "open",
+      "eventCount": 1,
+      "affectedUsers": 1,
+      "topCountry": null,
+      "priority": 0,
+      "priorityReasons": [],
+      "spike": false,
+      "spikeAt": null,
+      "noiseReason": null,
+      "firstRelease": null,
+      "summary": null,
+      "likelyCause": null,
+      "culprit": null,
+      "autoStatusReason": null,
+      "autoStatusAt": null,
+      "suspects": [],
+      "regressedAt": null,
+      "severity": "low",
+      "level": "fatal",
+      "topDevice": "iPhone 14"
     }
   ],
   "dnull q-title": [
@@ -289,10 +337,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     }
   ],
   "dnull q-user": [
@@ -315,66 +363,17 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
-  "dnull q-device": [
-    {
-      "type": "error",
-      "title": "delta oops",
-      "status": "open",
-      "eventCount": 4,
-      "affectedUsers": 3,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "low",
-      "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
-    },
-    {
-      "type": "error",
-      "title": "gamma fail",
-      "status": "open",
-      "eventCount": 1,
-      "affectedUsers": 1,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "low",
-      "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
-    }
-  ],
+  "dnull q-device": [],
   "dnull q-url": [
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 3,
       "affectedUsers": 0,
@@ -391,10 +390,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     }
   ],
   "dnull env": [
@@ -417,10 +416,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "error",
@@ -441,10 +440,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     },
     {
       "type": "error",
@@ -465,10 +464,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "dnull ver": [
@@ -491,34 +490,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
-    },
-    {
-      "type": "crash",
-      "title": "beta crash",
-      "status": "open",
-      "eventCount": 1,
-      "affectedUsers": 1,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "medium",
-      "level": "fatal",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "error",
@@ -539,10 +514,34 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
+    },
+    {
+      "type": "crash",
+      "title": "beta crash",
+      "status": "open",
+      "eventCount": 1,
+      "affectedUsers": 1,
+      "topCountry": null,
+      "priority": 0,
+      "priorityReasons": [],
+      "spike": false,
+      "spikeAt": null,
+      "noiseReason": null,
+      "firstRelease": null,
+      "summary": null,
+      "likelyCause": null,
+      "culprit": null,
+      "autoStatusReason": null,
+      "autoStatusAt": null,
+      "suspects": [],
+      "regressedAt": null,
+      "severity": "low",
+      "level": "fatal",
+      "topDevice": "iPhone 14"
     }
   ],
   "dnull device": [
@@ -565,10 +564,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
       "type": "error",
@@ -589,10 +588,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     }
   ],
   "dnull env+q": [
@@ -615,10 +614,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "dnull limit": [
@@ -641,16 +640,16 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
-      "eventCount": 2,
+      "eventCount": 1,
       "affectedUsers": 1,
       "topCountry": null,
       "priority": 0,
@@ -665,10 +664,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
+      "regressedAt": null,
+      "severity": "low",
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     }
   ],
   "d1 all": [
@@ -691,14 +690,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -716,15 +715,15 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 1,
       "affectedUsers": 0,
@@ -741,40 +740,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     }
   ],
-  "d1 crash": [
-    {
-      "type": "crash",
-      "title": "beta crash",
-      "status": "open",
-      "eventCount": 1,
-      "affectedUsers": 1,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
-      "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
-    }
-  ],
+  "d1 crash": [],
   "d1 open": [
     {
       "type": "error",
@@ -795,14 +768,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -820,15 +793,15 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 1,
       "affectedUsers": 0,
@@ -845,11 +818,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     }
   ],
   "d1 q-title": [
@@ -872,11 +845,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     }
   ],
   "d1 q-user": [],
@@ -884,7 +857,7 @@
   "d1 q-url": [
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 1,
       "affectedUsers": 0,
@@ -901,11 +874,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     }
   ],
   "d1 env": [],
@@ -930,10 +903,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     }
   ],
   "d1 env+q": [],
@@ -957,14 +930,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -982,11 +955,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     }
   ],
   "d7 all": [
@@ -1009,14 +982,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -1034,15 +1007,15 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 2,
       "affectedUsers": 0,
@@ -1059,11 +1032,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     },
     {
       "type": "error",
@@ -1084,40 +1057,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 4,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
-  "d7 crash": [
-    {
-      "type": "crash",
-      "title": "beta crash",
-      "status": "open",
-      "eventCount": 1,
-      "affectedUsers": 1,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
-      "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
-    }
-  ],
+  "d7 crash": [],
   "d7 open": [
     {
       "type": "error",
@@ -1138,14 +1085,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -1163,15 +1110,15 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 2,
       "affectedUsers": 0,
@@ -1188,11 +1135,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     },
     {
       "type": "error",
@@ -1213,11 +1160,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 4,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "d7 q-title": [
@@ -1240,11 +1187,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     }
   ],
   "d7 q-user": [
@@ -1267,44 +1214,18 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 4,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
-  "d7 q-device": [
-    {
-      "type": "error",
-      "title": "delta oops",
-      "status": "open",
-      "eventCount": 3,
-      "affectedUsers": 3,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "low",
-      "totalEventCount": 4,
-      "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
-    }
-  ],
+  "d7 q-device": [],
   "d7 q-url": [
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 2,
       "affectedUsers": 0,
@@ -1321,11 +1242,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     }
   ],
   "d7 env": [
@@ -1348,10 +1269,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "error",
@@ -1372,10 +1293,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "d7 ver": [
@@ -1398,10 +1319,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "error",
@@ -1422,10 +1343,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "d7 device": [
@@ -1448,10 +1369,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
       "type": "error",
@@ -1472,10 +1393,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     }
   ],
   "d7 env+q": [
@@ -1498,10 +1419,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "d7 limit": [
@@ -1524,14 +1445,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -1549,11 +1470,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     }
   ],
   "d30 all": [
@@ -1576,14 +1497,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -1601,15 +1522,15 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 3,
       "affectedUsers": 0,
@@ -1626,11 +1547,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     },
     {
       "type": "error",
@@ -1651,11 +1572,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 4,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     },
     {
       "type": "error",
@@ -1676,40 +1597,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 1,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
-  "d30 crash": [
-    {
-      "type": "crash",
-      "title": "beta crash",
-      "status": "open",
-      "eventCount": 1,
-      "affectedUsers": 1,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
-      "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
-    }
-  ],
+  "d30 crash": [],
   "d30 open": [
     {
       "type": "error",
@@ -1730,14 +1625,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -1755,15 +1650,15 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 3,
       "affectedUsers": 0,
@@ -1780,11 +1675,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     },
     {
       "type": "error",
@@ -1805,11 +1700,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 4,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     },
     {
       "type": "error",
@@ -1830,11 +1725,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 1,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "d30 q-title": [
@@ -1857,11 +1752,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     }
   ],
   "d30 q-user": [
@@ -1884,69 +1779,18 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 4,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
-  "d30 q-device": [
-    {
-      "type": "error",
-      "title": "delta oops",
-      "status": "open",
-      "eventCount": 3,
-      "affectedUsers": 3,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "low",
-      "totalEventCount": 4,
-      "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
-    },
-    {
-      "type": "error",
-      "title": "gamma fail",
-      "status": "open",
-      "eventCount": 1,
-      "affectedUsers": 1,
-      "topCountry": null,
-      "priority": 0,
-      "priorityReasons": [],
-      "spike": false,
-      "spikeAt": null,
-      "noiseReason": null,
-      "firstRelease": null,
-      "summary": null,
-      "likelyCause": null,
-      "culprit": null,
-      "autoStatusReason": null,
-      "autoStatusAt": null,
-      "suspects": [],
-      "severity": "low",
-      "totalEventCount": 1,
-      "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
-    }
-  ],
+  "d30 q-device": [],
   "d30 q-url": [
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 3,
       "affectedUsers": 0,
@@ -1963,11 +1807,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "statusCode": "500",
-      "regressedAt": null
+      "statusCode": "500"
     }
   ],
   "d30 env": [
@@ -1990,10 +1834,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "error",
@@ -2014,10 +1858,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     },
     {
       "type": "error",
@@ -2038,10 +1882,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "d30 ver": [
@@ -2064,10 +1908,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     },
     {
       "type": "error",
@@ -2088,10 +1932,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "d30 device": [
@@ -2114,10 +1958,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
       "type": "error",
@@ -2138,10 +1982,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     }
   ],
   "d30 env+q": [
@@ -2164,10 +2008,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "d30 limit": [
@@ -2190,14 +2034,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 3,
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
-      "type": "crash",
+      "type": "error",
       "title": "beta crash",
       "status": "open",
       "eventCount": 1,
@@ -2215,11 +2059,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
-      "severity": "medium",
-      "totalEventCount": 2,
+      "regressedAt": null,
+      "severity": "low",
+      "totalEventCount": 1,
       "level": "error",
-      "topDevice": "iPhone 14",
-      "regressedAt": null
+      "topDevice": "iPhone 14"
     }
   ],
   "until all": [
@@ -2242,11 +2086,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 4,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     },
     {
       "type": "error",
@@ -2267,11 +2111,11 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "totalEventCount": 1,
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "until env": [
@@ -2294,14 +2138,14 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Pixel 7",
-      "regressedAt": null
+      "topDevice": "Pixel 7"
     },
     {
       "type": "network",
-      "title": "POST /api/pay \u00b7 Server error",
+      "title": "POST /api/pay · 500 Internal Server Error",
       "status": "open",
       "eventCount": 1,
       "affectedUsers": 0,
@@ -2318,10 +2162,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "statusCode": "503",
-      "regressedAt": null
+      "statusCode": "503"
     },
     {
       "type": "error",
@@ -2342,10 +2186,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ],
   "until device": [
@@ -2368,10 +2212,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "fatal",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     },
     {
       "type": "error",
@@ -2392,10 +2236,10 @@
       "autoStatusReason": null,
       "autoStatusAt": null,
       "suspects": [],
+      "regressedAt": null,
       "severity": "low",
       "level": "error",
-      "topDevice": "Galaxy S22",
-      "regressedAt": null
+      "topDevice": "Galaxy S22"
     }
   ]
 }

@@ -1,0 +1,132 @@
+import 'dart:convert';
+
+import 'package:postgres/postgres.dart';
+
+import '../db/scout_db.dart';
+import '../util/ids.dart';
+
+const problemLabels = {'real', 'false_alarm', 'duplicate', 'not_actionable'};
+
+class ProblemStore {
+  ProblemStore(this.db);
+
+  final ScoutDb db;
+
+  Future<String> upsert({
+    required String projectId,
+    required String detector,
+    required String fingerprint,
+    required String title,
+    String severity = 'medium',
+    String status = 'open',
+    Map<String, dynamic> payload = const {},
+    DateTime? windowStart,
+    DateTime? windowEnd,
+  }) async {
+    final conn = await db.connect();
+    final id = newId();
+    final rows = await conn.execute(
+      Sql.named('''
+        INSERT INTO detected_problems (
+          id, project_id, detector, fingerprint, title, severity, status, shadow,
+          window_start, window_end, payload
+        ) VALUES (
+          @id, @pid, @det, @fp, @title, @sev, @status, TRUE, @ws, @we, @payload::jsonb
+        )
+        ON CONFLICT (project_id, detector, fingerprint) DO UPDATE SET
+          title = EXCLUDED.title,
+          severity = EXCLUDED.severity,
+          status = EXCLUDED.status,
+          window_start = EXCLUDED.window_start,
+          window_end = EXCLUDED.window_end,
+          payload = EXCLUDED.payload,
+          updated_at = now()
+        RETURNING id
+      '''),
+      parameters: {
+        'id': id,
+        'pid': projectId,
+        'det': detector,
+        'fp': fingerprint,
+        'title': title,
+        'sev': severity,
+        'status': status,
+        'ws': windowStart,
+        'we': windowEnd,
+        'payload': jsonEncode(payload),
+      },
+    );
+    return rows.first[0] as String;
+  }
+
+  Future<List<Map<String, dynamic>>> list(String projectId, {String? label, String? status}) async {
+    final conn = await db.connect();
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT id, project_id, detector, fingerprint, title, severity, status, label, shadow,
+               window_start, window_end, payload, detected_at, updated_at
+        FROM detected_problems
+        WHERE project_id = @pid
+          AND (@label::text IS NULL OR label = @label)
+          AND (@status::text IS NULL OR status = @status)
+        ORDER BY detected_at DESC
+        LIMIT 200
+      '''),
+      parameters: {'pid': projectId, 'label': label, 'status': status},
+    );
+    return [for (final r in rows) _row(r)];
+  }
+
+  Future<Map<String, dynamic>?> get(String projectId, String id) async {
+    final conn = await db.connect();
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT id, project_id, detector, fingerprint, title, severity, status, label, shadow,
+               window_start, window_end, payload, detected_at, updated_at
+        FROM detected_problems
+        WHERE project_id = @pid AND id = @id
+      '''),
+      parameters: {'pid': projectId, 'id': id},
+    );
+    return rows.isEmpty ? null : _row(rows.first);
+  }
+
+  Future<Map<String, dynamic>?> label(String projectId, String id, String label) async {
+    if (!problemLabels.contains(label)) {
+      throw ArgumentError('label must be real, false_alarm, duplicate, or not_actionable');
+    }
+    final conn = await db.connect();
+    final rows = await conn.execute(
+      Sql.named('''
+        UPDATE detected_problems
+        SET label = @label, updated_at = now()
+        WHERE project_id = @pid AND id = @id
+        RETURNING id, project_id, detector, fingerprint, title, severity, status, label, shadow,
+                  window_start, window_end, payload, detected_at, updated_at
+      '''),
+      parameters: {'pid': projectId, 'id': id, 'label': label},
+    );
+    return rows.isEmpty ? null : _row(rows.first);
+  }
+
+  Map<String, dynamic> _row(ResultRow r) {
+    String? iso(Object? v) => v is DateTime ? v.toUtc().toIso8601String() : v?.toString();
+    final payload = r[11];
+    return {
+      'id': r[0],
+      'projectId': r[1],
+      'detector': r[2],
+      'fingerprint': r[3],
+      'title': r[4],
+      'severity': r[5],
+      'status': r[6],
+      if (r[7] != null) 'label': r[7],
+      'shadow': r[8] == true,
+      if (r[9] != null) 'windowStart': iso(r[9]),
+      if (r[10] != null) 'windowEnd': iso(r[10]),
+      'payload': payload is Map ? Map<String, dynamic>.from(payload) : <String, dynamic>{},
+      'detectedAt': iso(r[12]),
+      'updatedAt': iso(r[13]),
+    };
+  }
+}

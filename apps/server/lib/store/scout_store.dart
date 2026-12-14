@@ -5,6 +5,7 @@ import 'package:postgres/postgres.dart';
 import 'package:scout_models/scout_models.dart';
 
 import '../db/scout_db.dart';
+import '../retention/partition_manager.dart';
 import '../notifications/notification_service.dart';
 import '../services/geo_enricher.dart';
 import '../services/key_cipher.dart';
@@ -13,25 +14,90 @@ import '../util/event_filters.dart';
 import '../util/event_search_text.dart';
 import '../util/event_trend.dart';
 import '../util/ids.dart';
+import '../util/scrubber.dart';
+import '../util/identity_mode.dart';
 import '../util/identity_rollups.dart';
+import '../util/ingest_rollups.dart';
 import '../util/insights.dart';
 import '../util/issue_rules.dart';
 import '../util/rollup_batch.dart';
+import '../util/route_health.dart';
+import '../util/rollup_reads.dart';
 import '../util/user_identity.dart';
 
 const _sessionIdleMinutes = 5;
 
-/// Raw events still stored. Retention never deletes past the shortest retention window, so
-/// later days come from daily_stats and older ones are counted. Odd settings fall back to 1 day.
-const _sqlStoredEventCount = r'''
-(SELECT ((SELECT COALESCE(SUM(d.events_total), 0) FROM daily_stats d WHERE d.project_id = p.id AND d.date >= w.day)
-       + (SELECT COUNT(*) FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat
-            AND e.occurred_at < w.day::timestamp AT TIME ZONE 'UTC'))::int
- FROM (SELECT (now() AT TIME ZONE 'UTC')::date + 1 - LEAST(
-         CASE WHEN rd IS NULL THEN 30 WHEN rd ~ '^[0-9]{1,3}$' THEN GREATEST(LEAST(rd::int, 365), 1) ELSE 1 END,
-         CASE WHEN ed IS NULL THEN 90 WHEN ed = '0' THEN 365 WHEN ed ~ '^[0-9]{1,3}$' THEN GREATEST(ed::int, 1) ELSE 1 END
-       ) AS day
-       FROM (SELECT p.settings #>> '{retention,routineDays}' AS rd, p.settings #>> '{retention,errorDays}' AS ed) s) w)''';
+/// Events received: daily_stats is kept after retention. Optional date bounds match [dateParams].
+const _sqlEventsReceivedAll = '''
+(SELECT COALESCE(SUM(d.events_total), 0)::int FROM daily_stats d WHERE d.project_id = p.id)''';
+
+const _sqlEventsReceivedWindow = '''
+(SELECT COALESCE(SUM(d.events_total), 0)::int FROM daily_stats d
+  WHERE d.project_id = p.id
+    AND (@fromDate::date IS NULL OR d.date >= @fromDate::date)
+    AND (@untilDate::date IS NULL OR d.date < @untilDate::date))''';
+
+const _sqlStoredRawEvents = '''
+(SELECT COUNT(*)::int FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat)''';
+
+/// Production-like release current at resolve time.
+const _sqlResolvedInRelease = '''
+(SELECT release FROM releases
+ WHERE project_id = issues.project_id AND lower(environment) IN ('production', 'prod', 'release')
+ GROUP BY release ORDER BY MIN(first_seen_at) DESC LIMIT 1)''';
+
+/// Monitor counts skip ignored and expected issues; expected network is already not [is_error].
+const _sqlMonitorIssueOk = '''
+(e.issue_id IS NULL OR NOT EXISTS (
+  SELECT 1 FROM issues i
+  WHERE i.id = e.issue_id
+    AND (i.status = 'ignored' OR 'expected' = ANY(i.priority_reasons))
+))''';
+
+/// Signal view: drop noise, device loops, expected, and ignored issues.
+const sqlSignalIssue = '''
+status <> 'ignored'
+AND noise_reason IS NULL
+AND NOT ('expected' = ANY(COALESCE(priority_reasons, '{}')))
+''';
+
+const sqlKnownIssue = '''
+status = 'ignored'
+OR noise_reason IS NOT NULL
+OR 'expected' = ANY(COALESCE(priority_reasons, '{}'))
+''';
+
+String _readableCanon(Object? v) {
+  if (v is Map) {
+    final keys = v.keys.map((k) => '$k').toList()..sort();
+    return '{${[for (final k in keys) '$k:${_readableCanon(v[k])}'].join(',')}}';
+  }
+  if (v is List) return '[${[for (final e in v) _readableCanon(e)].join(',')}]';
+  return '$v';
+}
+
+/// True when [eventRelease] is a lower dotted version than [current].
+bool releaseOlderThan(String? eventRelease, String? current) {
+  if (eventRelease == null || current == null || eventRelease.isEmpty || current.isEmpty || eventRelease == current) {
+    return false;
+  }
+  List<int>? parts(String v) {
+    final raw = v.split(RegExp(r'[^0-9]+')).where((s) => s.isNotEmpty).toList();
+    if (raw.isEmpty) return null;
+    return [for (final s in raw) int.parse(s)];
+  }
+
+  final a = parts(eventRelease);
+  final b = parts(current);
+  if (a == null || b == null) return false;
+  final n = a.length > b.length ? a.length : b.length;
+  for (var i = 0; i < n; i++) {
+    final x = i < a.length ? a[i] : 0;
+    final y = i < b.length ? b[i] : 0;
+    if (x != y) return x < y;
+  }
+  return false;
+}
 
 /// [needle] is already lowercased. Empty when [text] does not contain it.
 String _jsonSearchSnippet(String text, String needle) {
@@ -93,6 +159,17 @@ const _issueCols = 'id, fingerprint, type, title, status, event_count, affected_
     'culprit, auto_status_reason, auto_status_at, suspects, regressed_at';
 final _n = _issueCols.split(',').length;
 
+String _issueSelect([String alias = '']) {
+  final p = alias.isEmpty ? '' : '$alias.';
+  final id = alias.isEmpty ? 'issues.id' : '$alias.id';
+  return '${p}id, ${p}fingerprint, ${p}type, ${p}title, ${p}status, '
+      'GREATEST(${p}event_count, COALESCE((SELECT SUM(r.events)::int FROM rollup_issue_hour r WHERE r.issue_id = $id), 0)), '
+      'GREATEST(${p}affected_users, COALESCE((SELECT COUNT(DISTINCT e.user_id) FILTER (WHERE ${identifiedUserSql(alias: 'e')})::int FROM events e WHERE e.issue_id = $id), 0)), '
+      '${p}first_seen_at, ${p}last_seen_at, ${p}top_country, ${p}priority, ${p}priority_reasons, ${p}spike, ${p}spike_at, '
+      '${p}noise_reason, ${p}first_release, ${p}summary, ${p}likely_cause, ${p}culprit, ${p}auto_status_reason, '
+      '${p}auto_status_at, ${p}suspects, ${p}regressed_at';
+}
+
 List<String>? _normalizedEnvFilter(List<String>? environments) {
   if (environments == null || environments.isEmpty || environments.contains('*')) return null;
   final envs = environments.map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty).toSet().toList();
@@ -103,10 +180,13 @@ List<String>? _normalizedEnvFilter(List<String>? environments) {
 /// One fingerprint's events within an ingest batch, upserted as a single issue row.
 class _IssueEvents {
   /// [payload] is the batch's first event for this issue.
-  _IssueEvents(this.type, this.firstSeenAt, Map<String, dynamic> payload)
+  _IssueEvents(this.type, this.firstSeenAt, Map<String, dynamic> payload, {List<String>? inAppPackages})
       : firstRelease = releaseFromPayload(payload),
         v1Fingerprint = type == 'network' ? null : legacyFingerprint(type, payload),
-        culprit = type == 'network' ? _nonEmpty(networkRoute(payload)) : culpritPath(stackFromPayload(payload)),
+        v2Fp = type == 'network' ? null : v2Fingerprint(type, payload),
+        culprit = type == 'network'
+            ? _nonEmpty(networkRoute(payload))
+            : culpritPath(stackFromPayload(payload), inAppPackages: inAppPackages),
         groupHint = type == 'network' ? null : issueGroupHint(payload);
 
   final String type;
@@ -118,9 +198,11 @@ class _IssueEvents {
 
   static String? _nonEmpty(String s) => s.isEmpty ? null : s;
 
-  /// Locates the v1 predecessor issue on insert.
+  /// Locates the v1 / v2 predecessor issue on insert.
   final String? v1Fingerprint;
+  final String? v2Fp;
   late DateTime lastSeenAt = firstSeenAt;
+  String? lastRelease;
   var count = 0;
   var title = '';
   var titleRank = 0;
@@ -130,8 +212,11 @@ class _IssueEvents {
   /// Identified users in this batch ([isIdentifiedAppUser]).
   final users = <String>{};
 
+  /// Releases seen in this batch (used to ignore older-release regressions).
+  final releases = <String>{};
+
   void add(String title, int titleRank, ({String summary, String? likelyCause})? brief, DateTime at, String? country,
-      String? identifiedUser) {
+      String? identifiedUser, {String? release}) {
     count++;
     if (at.isAfter(lastSeenAt)) lastSeenAt = at;
     if (title.isNotEmpty && titleRank >= this.titleRank) {
@@ -141,6 +226,10 @@ class _IssueEvents {
     }
     this.country ??= country;
     if (identifiedUser != null) users.add(identifiedUser);
+    if (release != null && release.isNotEmpty) {
+      releases.add(release);
+      if (lastRelease == null || !at.isBefore(lastSeenAt)) lastRelease = release;
+    }
   }
 }
 
@@ -177,6 +266,9 @@ Map<String, dynamic> _payloadWithNetworkReadable(
 }) {
   if (type != 'network' || payload['network'] is! Map) return payload;
   final network = Map<String, dynamic>.from(payload['network'] as Map);
+  final device = payload['device'] is Map ? Map<String, dynamic>.from(payload['device'] as Map) : const <String, dynamic>{};
+  network['deviceOnline'] ??= device['isOnline'];
+  network['deviceConnectivity'] ??= device['connectivity'];
   network['readable'] = networkReadableFrom(
     network,
     faultOverrides: faultOverrides,
@@ -186,11 +278,125 @@ Map<String, dynamic> _payloadWithNetworkReadable(
 }
 
 class ScoutStore {
-  ScoutStore(this.db, {KeyCipher? cipher, NotificationService? notifications})
-      : _cipher = cipher,
+  ScoutStore(
+    this.db, {
+    KeyCipher? cipher,
+    NotificationService? notifications,
+    this.rollupReads = true,
+    this.ingestV2 = true,
+    this.payloadSplit = true,
+    this.eventsPartitions = true,
+    this.uptimeProbeDays = 30,
+    this.notificationDeliveryDays = 90,
+    this.healthCheckRunDays = 90,
+    this.dashboardLogDays = 30,
+    this.identityDailyStatsDays = 0,
+  })  : _cipher = cipher,
         _notifications = notifications;
 
   final ScoutDb db;
+  final bool rollupReads;
+  final bool ingestV2;
+  final bool payloadSplit;
+  final bool eventsPartitions;
+  final int uptimeProbeDays;
+  final int notificationDeliveryDays;
+  final int healthCheckRunDays;
+  final int dashboardLogDays;
+  final int identityDailyStatsDays;
+
+  String _payload([String alias = '']) => sqlFullPayload(alias: alias, details: payloadSplit);
+
+  static const jobLockKeys = {
+    'search-text': 842150451,
+    'retention': 842150452,
+    'issue-signals': 842150453,
+    'friction': 842150454,
+    'session-sweep': 842150455,
+    'issue-counters': 842150456,
+    'monitor': 842150457,
+    'uptime': 842150458,
+    'detection-shadow': 842150459,
+  };
+
+  static int jobLockKey(String name) => jobLockKeys[name]!;
+
+  /// Runs [body] only when this process wins the job's advisory lock.
+  Future<T?> withJobLock<T>(String name, Future<T> Function() body) async {
+    final conn = await Connection.open(
+      db.endpoint,
+      settings: const ConnectionSettings(sslMode: SslMode.disable),
+    );
+    try {
+      final key = jobLockKey(name);
+      final got = await conn.execute('SELECT pg_try_advisory_lock($key)');
+      if (got.first[0] != true) return null;
+      try {
+        return await body();
+      } finally {
+        await conn.execute('SELECT pg_advisory_unlock($key)');
+      }
+    } finally {
+      await conn.close();
+    }
+  }
+
+  /// Applies rollup deltas onto `issues` counters. Safe to run every 30s.
+  Future<int> mergeIssueCounters() async {
+    for (var attempt = 1;; attempt++) {
+      try {
+        return await db.pool.runTx(_mergeIssueCounters);
+      } on ServerException catch (e) {
+        if (e.code != '40P01' || attempt == 3) rethrow;
+      }
+    }
+  }
+
+  Future<int> _mergeIssueCounters(Session conn) async {
+    // Lock dirty issue rows in fingerprint order so this cannot deadlock ingest.
+    await conn.execute('''
+      SELECT i.id
+      FROM issues i
+      LEFT JOIN (
+        SELECT issue_id, SUM(events)::int AS n
+        FROM rollup_issue_hour GROUP BY issue_id
+      ) s ON s.issue_id = i.id
+      LEFT JOIN (
+        SELECT issue_id, COUNT(DISTINCT user_id) FILTER (WHERE ${identifiedUserSql()})::int AS n
+        FROM events GROUP BY issue_id
+      ) a ON a.issue_id = i.id
+      WHERE COALESCE(s.n, 0) > i.rollup_events_applied
+         OR COALESCE(a.n, 0) > i.affected_users
+      ORDER BY i.fingerprint
+      FOR UPDATE OF i
+    ''');
+    final rows = await conn.execute('''
+      UPDATE issues i SET
+        event_count = i.event_count + GREATEST(0, COALESCE(x.n, 0) - i.rollup_events_applied),
+        rollup_events_applied = GREATEST(i.rollup_events_applied, COALESCE(x.n, 0)),
+        affected_users = GREATEST(i.affected_users, COALESCE(x.actors, 0)),
+        last_seen_at = GREATEST(i.last_seen_at, COALESCE(x.last_seen, i.last_seen_at))
+      FROM (
+        SELECT i2.id, s.n, s.last_seen, a.n AS actors
+        FROM issues i2
+        LEFT JOIN (
+          SELECT issue_id, SUM(events)::int AS n, MAX(receive_hour) AS last_seen
+          FROM rollup_issue_hour GROUP BY issue_id
+        ) s ON s.issue_id = i2.id
+        LEFT JOIN (
+          SELECT issue_id, COUNT(DISTINCT user_id) FILTER (WHERE ${identifiedUserSql()})::int AS n
+          FROM events GROUP BY issue_id
+        ) a ON a.issue_id = i2.id
+      ) x
+      WHERE i.id = x.id
+        AND (
+          COALESCE(x.n, 0) > i.rollup_events_applied
+          OR COALESCE(x.actors, 0) > i.affected_users
+        )
+      RETURNING i.id
+    ''');
+    return rows.length;
+  }
   final KeyCipher? _cipher;
   final NotificationService? _notifications;
   final _sessionsSweptAt = <String, DateTime>{};
@@ -200,6 +406,33 @@ class ScoutStore {
 
   /// Background expected-network reclassify runs (awaited by tests).
   Future<void> lastReclassify = Future.value();
+
+  /// Successful device network calls to [host] received in the last hour.
+  Future<int> recentNetworkSuccesses(String projectId, String host) async {
+    final h = host.trim().toLowerCase();
+    if (h.isEmpty) return 0;
+    final conn = await db.connect();
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT count(*)::int
+        FROM events
+        WHERE project_id = @pid
+          AND type = 'network'
+          AND created_at >= now() - interval '1 hour'
+          AND is_success IS TRUE
+          AND (
+            lower(coalesce(${_payload()}->'network'->>'url', '')) LIKE 'https://' || @host || '/%'
+            OR lower(coalesce(${_payload()}->'network'->>'url', '')) LIKE 'http://' || @host || '/%'
+            OR lower(coalesce(${_payload()}->'network'->>'url', '')) = 'https://' || @host
+            OR lower(coalesce(${_payload()}->'network'->>'url', '')) = 'http://' || @host
+            OR lower(coalesce(${_payload()}->'network'->>'url', '')) LIKE 'https://' || @host || ':%'
+            OR lower(coalesce(${_payload()}->'network'->>'url', '')) LIKE 'http://' || @host || ':%'
+          )
+      '''),
+      parameters: {'pid': projectId, 'host': h},
+    );
+    return rows.first[0] as int;
+  }
   final _reclassifyAgain = <String, bool>{};
 
   Future<Map<String, dynamic>?> findProjectByIngestKey(String rawKey) async {
@@ -253,6 +486,16 @@ class ScoutStore {
         'cipher': ciphertext,
       },
     );
+    await conn.execute(
+      Sql.named("UPDATE projects SET settings = @s::jsonb WHERE id = @id"),
+      parameters: {
+        'id': id,
+        's': jsonEncode({
+          'sdk': ProjectSdkConfig.privacyDefaults().resolved().toJson(),
+          'identityMode': 'hashed',
+        }),
+      },
+    );
 
     return {
       'id': id,
@@ -264,32 +507,42 @@ class ScoutStore {
     };
   }
 
-  Future<List<Map<String, dynamic>>> listProjects({String? userId, bool admin = false}) async {
+  Future<List<Map<String, dynamic>>> listProjects({String? userId, bool admin = false, TimeWindow? window}) async {
     final conn = await db.connect();
+    final dated = window != null && (window.since != null || window.until != null);
+    final received = dated ? _sqlEventsReceivedWindow : _sqlEventsReceivedAll;
+    final dp = dated ? dateParams(window) : const <String, dynamic>{};
     final Result rows;
     if (admin) {
-      rows = await conn.execute('''
+      rows = await conn.execute(
+        Sql.named('''
         SELECT p.id, p.name, p.slug, p.created_at,
-               $_sqlStoredEventCount,
+               $received,
+               $_sqlStoredRawEvents,
                (SELECT COUNT(*)::int FROM issues i WHERE i.project_id = p.id),
                (SELECT MAX(occurred_at) FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat),
+               p.settings,
                NULL::text
         FROM projects p
         ORDER BY p.created_at DESC
-      ''');
+      '''),
+        parameters: dp,
+      );
     } else if (userId != null) {
       rows = await conn.execute(
         Sql.named('''
         SELECT p.id, p.name, p.slug, p.created_at,
-               $_sqlStoredEventCount,
+               $received,
+               $_sqlStoredRawEvents,
                (SELECT COUNT(*)::int FROM issues i WHERE i.project_id = p.id),
                (SELECT MAX(occurred_at) FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat),
+               p.settings,
                m.role
         FROM projects p
         INNER JOIN project_memberships m ON m.project_id = p.id AND m.user_id = @uid
         ORDER BY p.created_at DESC
       '''),
-        parameters: {'uid': userId},
+        parameters: {'uid': userId, ...dp},
       );
     } else {
       return [];
@@ -297,16 +550,23 @@ class ScoutStore {
     return rows.map(_projectRow).toList();
   }
 
-  Map<String, dynamic> _projectRow(ResultRow r) => {
-        'id': r[0],
-        'name': r[1],
-        'slug': r[2],
-        'createdAt': (r[3] as DateTime).toUtc().toIso8601String(),
-        'eventCount': r[4],
-        'issueCount': r[5],
-        'lastEventAt': r[6] != null ? (r[6] as DateTime).toUtc().toIso8601String() : null,
-        if (r.length > 7 && r[7] != null) 'role': r[7],
-      };
+  Map<String, dynamic> _projectRow(ResultRow r) {
+    final settings = r[8] is Map ? Map<String, dynamic>.from(r[8] as Map) : <String, dynamic>{};
+    final retention = retentionFromSettings(settings);
+    return {
+      'id': r[0],
+      'name': r[1],
+      'slug': r[2],
+      'createdAt': (r[3] as DateTime).toUtc().toIso8601String(),
+      'eventCount': r[4],
+      'storedEventCount': r[5],
+      'issueCount': r[6],
+      'lastEventAt': r[7] != null ? (r[7] as DateTime).toUtc().toIso8601String() : null,
+      'retentionRoutineDays': retention.routineDays,
+      'retentionErrorDays': retention.errorDays,
+      if (r.length > 9 && r[9] != null) 'role': r[9],
+    };
+  }
 
   Future<Map<String, dynamic>?> getProjectCredentials(String projectId, {required String publicUrl}) async {
     final conn = await db.connect();
@@ -339,9 +599,11 @@ class ScoutStore {
     final rows = await conn.execute(
       Sql.named('''
         SELECT p.id, p.name, p.slug, p.created_at,
-               $_sqlStoredEventCount,
+               $_sqlEventsReceivedAll,
+               $_sqlStoredRawEvents,
                (SELECT COUNT(*)::int FROM issues i WHERE i.project_id = p.id),
-               (SELECT MAX(occurred_at) FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat)
+               (SELECT MAX(occurred_at) FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat),
+               p.settings
         FROM projects p WHERE p.id = @id
       '''),
       parameters: {'id': projectId},
@@ -563,7 +825,18 @@ class ScoutStore {
     String? appVersion,
     String? deviceName,
   }) async {
-    final conn = await db.connect();
+    return db.timed('3s', (conn) => _eventFilterFacets(conn, projectId,
+        window: window, environment: environment, appVersion: appVersion, deviceName: deviceName));
+  }
+
+  Future<Map<String, List<String>>> _eventFilterFacets(
+    Session conn,
+    String projectId, {
+    TimeWindow? window,
+    String? environment,
+    String? appVersion,
+    String? deviceName,
+  }) async {
     final w = window ?? TimeWindow.lastDays(30);
     final time = timeParams(w);
     final env = environment?.trim();
@@ -572,6 +845,30 @@ class ScoutStore {
     final envVal = (env != null && env.isNotEmpty) ? env : null;
     final verVal = (ver != null && ver.isNotEmpty) ? ver : null;
     final deviceVal = (device != null && device.isNotEmpty) ? device : null;
+
+    if (rollupReads) {
+      final dp = dateParams(w);
+      Future<List<String>> facet(String name, {int limit = 50, bool desc = false}) async {
+        final rows = await conn.execute(
+          Sql.named('''
+            SELECT DISTINCT value FROM facet_values_day
+            WHERE project_id = @pid AND facet = @facet
+              AND (@fromDate::date IS NULL OR date >= @fromDate::date)
+              AND (@untilDate::date IS NULL OR date < @untilDate::date)
+            ORDER BY 1 ${desc ? 'DESC' : 'ASC'}
+            LIMIT @lim
+          '''),
+          parameters: {'pid': projectId, 'facet': name, 'lim': limit, ...dp},
+        );
+        return [for (final r in rows) r[0] as String];
+      }
+
+      return {
+        'environments': await facet('environment', limit: 30),
+        'appVersions': await facet('app_version', desc: true),
+        'deviceNames': await facet('device_name'),
+      };
+    }
 
     // Prefer identity rollups — DISTINCT on events for 30d was 20s+ on busy projects.
     final envRows = await conn.execute(
@@ -766,10 +1063,12 @@ class ScoutStore {
   }) async {
     final conn = await db.connect();
     // Heartbeats skip stale sessions themselves, so sweeping once a minute is enough.
-    final now = DateTime.now();
-    if (now.difference(_sessionsSweptAt[projectId] ?? DateTime(0)) >= const Duration(seconds: 60)) {
-      _sessionsSweptAt[projectId] = now;
-      await closeStaleSessions(projectId: projectId, conn: conn);
+    if (!ingestV2) {
+      final now = DateTime.now();
+      if (now.difference(_sessionsSweptAt[projectId] ?? DateTime(0)) >= const Duration(seconds: 60)) {
+        _sessionsSweptAt[projectId] = now;
+        await closeStaleSessions(projectId: projectId, conn: conn);
+      }
     }
     final projectRows = await conn.execute(
       Sql.named("SELECT name, settings, COALESCE((settings->>'configVersion')::int, 1) FROM projects WHERE id = @id"),
@@ -780,8 +1079,10 @@ class ScoutStore {
     final settings = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
     final configVersion = projectRows.firstOrNull?[2] as int? ?? 1;
     final sdk = _sdkConfig(settings);
+    final identityMode = identityModeFromSettings(settings);
     final faultOverrides = sdk.networkFaultOverrides;
     final expectedResponses = sdk.expectedNetworkRules;
+    final inAppPackages = inAppPackagesFromSettings(settings);
     ProjectNotificationConfig? notifConfig;
     PlatformNotificationPolicy? platformPolicy;
     final notifications = _notifications;
@@ -808,6 +1109,9 @@ class ScoutStore {
                 enrichment: enrichment,
                 faultOverrides: faultOverrides,
                 expectedResponses: expectedResponses,
+                sdkConfig: sdk,
+                identityMode: identityMode,
+                inAppPackages: inAppPackages,
                 notifConfig: notifConfig,
                 platformPolicy: platformPolicy,
                 projectName: projectName,
@@ -883,17 +1187,30 @@ class ScoutStore {
     required Map<String, dynamic> enrichment,
     Map<int, NetworkFaultClass>? faultOverrides,
     List<ExpectedNetworkResponse>? expectedResponses,
+    ProjectSdkConfig? sdkConfig,
+    String identityMode = 'hashed',
+    List<String>? inAppPackages,
     ProjectNotificationConfig? notifConfig,
     PlatformNotificationPolicy? platformPolicy,
     required String projectName,
     required _IngestBatch batch,
   }) async {
-    final payload = _payloadWithNetworkReadable(
+    final readable = _payloadWithNetworkReadable(
       event.payload,
       event.type,
       faultOverrides: faultOverrides,
       expectedResponses: expectedResponses,
     );
+    final sdk = (sdkConfig ?? const ProjectSdkConfig()).resolved();
+    final payload = event.type == 'network'
+        ? applyNetworkBodyPolicy(
+            readable,
+            captureFailedBodies: sdk.captureFailedBodies ?? true,
+            captureSuccessBodies: sdk.captureSuccessBodies ?? false,
+            maxFailedBodyBytes: sdk.maxFailedBodyBytes ?? 2048,
+            networkCaptureBodies: sdk.networkCaptureBodies ?? true,
+          )
+        : readable;
     final type = canonicalIssueEventType(event.type, payload);
     final receivedAt = DateTime.tryParse('${enrichment['receivedAt']}')?.toUtc() ?? DateTime.now().toUtc();
     final deviceAt = DateTime.tryParse(event.timestamp)?.toUtc();
@@ -916,6 +1233,17 @@ class ScoutStore {
     final appVersion = composeAppVersionFromDevice(device, release: releaseMap) ??
         device['appVersion']?.toString() ??
         device['version']?.toString();
+
+    if (type == 'aggregate') {
+      queueNetworkAggregates(
+        batch.rollups,
+        projectId: projectId,
+        receivedAt: receivedAt,
+        occurredAt: occurredAt,
+        payload: payload,
+      );
+      return;
+    }
 
     if (isSessionHeartbeat(type, payload)) {
       await _trackAppSession(
@@ -943,11 +1271,11 @@ class ScoutStore {
 
     String? fingerprint;
     if (groupsIntoIssue(type) && _qualifiesForIssue(type, payload)) {
-      fingerprint = eventFingerprint(type, payload);
+      fingerprint = eventFingerprint(type, payload, inAppPackages: inAppPackages);
       batch.issues
           .putIfAbsent(
             fingerprint,
-            () => _IssueEvents(type, occurredAt, payload),
+            () => _IssueEvents(type, occurredAt, payload, inAppPackages: inAppPackages),
           )
           .add(
             eventTitle(type, payload),
@@ -956,13 +1284,16 @@ class ScoutStore {
             occurredAt,
             country,
             isIdentifiedAppUser(userId: userId, installId: installId) ? userId : null,
+            release: release,
           );
     }
 
     final eventId = newId();
     final notifications = _notifications;
     final notifyFingerprint = fingerprint ??
-        (type == 'error' || type == 'crash' || type == 'network' ? eventFingerprint(type, payload) : null);
+        (type == 'error' || type == 'crash' || type == 'network'
+            ? eventFingerprint(type, payload, inAppPackages: inAppPackages)
+            : null);
     batch.events.add((
       fingerprint: fingerprint,
       params: {
@@ -987,9 +1318,22 @@ class ScoutStore {
           userId: userId,
           sessionId: sessionId,
           installId: installId,
+          identityMode: identityMode,
         ),
         'payload': jsonEncode(payload),
+        'hot': jsonEncode(payloadSplit ? eventSummary(payload) : payload),
+        'recv': receivedAt,
         'enrich': jsonEncode({...eventEnrichment, 'ingestKeyId': keyId}),
+        'hotEnrich': jsonEncode(payloadSplit ? {'geo': eventEnrichment['geo']} : {...eventEnrichment, 'ingestKeyId': keyId}),
+        'scode': type == 'network' ? networkStatusCode(payload) : null,
+        'ctype': type == 'network' ? networkContentType(payload) : null,
+        'route': type == 'network' ? networkHitRoute(payload) : payload['screen'] is Map ? (payload['screen'] as Map)['currentRoute']?.toString() : null,
+        'lvl': payload['level']?.toString(),
+        'cat': payload['category']?.toString(),
+        'fk': eventFailureKind(payload),
+        'ierr': isErrorEvent(type, payload),
+        'isucc': isSuccessEvent(type, payload),
+        'ihb': isSessionHeartbeat(type, payload),
       },
       notify: notifications == null || notifConfig == null || platformPolicy == null
           ? null
@@ -1115,6 +1459,21 @@ class ScoutStore {
       sum: {'n', 'err', 'crash', 'net', 'nets', 'nete', 'sess', 'span', 'log', 'gloc', 'gip', 'gprof'},
     );
 
+    queueProjectRollups(
+      batch.rollups,
+      projectId: projectId,
+      receivedAt: receivedAt,
+      occurredAt: occurredAt,
+      type: type,
+      payload: payload,
+      country: country,
+      environment: environment,
+      appVersion: appVersion,
+      deviceName: device['deviceName']?.toString() ??
+          device['deviceModel']?.toString() ??
+          device['model']?.toString(),
+    );
+
     upsertIdentityRollups(
       batch.rollups,
       projectId: projectId,
@@ -1128,6 +1487,7 @@ class ScoutStore {
       environment: environment,
       release: release,
       country: country,
+      identityMode: identityMode,
     );
   }
 
@@ -1143,34 +1503,117 @@ class ScoutStore {
     for (final fp in batch.issues.keys.toList()..sort()) {
       issues[fp] = await _upsertIssue(conn, projectId: projectId, fingerprint: fp, issue: batch.issues[fp]!);
     }
-    final regressed = <String>{};
-    for (final event in batch.events) {
-      final issue = issues[event.fingerprint];
-      await conn.execute(
-        Sql.named('''
+    _detailsPartitioned = payloadSplit && await _isPartitioned(conn, 'event_details');
+    final networkCols = (await db.ensureSchema()).networkColsReady;
+    final prepared = [
+      for (final event in batch.events) {...event.params, 'iid': issues[event.fingerprint]?.id},
+    ];
+    if (ingestV2) {
+      await _insertEvents(conn, prepared, networkCols);
+    } else {
+      for (final params in prepared) {
+        await conn.execute(
+          Sql.named(networkCols
+              ? '''
           INSERT INTO events (
             id, project_id, issue_id, type, occurred_at,
             user_id, session_id, install_id, release, environment, platform, app_version,
-            country, region, city, message, payload, enrichment, search_text
+            country, region, city, message, payload, enrichment, search_text,
+            status_code, content_type, route, received_at,
+            level, category, failure_kind, is_error, is_success, is_heartbeat
           ) VALUES (
             @id, @pid, @iid, @type, @at,
             @uid, @sid, @iid_install, @rel, @env, @plat, @aver,
-            @country, @region, @city, @msg, @payload::jsonb, @enrich::jsonb, @search
+            @country, @region, @city, @msg, @hot::jsonb, @hotEnrich::jsonb, @search,
+            @scode, @ctype, @route, @recv,
+            @lvl, @cat, @fk, @ierr, @isucc, @ihb
+          )
+        '''
+              : '''
+          INSERT INTO events (
+            id, project_id, issue_id, type, occurred_at,
+            user_id, session_id, install_id, release, environment, platform, app_version,
+            country, region, city, message, payload, enrichment, search_text, received_at,
+            level, category, failure_kind, is_error, is_success, is_heartbeat
+          ) VALUES (
+            @id, @pid, @iid, @type, @at,
+            @uid, @sid, @iid_install, @rel, @env, @plat, @aver,
+            @country, @region, @city, @msg, @hot::jsonb, @hotEnrich::jsonb, @search, @recv,
+            @lvl, @cat, @fk, @ierr, @isucc, @ihb
           )
         '''),
-        parameters: {...event.params, 'iid': issue?.id},
-      );
+          parameters: {
+            for (final key in [
+              'id', 'pid', 'iid', 'type', 'at', 'uid', 'sid', 'iid_install', 'rel', 'env', 'plat', 'aver',
+              'country', 'region', 'city', 'msg', 'hot', 'hotEnrich', 'search', 'recv', 'scode', 'ctype', 'route',
+              'lvl', 'cat', 'fk', 'ierr', 'isucc', 'ihb',
+            ])
+              key: params[key],
+          },
+        );
+        if (payloadSplit) {
+          await conn.execute(
+            Sql.named('''
+              INSERT INTO event_details (event_id, received_at, payload, enrichment)
+              VALUES (@id, @recv, @payload::jsonb, @enrich::jsonb)
+              ON CONFLICT ${_detailsConflict()} DO UPDATE
+                SET payload = EXCLUDED.payload, enrichment = EXCLUDED.enrichment, received_at = EXCLUDED.received_at
+            '''),
+            parameters: {
+              'id': params['id'],
+              'recv': params['recv'],
+              'payload': params['payload'],
+              'enrich': params['enrich'],
+            },
+          );
+        }
+        await _dualWritePartition(conn, [params], networkCols);
+      }
+    }
+    await _recordIssueActors(conn, prepared);
+    final regressed = <String>{};
+    for (final event in batch.events) {
+      final issue = issues[event.fingerprint];
       // Only the issue's first event in the batch reopened it.
       final regression = issue != null && issue.regression && regressed.add(event.fingerprint!);
       final notify = event.notify;
       if (notify != null && !(issue?.muted ?? false)) afterCommit.add(() => notify(issue?.id, issue?.predecessorId, regression));
+      if (issue != null) {
+        final payloadRaw = event.params['payload'];
+        final payload = payloadRaw is String
+            ? Map<String, dynamic>.from(jsonDecode(payloadRaw) as Map)
+            : <String, dynamic>{};
+        queueIssueRollup(
+          batch.rollups,
+          projectId: projectId,
+          issueId: issue.id,
+          receivedAt: event.params['recv'] as DateTime,
+          occurredAt: event.params['at'] as DateTime,
+          type: event.params['type'] as String,
+          payload: payload,
+          userId: event.params['uid'] as String?,
+          installId: event.params['iid_install'] as String?,
+        );
+      }
     }
     await batch.rollups.apply(conn);
     final touched = <String>{
       for (final event in batch.events)
         if (event.params['sid'] case final String sid when sid.isNotEmpty) sid,
     };
-    if (touched.isNotEmpty) {
+    if (touched.isEmpty) return;
+    if (ingestV2) {
+      await conn.execute(
+        Sql.named('''
+          INSERT INTO session_dirty (project_id, session_id)
+          SELECT @pid, x FROM unnest(@ids::text[]) AS x
+          ON CONFLICT DO NOTHING
+        '''),
+        parameters: {'pid': projectId, 'ids': touched.toList()},
+      );
+      return;
+    }
+    if ((await db.ensureSchema()).frictionReady) {
       await conn.execute(
         Sql.named('''
           UPDATE app_sessions
@@ -1182,25 +1625,306 @@ class ScoutStore {
     }
   }
 
+  Future<void> _recordIssueActors(Session conn, List<Map<String, Object?>> events) async {
+    for (final e in events) {
+      final issueId = e['iid'] as String?;
+      if (issueId == null) continue;
+      final install = e['iid_install']?.toString().trim();
+      final user = e['uid']?.toString().trim();
+      final hash = issueActorHash(userId: user, installId: install);
+      if (hash == null) continue;
+      await conn.execute(
+        Sql.named('''
+          INSERT INTO issue_actors (issue_id, actor_hash, first_seen_at)
+          VALUES (@id, @hash, @at)
+          ON CONFLICT (issue_id, actor_hash) DO NOTHING
+        '''),
+        parameters: {
+          'id': issueId,
+          'hash': hash,
+          'at': e['at'],
+        },
+      );
+    }
+  }
+
+  Future<void> _insertEvents(Session conn, List<Map<String, Object?>> events, bool networkCols) async {
+    if (events.isEmpty) return;
+    TypedValue textArr(String key) => TypedValue(Type.textArray, [for (final e in events) e[key]]);
+    TypedValue stamps(String key) => TypedValue(Type.timestampTzArray, [
+          for (final e in events) e[key] as DateTime?,
+        ]);
+    await conn.execute(
+      Sql.named(networkCols
+          ? '''
+            INSERT INTO events (
+              id, project_id, issue_id, type, occurred_at,
+              user_id, session_id, install_id, release, environment, platform, app_version,
+              country, region, city, message, payload, enrichment, search_text,
+              status_code, content_type, route, received_at,
+              level, category, failure_kind, is_error, is_success, is_heartbeat
+            )
+            SELECT id, pid, iid, type, at, uid, sid, inst, rel, env, plat, aver,
+                   country, region, city, msg, payload::jsonb, enrich::jsonb, search,
+                   scode, ctype, route, recv, lvl, cat, fk, ierr, isucc, ihb
+            FROM unnest(
+              @ids::text[], @pids::text[], @iids::text[], @types::text[], @ats::timestamptz[],
+              @uids::text[], @sids::text[], @insts::text[], @rels::text[], @envs::text[],
+              @plats::text[], @avers::text[], @countries::text[], @regions::text[], @cities::text[],
+              @msgs::text[], @payloads::text[], @hotEnrichs::text[], @searches::text[],
+              @scodes::int[], @ctypes::text[], @routes::text[], @recvs::timestamptz[],
+              @lvls::text[], @cats::text[], @fks::text[], @ierrs::boolean[], @isuccs::boolean[], @ihbs::boolean[]
+            ) AS t(id, pid, iid, type, at, uid, sid, inst, rel, env, plat, aver,
+                   country, region, city, msg, payload, enrich, search, scode, ctype, route, recv,
+                   lvl, cat, fk, ierr, isucc, ihb)
+          '''
+          : '''
+            INSERT INTO events (
+              id, project_id, issue_id, type, occurred_at,
+              user_id, session_id, install_id, release, environment, platform, app_version,
+              country, region, city, message, payload, enrichment, search_text, received_at,
+              level, category, failure_kind, is_error, is_success, is_heartbeat
+            )
+            SELECT id, pid, iid, type, at, uid, sid, inst, rel, env, plat, aver,
+                   country, region, city, msg, payload::jsonb, enrich::jsonb, search, recv,
+                   lvl, cat, fk, ierr, isucc, ihb
+            FROM unnest(
+              @ids::text[], @pids::text[], @iids::text[], @types::text[], @ats::timestamptz[],
+              @uids::text[], @sids::text[], @insts::text[], @rels::text[], @envs::text[],
+              @plats::text[], @avers::text[], @countries::text[], @regions::text[], @cities::text[],
+              @msgs::text[], @payloads::text[], @hotEnrichs::text[], @searches::text[], @recvs::timestamptz[],
+              @lvls::text[], @cats::text[], @fks::text[], @ierrs::boolean[], @isuccs::boolean[], @ihbs::boolean[]
+            ) AS t(id, pid, iid, type, at, uid, sid, inst, rel, env, plat, aver,
+                   country, region, city, msg, payload, enrich, search, recv,
+                   lvl, cat, fk, ierr, isucc, ihb)
+          '''),
+      parameters: {
+        'ids': textArr('id'),
+        'pids': textArr('pid'),
+        'iids': textArr('iid'),
+        'types': textArr('type'),
+        'ats': stamps('at'),
+        'uids': textArr('uid'),
+        'sids': textArr('sid'),
+        'insts': textArr('iid_install'),
+        'rels': textArr('rel'),
+        'envs': textArr('env'),
+        'plats': textArr('plat'),
+        'avers': textArr('aver'),
+        'countries': textArr('country'),
+        'regions': textArr('region'),
+        'cities': textArr('city'),
+        'msgs': textArr('msg'),
+        'payloads': textArr('hot'),
+        'hotEnrichs': textArr('hotEnrich'),
+        'searches': textArr('search'),
+        'scodes': TypedValue(Type.integerArray, [for (final e in events) e['scode']]),
+        'ctypes': textArr('ctype'),
+        'routes': textArr('route'),
+        'recvs': stamps('recv'),
+        'lvls': textArr('lvl'),
+        'cats': textArr('cat'),
+        'fks': textArr('fk'),
+        'ierrs': TypedValue(Type.booleanArray, [for (final e in events) e['ierr']]),
+        'isuccs': TypedValue(Type.booleanArray, [for (final e in events) e['isucc']]),
+        'ihbs': TypedValue(Type.booleanArray, [for (final e in events) e['ihb']]),
+      },
+    );
+    if (payloadSplit) {
+      await conn.execute(
+        Sql.named('''
+          INSERT INTO event_details (event_id, received_at, payload, enrichment)
+          SELECT id, recv, payload::jsonb, enrich::jsonb
+          FROM unnest(@ids::text[], @recvs::timestamptz[], @payloads::text[], @enrichs::text[])
+            AS t(id, recv, payload, enrich)
+          ON CONFLICT ${_detailsConflict()} DO UPDATE
+            SET payload = EXCLUDED.payload, enrichment = EXCLUDED.enrichment, received_at = EXCLUDED.received_at
+        '''),
+        parameters: {
+          'ids': textArr('id'),
+          'recvs': stamps('recv'),
+          'payloads': textArr('payload'),
+          'enrichs': textArr('enrich'),
+        },
+      );
+    }
+    await _dualWritePartition(conn, events, networkCols);
+  }
+
+  String _detailsConflict() => _detailsPartitioned ? '(event_id, received_at)' : '(event_id)';
+
+  var _detailsPartitioned = false;
+
+  Future<bool> _tableExists(Session conn, String name) async {
+    final rows = await conn.execute(Sql.named('SELECT to_regclass(@n)::text'), parameters: {'n': name});
+    return rows.first[0] != null;
+  }
+
+  Future<bool> _isPartitioned(Session conn, String name) async {
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT 1 FROM pg_partitioned_table t
+        JOIN pg_class c ON c.oid = t.partrelid
+        WHERE c.relname = @n
+      '''),
+      parameters: {'n': name},
+    );
+    return rows.isNotEmpty;
+  }
+
+  Future<void> _dualWritePartition(Session conn, List<Map<String, Object?>> events, bool networkCols) async {
+    if (!eventsPartitions || events.isEmpty) return;
+    _detailsPartitioned = await _isPartitioned(conn, 'event_details');
+    final livePartitioned = await _isPartitioned(conn, 'events');
+    final target = livePartitioned
+        ? (await _tableExists(conn, 'events_legacy') ? 'events_legacy' : null)
+        : (await _tableExists(conn, 'events_p') ? 'events_p' : null);
+    if (target == null) return;
+    final detailsTarget = livePartitioned
+        ? (await _tableExists(conn, 'event_details_legacy') ? 'event_details_legacy' : null)
+        : (await _tableExists(conn, 'event_details_p') ? 'event_details_p' : null);
+    TypedValue textArr(String key) => TypedValue(Type.textArray, [for (final e in events) e[key]]);
+    TypedValue stamps(String key) => TypedValue(Type.timestampTzArray, [
+          for (final e in events) e[key] as DateTime?,
+        ]);
+    await conn.execute(
+      Sql.named(networkCols
+          ? '''
+            INSERT INTO $target (
+              id, project_id, issue_id, type, occurred_at,
+              user_id, session_id, install_id, release, environment, platform, app_version,
+              country, region, city, message, payload, enrichment, search_text,
+              status_code, content_type, route, received_at,
+              level, category, failure_kind, is_error, is_success, is_heartbeat
+            )
+            SELECT id, pid, iid, type, at, uid, sid, inst, rel, env, plat, aver,
+                   country, region, city, msg, payload::jsonb, enrich::jsonb, search,
+                   scode, ctype, route, recv, lvl, cat, fk, ierr, isucc, ihb
+            FROM unnest(
+              @ids::text[], @pids::text[], @iids::text[], @types::text[], @ats::timestamptz[],
+              @uids::text[], @sids::text[], @insts::text[], @rels::text[], @envs::text[],
+              @plats::text[], @avers::text[], @countries::text[], @regions::text[], @cities::text[],
+              @msgs::text[], @payloads::text[], @hotEnrichs::text[], @searches::text[],
+              @scodes::int[], @ctypes::text[], @routes::text[], @recvs::timestamptz[],
+              @lvls::text[], @cats::text[], @fks::text[], @ierrs::boolean[], @isuccs::boolean[], @ihbs::boolean[]
+            ) AS t(id, pid, iid, type, at, uid, sid, inst, rel, env, plat, aver,
+                   country, region, city, msg, payload, enrich, search, scode, ctype, route, recv,
+                   lvl, cat, fk, ierr, isucc, ihb)
+            ON CONFLICT ${target == 'events_legacy' ? '(id)' : '(id, received_at)'} DO NOTHING
+          '''
+          : '''
+            INSERT INTO $target (
+              id, project_id, issue_id, type, occurred_at,
+              user_id, session_id, install_id, release, environment, platform, app_version,
+              country, region, city, message, payload, enrichment, search_text, received_at,
+              level, category, failure_kind, is_error, is_success, is_heartbeat
+            )
+            SELECT id, pid, iid, type, at, uid, sid, inst, rel, env, plat, aver,
+                   country, region, city, msg, payload::jsonb, enrich::jsonb, search, recv,
+                   lvl, cat, fk, ierr, isucc, ihb
+            FROM unnest(
+              @ids::text[], @pids::text[], @iids::text[], @types::text[], @ats::timestamptz[],
+              @uids::text[], @sids::text[], @insts::text[], @rels::text[], @envs::text[],
+              @plats::text[], @avers::text[], @countries::text[], @regions::text[], @cities::text[],
+              @msgs::text[], @payloads::text[], @hotEnrichs::text[], @searches::text[], @recvs::timestamptz[],
+              @lvls::text[], @cats::text[], @fks::text[], @ierrs::boolean[], @isuccs::boolean[], @ihbs::boolean[]
+            ) AS t(id, pid, iid, type, at, uid, sid, inst, rel, env, plat, aver,
+                   country, region, city, msg, payload, enrich, search, recv,
+                   lvl, cat, fk, ierr, isucc, ihb)
+            ON CONFLICT ${target == 'events_legacy' ? '(id)' : '(id, received_at)'} DO NOTHING
+          '''),
+      parameters: {
+        'ids': textArr('id'),
+        'pids': textArr('pid'),
+        'iids': textArr('iid'),
+        'types': textArr('type'),
+        'ats': stamps('at'),
+        'uids': textArr('uid'),
+        'sids': textArr('sid'),
+        'insts': textArr('iid_install'),
+        'rels': textArr('rel'),
+        'envs': textArr('env'),
+        'plats': textArr('plat'),
+        'avers': textArr('aver'),
+        'countries': textArr('country'),
+        'regions': textArr('region'),
+        'cities': textArr('city'),
+        'msgs': textArr('msg'),
+        'payloads': textArr('hot'),
+        'hotEnrichs': textArr('hotEnrich'),
+        'searches': textArr('search'),
+        'scodes': TypedValue(Type.integerArray, [for (final e in events) e['scode']]),
+        'ctypes': textArr('ctype'),
+        'routes': textArr('route'),
+        'recvs': stamps('recv'),
+        'lvls': textArr('lvl'),
+        'cats': textArr('cat'),
+        'fks': textArr('fk'),
+        'ierrs': TypedValue(Type.booleanArray, [for (final e in events) e['ierr']]),
+        'isuccs': TypedValue(Type.booleanArray, [for (final e in events) e['isucc']]),
+        'ihbs': TypedValue(Type.booleanArray, [for (final e in events) e['ihb']]),
+      },
+    );
+    if (!payloadSplit || detailsTarget == null) return;
+    final conflict = target == 'events_legacy' ? '(event_id)' : '(event_id, received_at)';
+    await conn.execute(
+      Sql.named('''
+        INSERT INTO $detailsTarget (event_id, received_at, payload, enrichment)
+        SELECT id, recv, payload::jsonb, enrich::jsonb
+        FROM unnest(@ids::text[], @recvs::timestamptz[], @payloads::text[], @enrichs::text[])
+          AS t(id, recv, payload, enrich)
+        ON CONFLICT $conflict DO UPDATE
+          SET payload = EXCLUDED.payload, enrichment = EXCLUDED.enrichment, received_at = EXCLUDED.received_at
+      '''),
+      parameters: {
+        'ids': textArr('id'),
+        'recvs': stamps('recv'),
+        'payloads': textArr('payload'),
+        'enrichs': textArr('enrich'),
+      },
+    );
+  }
+
   Future<IssueUpsert> _upsertIssue(
     Session conn, {
     required String projectId,
     required String fingerprint,
     required _IssueEvents issue,
   }) async {
-    // FOR UPDATE: the new-user count below then sees concurrent batches' committed events.
-    final existing = await conn.execute(
-      Sql.named('SELECT id, status, predecessor_id FROM issues WHERE project_id = @pid AND fingerprint = @fp FOR UPDATE'),
+    final lock = ingestV2 ? '' : ' FOR UPDATE';
+    final aliasLock = ingestV2 ? '' : ' FOR UPDATE OF i';
+    var existing = await conn.execute(
+      Sql.named(
+        'SELECT id, status, predecessor_id, resolved_at, resolved_in_release FROM issues WHERE project_id = @pid AND fingerprint = @fp$lock',
+      ),
       parameters: {'pid': projectId, 'fp': fingerprint},
     );
+    if (existing.isEmpty) {
+      existing = await conn.execute(
+        Sql.named('''
+          SELECT i.id, i.status, i.predecessor_id, i.resolved_at, i.resolved_in_release
+          FROM issue_aliases a
+          JOIN issues i ON i.id = a.issue_id
+          WHERE a.project_id = @pid AND a.old_fingerprint = @fp
+          $aliasLock
+        '''),
+        parameters: {'pid': projectId, 'fp': fingerprint},
+      );
+    }
 
     if (existing.isNotEmpty) {
       final id = existing.first[0] as String;
       final status = existing.first[1] as String? ?? 'open';
       final muted = status == 'ignored';
-      final regression = status == 'resolved';
+      final resolvedAt = existing.first[3] as DateTime?;
+      final resolvedIn = existing.first[4] as String?;
+      final afterResolve = resolvedAt == null || issue.lastSeenAt.isAfter(resolvedAt.toUtc());
+      final onlyOlder = resolvedIn != null &&
+          issue.releases.isNotEmpty &&
+          issue.releases.every((r) => releaseOlderThan(r, resolvedIn));
+      final regression = status == 'resolved' && afterResolve && !onlyOlder;
       // Runs before this batch's events are inserted; uses events_user (project_id, user_id).
-      final newUsers = issue.users.isEmpty
+      final newUsers = ingestV2 || issue.users.isEmpty
           ? 0
           : (await conn.execute(
               Sql.named('''
@@ -1225,15 +1949,17 @@ class ScoutStore {
             top_country = COALESCE(top_country, @country),
             culprit = COALESCE(culprit, @culprit::text),
             group_hint = COALESCE(group_hint, @hint::text),
-            status = CASE WHEN status = 'resolved' THEN 'open' ELSE status END,
-            regressed_at = CASE WHEN status = 'resolved' THEN @at ELSE regressed_at END
+            last_release = CASE WHEN @last >= last_seen_at THEN COALESCE(@rel::text, last_release) ELSE last_release END,
+            status = CASE WHEN @reopen THEN 'open' ELSE status END,
+            regressed_at = CASE WHEN @reopen THEN @at ELSE regressed_at END
           WHERE id = @id
         '''),
         parameters: {
           'id': id,
-          'at': issue.firstSeenAt,
+          'reopen': regression,
+          'at': issue.lastSeenAt,
           'last': issue.lastSeenAt,
-          'n': issue.count,
+          'n': ingestV2 ? 0 : issue.count,
           'au': newUsers,
           'title': issue.title,
           'rank': issue.titleRank,
@@ -1242,29 +1968,33 @@ class ScoutStore {
           'culprit': issue.culprit,
           'hint': issue.groupHint,
           'country': issue.country,
+          'rel': issue.lastRelease ?? issue.firstRelease,
         },
       );
       return IssueUpsert(id: id, muted: muted, regression: regression, predecessorId: existing.first[2] as String?);
     }
 
-    // A v2 issue whose v1 predecessor was active lately is not news: no alert on creation.
-    final predecessorId = issue.v1Fingerprint == null
-        ? null
-        : (await conn.execute(
-            Sql.named('''
-              SELECT id FROM issues
-              WHERE project_id = @pid AND fingerprint = @fp AND last_seen_at >= now() - interval '14 days'
-            '''),
-            parameters: {'pid': projectId, 'fp': issue.v1Fingerprint},
-          ))
-            .firstOrNull?[0] as String?;
+    // A v3 issue whose v2/v1 predecessor was active lately is not news: no alert on creation.
+    Future<String?> recent(String? fp) async {
+      if (fp == null) return null;
+      return (await conn.execute(
+        Sql.named('''
+          SELECT id FROM issues
+          WHERE project_id = @pid AND fingerprint = @fp AND last_seen_at >= now() - interval '14 days'
+        '''),
+        parameters: {'pid': projectId, 'fp': fp},
+      ))
+          .firstOrNull?[0] as String?;
+    }
+
+    final predecessorId = await recent(issue.v2Fp) ?? await recent(issue.v1Fingerprint);
     final id = newId();
     final inserted = await conn.execute(
       Sql.named('''
         INSERT INTO issues (
           id, project_id, fingerprint, type, title, first_seen_at, last_seen_at,
-          event_count, affected_users, top_country, title_rank, summary, likely_cause, first_release, predecessor_id, culprit, group_hint
-        ) VALUES (@id, @pid, @fp, @type, @title, @at, @last, @n, @au, @country, @rank, @summary::text, @cause::text, @rel::text, @prev::text,
+          event_count, affected_users, top_country, title_rank, summary, likely_cause, first_release, last_release, predecessor_id, culprit, group_hint
+        ) VALUES (@id, @pid, @fp, @type, @title, @at, @last, @n, @au, @country, @rank, @summary::text, @cause::text, @rel::text, @rel::text, @prev::text,
                   @culprit::text, @hint::text)
         ON CONFLICT (project_id, fingerprint) DO NOTHING
         RETURNING id
@@ -1277,8 +2007,8 @@ class ScoutStore {
         'title': issue.title,
         'at': issue.firstSeenAt,
         'last': issue.lastSeenAt,
-        'n': issue.count,
-        'au': issue.users.length,
+        'n': ingestV2 ? 0 : issue.count,
+        'au': ingestV2 ? 0 : issue.users.length,
         'rank': issue.titleRank,
         'summary': issue.brief?.summary,
         'cause': issue.brief?.likelyCause,
@@ -1313,14 +2043,19 @@ class ScoutStore {
     bool byPriority = false,
     /// Only issues first seen in this release (`first_release`).
     String? firstRelease,
+    String? cursor,
   }) async {
     final conn = await db.connect();
     final w = window ?? (days == null ? TimeWindow.all : TimeWindow.lastDays(days));
+    final cur = parseIssueCursor(cursor, byPriority: byPriority);
     final issueFilter = [
-      if (hideNoise) 'AND noise_reason IS NULL',
+      if (hideNoise && status != 'ignored') 'AND $sqlSignalIssue',
       if (firstRelease != null) 'AND first_release = @frel',
     ].join(' ');
-    final order = byPriority ? 'priority DESC, last_seen_at DESC' : 'last_seen_at DESC';
+    final order = byPriority ? 'priority DESC, last_seen_at DESC, id DESC' : 'last_seen_at DESC, id DESC';
+    final cursorClause = byPriority
+        ? 'AND (@ct::timestamptz IS NULL OR (priority, last_seen_at, id) < (@cpri::int, @ct::timestamptz, @cid::text))'
+        : 'AND (@ct::timestamptz IS NULL OR (last_seen_at, id) < (@ct::timestamptz, @cid::text))';
     final facetActive = hasEventFacetFilters(environment: environment, appVersion: appVersion, deviceName: deviceName);
     // With facets an issue matches on any scoped event in the window; last_seen_at >= since is implied.
     final issueTimeClause = facetActive
@@ -1332,12 +2067,13 @@ class ScoutStore {
     if (lite && !facetActive && (q == null || q.isEmpty)) {
       final rows = await conn.execute(
         Sql.named('''
-          SELECT $_issueCols
+          SELECT ${_issueSelect()}
           FROM issues WHERE project_id = @pid
             AND (@type::text IS NULL OR type = @type::text)
             AND (@status::text IS NULL OR status = @status::text)
             $issueTimeClause
             $issueFilter
+            $cursorClause
           ORDER BY $order LIMIT @lim
         '''),
         parameters: {
@@ -1345,6 +2081,9 @@ class ScoutStore {
           'lim': limit,
           'type': type,
           'status': status,
+          'ct': cur?.at,
+          'cid': cur?.id,
+          if (byPriority) 'cpri': cur?.priority,
           if (firstRelease != null) 'frel': firstRelease,
           ...timeParams(w),
         },
@@ -1355,7 +2094,7 @@ class ScoutStore {
     final rows = await db.search(q, (s) => s.execute(
       Sql.named('''
         WITH picked AS (
-        SELECT $_issueCols
+        SELECT ${_issueSelect()}
         FROM issues WHERE project_id = @pid
           AND EXISTS (
             SELECT 1 FROM events e
@@ -1373,6 +2112,7 @@ class ScoutStore {
           )
           $issueTimeClause
           $issueFilter
+          $cursorClause
         ORDER BY $order LIMIT @lim
         ), scoped AS (
           SELECT e.issue_id, e.occurred_at, e.user_id,
@@ -1395,7 +2135,7 @@ class ScoutStore {
         JOIN period n ON n.issue_id = p.id
         JOIN latest l ON l.issue_id = p.id
         LEFT JOIN top_device d ON d.issue_id = p.id
-        ORDER BY ${byPriority ? 'p.priority DESC, ' : ''}p.last_seen_at DESC
+        ORDER BY ${byPriority ? 'p.priority DESC, ' : ''}p.last_seen_at DESC, p.id DESC
       '''),
       parameters: {
         'pid': projectId,
@@ -1406,6 +2146,9 @@ class ScoutStore {
         'env': environment,
         'ver': appVersion,
         'device': deviceName,
+        'ct': cur?.at,
+        'cid': cur?.id,
+        if (byPriority) 'cpri': cur?.priority,
         if (firstRelease != null) 'frel': firstRelease,
         ...timeParams(w),
       },
@@ -1471,7 +2214,7 @@ class ScoutStore {
   /// I10 read-only "similar issues": the v1↔v2 lineage first, then issues sharing the
   /// culprit file / network route or the I11 group hint. Null when the issue is missing.
   Future<List<Map<String, dynamic>>?> similarIssues(String projectId, String issueId, {int limit = 10}) async {
-    final cols = _issueCols.split(',').map((c) => 'i.${c.trim()}').join(', ');
+    final cols = _issueSelect('i');
     final conn = await db.connect();
     final target = await conn.execute(
       Sql.named('SELECT 1 FROM issues WHERE project_id = @pid AND id = @id'),
@@ -1496,7 +2239,11 @@ class ScoutStore {
       for (final r in rows)
         {
           ..._issueSummaryFromRow(r),
-          'fingerprintVersion': (r[1] as String).startsWith('v2:') ? 2 : 1,
+          'fingerprintVersion': (r[1] as String).startsWith('v3:')
+              ? 3
+              : (r[1] as String).startsWith('v2:')
+                  ? 2
+                  : 1,
           'similarBecause': [
             if (r[_n] == true) 'predecessor',
             if (r[_n + 1] == true) 'successor',
@@ -1511,7 +2258,7 @@ class ScoutStore {
     final conn = await db.connect();
     final rows = await conn.execute(
       Sql.named('''
-        SELECT $_issueCols, project_id, assignee_user_id, u.email, u.display_name,
+        SELECT ${_issueSelect('i')}, project_id, assignee_user_id, u.email, u.display_name,
                (SELECT settings FROM projects WHERE id = i.project_id)
         FROM issues i
         LEFT JOIN LATERAL (SELECT email, display_name FROM dashboard_users WHERE id = i.assignee_user_id) u ON true
@@ -1536,7 +2283,7 @@ class ScoutStore {
     issue['notes'] = await listIssueNotes(projectId, issueId);
     final events = await conn.execute(
       Sql.named('''
-        SELECT id, type, occurred_at, user_id, release, country, message, payload, enrichment
+        SELECT id, type, occurred_at, user_id, release, country, message, ${_payload('e')}, ${sqlFullEnrichment(alias: 'e', details: payloadSplit)}
         FROM events e WHERE project_id = @pid AND issue_id = @iid AND ${sqlIsErrorEvent(alias: 'e')}
         ORDER BY occurred_at DESC LIMIT 20
       '''),
@@ -1545,6 +2292,10 @@ class ScoutStore {
     issue['events'] = events.map(_eventRow).toList();
     issue['geoBreakdown'] = await _issueGeo(conn, projectId, issueId);
     issue['deviceBreakdown'] = await _issueDevices(conn, projectId, issueId);
+    if (issue['type'] == 'network') {
+      issue['networkBreakdown'] = await _issueNetworkBreakdown(conn, projectId, issueId);
+      issue['routeHealth'] = (await _issueRouteHealth(conn, projectId, issueId)).toJson();
+    }
     issue['insights'] = await _issueInsights(conn, projectId, issueId, _issueSeverity(r));
     return issue;
   }
@@ -1606,10 +2357,10 @@ class ScoutStore {
   Future<String?> _stackCulprit(Session conn, String projectId, String issueId) async {
     final rows = await conn.execute(
       Sql.named('''
-        SELECT COALESCE(payload->>'stack', payload->>'stackTrace')
+        SELECT COALESCE(${_payload('e')}->>'stack', ${_payload('e')}->>'stackTrace')
         FROM events e
         WHERE project_id = @pid AND issue_id = @iid
-          AND (payload ? 'stack' OR payload ? 'stackTrace')
+          AND (${_payload('e')} ? 'stack' OR ${_payload('e')} ? 'stackTrace')
         ORDER BY occurred_at DESC LIMIT 1
       '''),
       parameters: {'pid': projectId, 'iid': issueId},
@@ -1627,7 +2378,8 @@ class ScoutStore {
       Sql.named('''
         UPDATE issues SET
           status = @status,
-          resolved_at = CASE WHEN @status = 'resolved' THEN now() ELSE NULL END
+          resolved_at = CASE WHEN @status = 'resolved' THEN now() ELSE NULL END,
+          resolved_in_release = CASE WHEN @status = 'resolved' THEN $_sqlResolvedInRelease ELSE NULL END
         WHERE project_id = @pid AND id = @id
         RETURNING id
       '''),
@@ -1649,7 +2401,7 @@ class ScoutStore {
     final conn = await db.connect();
     final eventRows = await conn.execute(
       Sql.named('''
-        SELECT payload
+        SELECT ${_payload()}
         FROM events
         WHERE project_id = @pid AND issue_id = @iid AND type = 'network'
         ORDER BY occurred_at DESC
@@ -1670,6 +2422,10 @@ class ScoutStore {
           method: method,
           path: path,
           statusCodes: statusCode != null ? [statusCode] : const [],
+          outcomes: statusCode != null ? ['$statusCode'] : const ['transport'],
+          label: note?.trim().isNotEmpty == true
+              ? note!.trim()
+              : 'Marked as not an issue from Scout',
           note: note?.trim().isNotEmpty == true
               ? note!.trim()
               : 'Marked as not an issue from Scout',
@@ -1706,6 +2462,9 @@ class ScoutStore {
       networkLogScope: prev.sdk.networkLogScope,
       networkFaultByStatusCode: prev.sdk.networkFaultByStatusCode,
       expectedNetworkResponses: nextRules,
+      captureFailedBodies: prev.sdk.captureFailedBodies,
+      captureSuccessBodies: prev.sdk.captureSuccessBodies,
+      maxFailedBodyBytes: prev.sdk.maxFailedBodyBytes,
     );
     final next = ProjectRemoteConfig(
       configVersion: prev.configVersion + 1,
@@ -1731,6 +2490,28 @@ class ScoutStore {
   }) async {
     final envs = _normalizedEnvFilter(environments);
     final conn = await db.connect();
+    if (rollupReads && envs == null) {
+      final rows = await conn.execute(
+        Sql.named(incidentMinuteSql),
+        parameters: {'pid': projectId, 'mins': minutes},
+      );
+      final ignored = await conn.execute(
+        Sql.named('''
+          SELECT COALESCE(SUM(h.errors), 0)::int, COALESCE(SUM(h.crashes), 0)::int
+          FROM rollup_issue_hour h
+          JOIN issues i ON i.id = h.issue_id
+          WHERE h.project_id = @pid AND (i.status = 'ignored' OR 'expected' = ANY(i.priority_reasons))
+            AND h.receive_hour >= now() - (@mins::text || ' minutes')::interval
+        '''),
+        parameters: {'pid': projectId, 'mins': minutes},
+      );
+      final r = rows.first;
+      final ig = ignored.first;
+      return (
+        errors: ((r[0] as int?) ?? 0) - ((ig[0] as int?) ?? 0),
+        crashes: ((r[1] as int?) ?? 0) - ((ig[1] as int?) ?? 0),
+      );
+    }
     final rows = await conn.execute(
       Sql.named('''
         SELECT
@@ -1739,6 +2520,7 @@ class ScoutStore {
         FROM events e
         WHERE project_id = @pid
           AND occurred_at >= now() - (@mins::text || ' minutes')::interval
+          AND $_sqlMonitorIssueOk
           ${envs == null ? '' : 'AND lower(environment) = ANY(@envs)'}
       '''),
       parameters: {
@@ -1764,7 +2546,9 @@ class ScoutStore {
     final conn = await db.connect();
     final total = windowMinutes * (lookback + 1);
     final rows = await conn.execute(
-      Sql.named('''
+      Sql.named(rollupReads && envs == null
+          ? windowedMinuteSql
+          : '''
         SELECT
           floor(extract(epoch from (now() - occurred_at)) / (@win * 60))::int AS bucket,
           COUNT(*) FILTER (WHERE e.is_error)::int AS errors,
@@ -1772,6 +2556,7 @@ class ScoutStore {
         FROM events e
         WHERE project_id = @pid
           AND occurred_at >= now() - (@total::text || ' minutes')::interval
+          AND $_sqlMonitorIssueOk
           ${envs == null ? '' : 'AND lower(environment) = ANY(@envs)'}
         GROUP BY bucket
       '''),
@@ -1848,7 +2633,8 @@ class ScoutStore {
       Sql.named('''
         UPDATE issues SET
           status = @status,
-          resolved_at = CASE WHEN @status = 'resolved' THEN now() ELSE NULL END
+          resolved_at = CASE WHEN @status = 'resolved' THEN now() ELSE NULL END,
+          resolved_in_release = CASE WHEN @status = 'resolved' THEN $_sqlResolvedInRelease ELSE NULL END
         WHERE id = @id
         RETURNING project_id, title
       '''),
@@ -1934,7 +2720,7 @@ class ScoutStore {
     final rows = await conn.execute(
       Sql.named('''
         SELECT id, type, occurred_at, issue_id, user_id, session_id, install_id, release, environment,
-               platform, app_version, country, region, city, message, payload, enrichment, created_at
+               platform, app_version, country, region, city, message, ${_payload()}, ${sqlFullEnrichment(details: payloadSplit)}, created_at
         FROM events WHERE project_id = @pid AND id = @eid LIMIT 1
       '''),
       parameters: {'pid': projectId, 'eid': eventId},
@@ -1943,20 +2729,20 @@ class ScoutStore {
     final event = _eventRowFull(rows.first);
     if (event['type'] == 'network' && event['payload'] is Map) {
       final rules = await _expectedNetworkResponses(conn, projectId);
-      if (rules.isNotEmpty) {
-        final payload = Map<String, dynamic>.from(event['payload'] as Map);
-        event['payload'] = _payloadWithNetworkReadable(
-          payload,
-          'network',
-          expectedResponses: rules,
-        );
-      }
+      final payload = Map<String, dynamic>.from(event['payload'] as Map);
+      event['payload'] = _payloadWithNetworkReadable(
+        payload,
+        'network',
+        expectedResponses: rules,
+      );
     }
     final issueId = event['issueId'] as String?;
     if (issueId != null) {
       final issues = await conn.execute(
         Sql.named('''
-          SELECT id, title, type, status, event_count, fingerprint, first_seen_at, last_seen_at
+          SELECT id, title, type, status,
+                 GREATEST(event_count, COALESCE((SELECT SUM(r.events)::int FROM rollup_issue_hour r WHERE r.issue_id = issues.id), 0)),
+                 fingerprint, first_seen_at, last_seen_at
           FROM issues WHERE project_id = @pid AND id = @iid
         '''),
         parameters: {'pid': projectId, 'iid': issueId},
@@ -2025,11 +2811,11 @@ class ScoutStore {
     final rows = await conn.execute(
       Sql.named('''
         SELECT id, type, occurred_at, message, country,
-               payload->>'level' AS level,
-               payload->'screen'->>'currentRoute' AS route,
-               payload->'network'->>'url' AS network_url,
-               payload->'network'->>'statusCode' AS status_code,
-               payload->>'category' AS category
+               COALESCE(level, ${_payload()}->>'level') AS level,
+               COALESCE(route, ${_payload()}->'screen'->>'currentRoute') AS route,
+               ${_payload()}->'network'->>'url' AS network_url,
+               COALESCE(status_code::text, ${_payload()}->'network'->>'statusCode') AS status_code,
+               COALESCE(category, ${_payload()}->>'category') AS category
         FROM events
         WHERE project_id = @pid
           AND $sqlHideSessionHeartbeat
@@ -2073,11 +2859,11 @@ class ScoutStore {
     final rows = await conn.execute(
       Sql.named('''
         SELECT id, type, occurred_at, message, country,
-               payload->>'level' AS level,
-               payload->'screen'->>'currentRoute' AS route,
-               payload->'network'->>'url' AS network_url,
-               payload->'network'->>'statusCode' AS status_code,
-               payload->>'category' AS category
+               COALESCE(level, ${_payload()}->>'level') AS level,
+               COALESCE(route, ${_payload()}->'screen'->>'currentRoute') AS route,
+               ${_payload()}->'network'->>'url' AS network_url,
+               COALESCE(status_code::text, ${_payload()}->'network'->>'statusCode') AS status_code,
+               COALESCE(category, ${_payload()}->>'category') AS category
         FROM events
         WHERE project_id = @pid AND session_id = @sid AND $sqlHideSessionHeartbeat
         ORDER BY occurred_at ASC
@@ -2089,8 +2875,61 @@ class ScoutStore {
   }
 
   Future<Map<String, dynamic>> sdkHealth(String projectId, {TimeWindow? window}) async {
-    final conn = await db.connect();
+    return db.timed('3s', (conn) => _sdkHealth(conn, projectId, window: window));
+  }
+
+  Future<Map<String, dynamic>> _sdkHealth(Session conn, String projectId, {TimeWindow? window}) async {
     final w = window ?? TimeWindow.lastDays(7);
+    if (rollupReads) {
+      final rows = await conn.execute(
+        Sql.named('''
+          SELECT
+            COALESCE(SUM(events), 0)::int,
+            COALESCE(SUM(sessions), 0)::int,
+            COALESCE(SUM(network_total), 0)::int,
+            COALESCE(SUM(errors), 0)::int,
+            COALESCE(SUM(crashes), 0)::int,
+            COALESCE(SUM(network_success), 0)::int
+          FROM rollup_project_hour
+          WHERE project_id = @pid
+            AND (@since::timestamptz IS NULL OR device_hour >= date_trunc('hour', @since::timestamptz))
+            AND (@until::timestamptz IS NULL OR device_hour < @until::timestamptz)
+        '''),
+        parameters: {'pid': projectId, ...timeParams(w)},
+      );
+      int n(dynamic v) => v == null ? 0 : (v is int ? v : (v as num).toInt());
+      final t = rows.first;
+      final total = n(t[0]);
+      final sessions = n(t[1]);
+      final network = n(t[2]);
+      final errors = n(t[3]);
+      final crashes = n(t[4]);
+      final success = n(t[5]);
+      return {
+        'total': total,
+        'withSession': 0,
+        'withInstall': 0,
+        'withScreenTrail': 0,
+        'withNavigationType': 0,
+        'withSessionPct': 0,
+        'withInstallPct': 0,
+        'withScreenTrailPct': 0,
+        'withNavigationTypePct': 0,
+        'byLevel': {
+          if (success > 0) 'success': success,
+          if (errors > 0) 'error': errors,
+        },
+        'byType': {
+          if (network > 0) 'network': network,
+          if (sessions > 0) 'session': sessions,
+          if (errors - crashes > 0) 'error': errors - crashes,
+          if (crashes > 0) 'crash': crashes,
+        },
+        'hints': [
+          if (total == 0) 'No events in this period — verify the app DSN and ingest key.',
+        ],
+      };
+    }
     // Full SDK health scans JSON on every event — too slow for Overview. Use a cheap signal.
     if (preferIdentityRollups(w)) {
       // Skip expensive JSON coverage scan on Overview (was a major wait).
@@ -2105,12 +2944,12 @@ class ScoutStore {
           COUNT(*) FILTER (WHERE session_id IS NOT NULL AND session_id <> '')::int,
           COUNT(*) FILTER (WHERE install_id IS NOT NULL AND install_id <> '')::int,
           COUNT(*) FILTER (
-            WHERE jsonb_array_length(COALESCE(payload->'screenTrail', payload->'breadcrumbs', '[]'::jsonb)) > 0
+            WHERE jsonb_array_length(COALESCE(${_payload()}->'screenTrail', ${_payload()}->'breadcrumbs', '[]'::jsonb)) > 0
           )::int,
           COUNT(*) FILTER (
             WHERE EXISTS (
               SELECT 1
-              FROM jsonb_array_elements(COALESCE(payload->'screenTrail', payload->'breadcrumbs', '[]'::jsonb)) elem
+              FROM jsonb_array_elements(COALESCE(${_payload()}->'screenTrail', ${_payload()}->'breadcrumbs', '[]'::jsonb)) elem
               WHERE COALESCE(elem->>'navigationType', elem->>'navType', elem->>'transition', elem->>'action') IS NOT NULL
             )
           )::int
@@ -2233,6 +3072,7 @@ class ScoutStore {
     String view = 'all',
     /// Drill into one Grouped bucket (forces flat event list).
     String? groupKey,
+    String? cursor,
   }) async {
     final conn = await db.connect();
     final w = window ?? (days == null ? TimeWindow.all : TimeWindow.lastDays(days));
@@ -2245,8 +3085,10 @@ class ScoutStore {
     };
     final grouped = normalizedView == 'grouped' && (groupKey == null || groupKey.isEmpty);
     final focus = normalizedView == 'focus' && (groupKey == null || groupKey.isEmpty);
-    final groupKeyExpr = sqlEventGroupKey();
+    final groupKeyExpr = sqlEventGroupKey(payload: _payload());
     final isWaf = kind == 'waf';
+    final promoted = (await db.ensureSchema()).networkColsReady;
+    final cur = parseEventCursor(cursor);
 
     List<int> wafCodes = const [];
     List<String> wafTypes = const [];
@@ -2277,23 +3119,24 @@ class ScoutStore {
           AND (
             @kind::text IS NULL
             OR (@kind::text = 'errors' AND ${sqlIsErrorEvent()})
-            OR (@kind::text = 'waf' AND ${sqlIsWafRejectEvent(statusCodes: wafCodes, contentTypes: wafTypes)})
+            OR (@kind::text = 'waf' AND ${sqlIsWafRejectEvent(statusCodes: wafCodes, contentTypes: wafTypes, promoted: promoted, payload: _payload())})
             OR (@kind::text <> 'errors' AND @kind::text <> 'waf' AND type = @kind::text)
           )
           ${isWaf ? sqlWafSettingsFacets(environments: wafEnvs, appVersions: wafVers) : ''}
           AND (
             @level::text IS NULL
-            OR LOWER(COALESCE(NULLIF(payload->>'level', ''),
+            OR LOWER(COALESCE(NULLIF(level, ''), NULLIF(${_payload()}->>'level', ''),
                 CASE type WHEN 'log' THEN 'info' WHEN 'span' THEN 'info' ELSE 'error' END
               )) = LOWER(@level::text)
           )
-          AND (@category::text IS NULL OR payload->>'category' = @category::text)
+          AND (@category::text IS NULL OR COALESCE(category, ${_payload()}->>'category') = @category::text)
           AND (@q::text IS NULL OR ${sqlSearchMatch(sqlEventSearchText())})
           AND (@country::text IS NULL OR country = @country::text)
           ${sqlEventFacetFilters()}
           AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
           AND (@groupKey::text IS NULL OR ($groupKeyExpr) = @groupKey::text)
+          AND (@ct::timestamptz IS NULL OR (occurred_at, id) < (@ct::timestamptz, @cid::text))
     ''';
     final params = {
       'pid': projectId,
@@ -2306,11 +3149,13 @@ class ScoutStore {
       'ver': appVersion,
       'device': deviceName,
       'groupKey': groupKey,
+      'ct': cur?.at,
+      'cid': cur?.id,
       ...timeParams(w),
     };
 
     if (grouped) {
-      final rows = await db.search(q, (s) => s.execute(
+      Future<Result> loadGroups(Session s) => s.execute(
         Sql.named('''
           SELECT
             ($groupKeyExpr) AS group_key,
@@ -2325,11 +3170,15 @@ class ScoutStore {
             (ARRAY_AGG(issue_id ORDER BY occurred_at DESC))[1] AS issue_id
           $filters
           GROUP BY ($groupKeyExpr)
-          ORDER BY last_seen_at DESC
+          HAVING (@gct::timestamptz IS NULL OR (MAX(occurred_at), ($groupKeyExpr)) < (@gct::timestamptz, @gcid::text))
+          ORDER BY last_seen_at DESC, group_key DESC
           LIMIT @lim
         '''),
-        parameters: {...params, 'lim': lim + 1},
-      ));
+        parameters: {...params, 'lim': lim + 1, 'ct': null, 'cid': null, 'gct': cur?.at, 'gcid': cur?.id},
+      );
+      final rows = (q != null && q.isNotEmpty)
+          ? await db.search(q, loadGroups)
+          : await db.timed('5s', loadGroups);
       final hasMore = rows.length > lim;
       final pageRows = hasMore ? rows.sublist(0, lim) : rows;
       final groups = pageRows.map((r) {
@@ -2356,6 +3205,11 @@ class ScoutStore {
         'limit': lim,
         'offset': off,
         'hasMore': hasMore,
+        if (hasMore && groups.isNotEmpty)
+          'nextCursor': encodeEventCursor(
+            DateTime.parse(groups.last['lastSeenAt'] as String),
+            groups.last['key'] as String,
+          ),
         if (wafClient != null) 'waf': wafClient,
       };
     }
@@ -2367,26 +3221,26 @@ class ScoutStore {
       Sql.named('''
         SELECT id, type, occurred_at, issue_id, user_id, release, country, message,
                platform, environment, app_version,
-               payload->'screen'->>'currentRoute' AS route,
-               COALESCE(payload->'device'->>'deviceName', payload->'device'->>'model') AS device_name,
-               payload->'network'->>'url' AS network_url,
+               COALESCE(route, payload->'screen'->>'currentRoute') AS route,
+               COALESCE(${_payload()}->'device'->>'deviceName', ${_payload()}->'device'->>'model') AS device_name,
+               ${_payload()}->'network'->>'url' AS network_url,
                payload->'network'->>'statusCode' AS status_code,
                payload->>'category' AS category,
                payload->>'level' AS level,
-               payload->'device'->>'buildNumber' AS build_number,
+               ${_payload()}->'device'->>'buildNumber' AS build_number,
                payload->'network'->'readable'->>'faultKind' AS fault_kind,
                payload->'network'->'readable'->>'operationalError' AS operational_error
         $filters
-        ORDER BY occurred_at DESC LIMIT @lim OFFSET @off
+        ORDER BY occurred_at DESC, id DESC LIMIT @lim OFFSET @off
       '''),
-      parameters: {...params, 'lim': lim + 1, 'off': off},
+      parameters: {...params, 'lim': lim + 1, 'off': cur == null ? off : 0},
     );
-    final rows = (q == null || q.isEmpty)
-        ? await db.pool.runTx((tx) async {
-            await tx.execute('SET LOCAL enable_seqscan = off');
-            return loadRows(tx);
-          })
-        : await db.search(q, loadRows);
+    final rows = (q != null && q.isNotEmpty)
+        ? await db.search(q, loadRows)
+        : await db.timed('5s', (s) async {
+            if (!isWaf) await s.execute('SET LOCAL enable_seqscan = off');
+            return loadRows(s);
+          });
     final hasMore = rows.length > lim;
     final pageRows = hasMore ? rows.sublist(0, lim) : rows;
     final events = pageRows
@@ -2427,6 +3281,11 @@ class ScoutStore {
       'limit': lim,
       'offset': off,
       'hasMore': hasMore,
+      if (hasMore && events.isNotEmpty)
+        'nextCursor': encodeEventCursor(
+          DateTime.parse(events.last['occurredAt'] as String),
+          events.last['id'] as String,
+        ),
       if (wafClient != null) 'waf': wafClient,
     };
   }
@@ -2438,6 +3297,7 @@ class ScoutStore {
     int limit = 50,
     int offset = 0,
     TimeWindow? window,
+    String? cursor,
   }) async {
     final query = q.trim();
     final needle = query.toLowerCase();
@@ -2446,12 +3306,13 @@ class ScoutStore {
     final w = window ?? TimeWindow.lastDays(7);
     final until = w.until ?? '9999-12-31T00:00:00.000Z';
     final since = w.since ?? '1970-01-01T00:00:00.000Z';
+    final cur = parseEventCursor(cursor);
     final rows = await db.search(query, (s) => s.execute(
       Sql.named('''
         SELECT id, type, occurred_at, user_id, message,
-               payload->'screen'->>'currentRoute',
-               COALESCE(payload->'device'->>'deviceName', payload->'device'->>'model'),
-               payload->'network'->>'url',
+               COALESCE(route, payload->'screen'->>'currentRoute'),
+               COALESCE(${_payload()}->'device'->>'deviceName', ${_payload()}->'device'->>'model'),
+               ${_payload()}->'network'->>'url',
                payload->'network'->>'statusCode',
                payload->>'level',
                payload->>'category',
@@ -2463,7 +3324,8 @@ class ScoutStore {
           AND search_text ILIKE '%' || @q::text || '%'
           AND occurred_at >= @since::timestamptz
           AND occurred_at < @until::timestamptz
-        ORDER BY occurred_at DESC
+          AND (@ct::timestamptz IS NULL OR (occurred_at, id) < (@ct::timestamptz, @cid::text))
+        ORDER BY occurred_at DESC, id DESC
         LIMIT @lim OFFSET @off
       '''),
       parameters: {
@@ -2471,8 +3333,10 @@ class ScoutStore {
         'q': query,
         'since': since,
         'until': until,
+        'ct': cur?.at,
+        'cid': cur?.id,
         'lim': lim + 1,
-        'off': off,
+        'off': cur == null ? off : 0,
       },
     ));
     final hasMore = rows.length > lim;
@@ -2503,11 +3367,16 @@ class ScoutStore {
       'limit': lim,
       'offset': off,
       'hasMore': hasMore,
+      if (hasMore && events.isNotEmpty)
+        'nextCursor': encodeEventCursor(
+          DateTime.parse(events.last['occurredAt'] as String),
+          events.last['id'] as String,
+        ),
     };
   }
 
   static const _searchTextLock = 842150451;
-  static const _searchTextBackfill = 'event_search_text';
+  static const _searchTextBackfill = 'event_search_text_narrow';
 
   /// One batch of historical events. Returns -1 when the index is not ready yet
   /// or another process holds the lock.
@@ -2533,9 +3402,12 @@ class ScoutStore {
       if (lock.first[0] != true) return -1;
       final rows = await conn.execute(
         Sql.named('''
-          SELECT id, message, user_id, session_id, install_id, payload
-          FROM events
-          WHERE search_text IS NULL
+          SELECT e.id, e.message, e.user_id, e.session_id, e.install_id, ${_payload('e')}, p.settings
+          FROM events e
+          JOIN projects p ON p.id = e.project_id
+          WHERE e.search_text IS NULL
+             OR char_length(e.search_text) > 1024
+             OR e.search_text LIKE '%{%'
           LIMIT @lim
         '''),
         parameters: {'lim': limit},
@@ -2553,13 +3425,16 @@ class ScoutStore {
             userId: r[2]?.toString(),
             sessionId: r[3]?.toString(),
             installId: r[4]?.toString(),
+            identityMode: identityModeFromSettings(
+              r[6] is Map ? Map<String, dynamic>.from(r[6] as Map) : const <String, dynamic>{},
+            ),
           ),
         ));
       }
       await conn.runTx((tx) async {
         for (final row in updates) {
           await tx.execute(
-            Sql.named('UPDATE events SET search_text = @t WHERE id = @id AND search_text IS NULL'),
+            Sql.named('UPDATE events SET search_text = @t WHERE id = @id'),
             parameters: {'id': row.id, 't': row.text},
           );
         }
@@ -2598,7 +3473,7 @@ class ScoutStore {
     final project = await fetchProjectById(projectId);
     if (project == null) throw ArgumentError('Project not found');
 
-    final w = window ?? TimeWindow.lastDays(30);
+    final w = window ?? TimeWindow.lastDays(7);
     final lim = limit.clamp(1, 500);
 
     final settingsRows = await conn.execute(
@@ -2614,11 +3489,12 @@ class ScoutStore {
     final wafTypes = List<String>.from(waf.contentTypes ?? const []);
     final wafEnvs = List<String>.from(waf.environments ?? const []);
     final wafVers = List<String>.from(waf.appVersions ?? const []);
+    final promoted = (await db.ensureSchema()).networkColsReady;
 
     final filters = '''
         FROM events WHERE project_id = @pid
           AND $sqlHideSessionHeartbeat
-          AND ${sqlIsWafRejectEvent(statusCodes: wafCodes, contentTypes: wafTypes)}
+          AND ${sqlIsWafRejectEvent(statusCodes: wafCodes, contentTypes: wafTypes, promoted: promoted, payload: _payload())}
           ${sqlWafSettingsFacets(environments: wafEnvs, appVersions: wafVers)}
           AND (@q::text IS NULL OR ${sqlSearchMatch(sqlEventSearchText())})
           ${sqlEventFacetFilters(applyDevice: false)}
@@ -2633,21 +3509,21 @@ class ScoutStore {
       ...timeParams(w),
     };
 
-    final rows = await db.search(q, (s) => s.execute(
+    final rows = await db.timed('8s', (s) => s.execute(
       Sql.named('''
         SELECT id, occurred_at,
-               COALESCE(payload->'network'->>'url', payload->'network'->>'path', '') AS url,
-               payload->'network'->>'statusCode' AS status_code,
-               payload->'network'->>'curl' AS curl,
+               COALESCE(${_payload()}->'network'->>'url', ${_payload()}->'network'->>'path', '') AS url,
+               ${promoted ? "COALESCE(status_code::text, ${_payload()}->'network'->>'statusCode')" : "${_payload()}->'network'->>'statusCode'"} AS status_code,
+               ${_payload()}->'network'->>'curl' AS curl,
                COALESCE(
-                 payload->'network'->'response'->>'body',
-                 payload->'network'->>'responseBody',
+                 ${_payload()}->'network'->'response'->>'body',
+                 ${_payload()}->'network'->>'responseBody',
                  ''
                ) AS response_body,
                COALESCE(
-                 payload->'network'->'response'->'headers'->>'cf-ray',
-                 payload->'network'->'response'->'headers'->>'CF-Ray',
-                 payload->'network'->>'traceId',
+                 ${_payload()}->'network'->'response'->'headers'->>'cf-ray',
+                 ${_payload()}->'network'->'response'->'headers'->>'CF-Ray',
+                 ${_payload()}->'network'->>'traceId',
                  ''
                ) AS header_ray
         $filters
@@ -2686,8 +3562,8 @@ class ScoutStore {
     };
   }
 
-  Future<Map<String, dynamic>> projectOverview(String projectId, {int days = 1, TimeWindow? window, bool includeTrend = true}) async {
-    final conn = await db.connect();
+  Future<Map<String, dynamic>> projectOverview(String projectId, {int days = 1, TimeWindow? window, bool includeTrend = true, bool hideNoise = false}) async {
+    return db.timed('3s', (conn) async {
     // Stale-session cleanup runs on ingest — skip on dashboard reads (was adding latency).
     final project = await fetchProjectById(projectId);
     if (project == null) throw ArgumentError('Project not found');
@@ -2696,9 +3572,11 @@ class ScoutStore {
     final tp = timeParams(w);
     final dp = dateParams(w);
     final periodDays = w.approximateDays;
-    final useRollups = preferIdentityRollups(w);
+    final useRollups = rollupReads || preferIdentityRollups(w);
 
-    final stats = useRollups
+    final stats = rollupReads && w.usesHourlyTrend
+        ? await conn.execute(Sql.named(overviewHourSql), parameters: {'pid': projectId, ...tp})
+        : useRollups
         ? await conn.execute(
             Sql.named('''
               SELECT
@@ -2753,11 +3631,21 @@ class ScoutStore {
     final uniqueUserCount = uniqueUsers.first[0];
 
     final openRows = await conn.execute(
-      Sql.named("SELECT $_issueCols FROM issues WHERE project_id = @pid AND status = 'open'"),
+      Sql.named("SELECT ${_issueSelect()} FROM issues WHERE project_id = @pid AND status = 'open'${hideNoise ? ' AND $sqlSignalIssue' : ''}"),
       parameters: {'pid': projectId},
     );
     final openCount = openRows.length;
     final highSeverity = openRows.where((r) => _issueSeverity(r).severity == 'high').length;
+    final knownCount = (await conn.execute(
+      Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND ($sqlKnownIssue)"),
+      parameters: {'pid': projectId},
+    )).first[0] as int;
+    final settingsRows = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    final rawSettings = settingsRows.firstOrNull?[0];
+    final networkLogScope = _sdkConfig(rawSettings is Map ? Map<String, dynamic>.from(rawSettings) : const {}).networkLogScope;
     final latest = (await conn.execute(
       Sql.named('''
         WITH r AS ($_latestReleaseSql LIMIT 1)
@@ -2786,7 +3674,19 @@ class ScoutStore {
     );
     final sess = sessions.first;
 
-    final countries = useRollups
+    final countries = rollupReads && w.usesHourlyTrend
+        ? await conn.execute(
+            Sql.named('''
+              SELECT country, SUM(events)::int AS c
+              FROM rollup_project_hour
+              WHERE project_id = @pid AND country <> ''
+                AND (@since::timestamptz IS NULL OR device_hour >= date_trunc('hour', @since::timestamptz))
+                AND (@until::timestamptz IS NULL OR device_hour < @until::timestamptz)
+              GROUP BY country ORDER BY c DESC LIMIT 10
+            '''),
+            parameters: {'pid': projectId, ...tp},
+          )
+        : useRollups
         ? await conn.execute(
             Sql.named('''
               SELECT country, SUM(events_total)::int AS c
@@ -2824,7 +3724,7 @@ class ScoutStore {
         : (w.since != null
             ? w
             : TimeWindow(since: '${utcDateDaysAgo((periodDays > 14 ? periodDays : 14) - 1)}T00:00:00.000Z'));
-    final trend = includeTrend ? await fetchEventTrend(conn, projectId, trendWindow) : const <Map<String, dynamic>>[];
+    final trend = includeTrend ? await fetchEventTrend(conn, projectId, trendWindow, rollupReads: rollupReads) : const <Map<String, dynamic>>[];
 
     return {
       'project': project,
@@ -2838,6 +3738,8 @@ class ScoutStore {
       'sessionsCompletedToday': _i(sess[2]),
       'uniqueUsers7d': _i(uniqueUserCount),
       'openIssues': openCount,
+      'knownIssues': knownCount,
+      'networkLogScope': networkLogScope,
       'highSeverityIssues': highSeverity,
       'latestRelease': latest?[0],
       'newIssuesSinceLatestRelease': latest?[1] ?? 0,
@@ -2854,6 +3756,7 @@ class ScoutStore {
               })
           .toList(),
     };
+    });
   }
 
   Future<List<Map<String, dynamic>>> geoBreakdown(String projectId, {int days = 7, TimeWindow? window}) async {
@@ -2968,6 +3871,122 @@ class ScoutStore {
     return rows.map((r) => {'country': r[0], 'count': r[1]}).toList();
   }
 
+  Future<Map<String, dynamic>> _issueNetworkBreakdown(Session conn, String projectId, String issueId) async {
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT ${_payload('e')}, country FROM events e
+        WHERE project_id = @pid AND issue_id = @iid AND type = 'network'
+        ORDER BY occurred_at DESC LIMIT 500
+      '''),
+      parameters: {'pid': projectId, 'iid': issueId},
+    );
+    final kinds = <String, int>{};
+    final statuses = <String, int>{};
+    final connectivity = <String, int>{};
+    final countries = <String, int>{};
+    void bump(Map<String, int> m, String? key) {
+      final k = key?.trim() ?? '';
+      if (k.isEmpty) return;
+      m[k] = (m[k] ?? 0) + 1;
+    }
+
+    List<Map<String, dynamic>> ranked(Map<String, int> m) {
+      final entries = m.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      return [for (final e in entries) {'key': e.key, 'count': e.value}];
+    }
+
+    for (final r in rows) {
+      final payload = _jsonField(r[0]);
+      final network = payload['network'] is Map ? Map<String, dynamic>.from(payload['network'] as Map) : <String, dynamic>{};
+      final readable = network['readable'] is Map ? Map<String, dynamic>.from(network['readable'] as Map) : <String, dynamic>{};
+      final failure = network['failure'] is Map ? Map<String, dynamic>.from(network['failure'] as Map) : <String, dynamic>{};
+      final device = payload['device'] is Map ? Map<String, dynamic>.from(payload['device'] as Map) : <String, dynamic>{};
+      bump(kinds, readable['failureKind']?.toString() ?? inferNetworkFailureKind(network));
+      final status = network['statusCode']?.toString();
+      if (status != null && status.isNotEmpty && status != 'null') bump(statuses, status);
+      final connMap = failure['connectivity'] is Map ? Map<String, dynamic>.from(failure['connectivity'] as Map) : <String, dynamic>{};
+      bump(connectivity, connMap['type']?.toString() ?? device['connectivity']?.toString());
+      bump(countries, r[1]?.toString());
+    }
+    return {
+      'kinds': ranked(kinds),
+      'statuses': ranked(statuses),
+      'connectivity': ranked(connectivity),
+      'countries': ranked(countries),
+    };
+  }
+
+  Future<RouteHealth> _issueRouteHealth(Session conn, String projectId, String issueId) async {
+    final routeRow = await conn.execute(
+      Sql.named('SELECT route FROM events WHERE project_id = @pid AND issue_id = @iid AND route IS NOT NULL LIMIT 1'),
+      parameters: {'pid': projectId, 'iid': issueId},
+    );
+    final route = routeRow.firstOrNull?[0] as String?;
+    if (route == null || route.isEmpty) {
+      return routeHealthVerdict(
+        failures: 0,
+        installs: 0,
+        networks: {},
+        countries: {},
+        successBefore: 1,
+        successAfter: 1,
+      );
+    }
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT install_id, country, is_error, occurred_at, ${_payload('e')}
+        FROM events e
+        WHERE project_id = @pid AND route = @route AND occurred_at >= now() - interval '60 minutes'
+      '''),
+      parameters: {'pid': projectId, 'route': route},
+    );
+    final now = DateTime.now().toUtc();
+    var failAfter = 0, okAfter = 0, failBefore = 0, okBefore = 0;
+    final installs = <String>{};
+    final networks = <String>{};
+    final countries = <String>{};
+    for (final r in rows) {
+      final at = (r[3] as DateTime).toUtc();
+      final recent = now.difference(at) <= const Duration(minutes: 10);
+      final err = r[2] == true;
+      if (recent) {
+        if (err) {
+          failAfter++;
+        } else {
+          okAfter++;
+        }
+        final install = r[0]?.toString();
+        if (install != null && install.isNotEmpty) installs.add(install);
+        final country = r[1]?.toString();
+        if (country != null && country.isNotEmpty) countries.add(country);
+        final payload = _jsonField(r[4]);
+        final network = payload['network'] is Map ? Map<String, dynamic>.from(payload['network'] as Map) : <String, dynamic>{};
+        final failure = network['failure'] is Map ? Map<String, dynamic>.from(network['failure'] as Map) : <String, dynamic>{};
+        final connMap = failure['connectivity'] is Map ? Map<String, dynamic>.from(failure['connectivity'] as Map) : <String, dynamic>{};
+        final device = payload['device'] is Map ? Map<String, dynamic>.from(payload['device'] as Map) : <String, dynamic>{};
+        final net = connMap['type']?.toString() ?? device['connectivity']?.toString();
+        if (net != null && net.isNotEmpty) networks.add(net);
+      } else if (err) {
+        failBefore++;
+      } else {
+        okBefore++;
+      }
+    }
+    double share(int ok, int fail) {
+      final n = ok + fail;
+      return n == 0 ? 1 : ok / n;
+    }
+
+    return routeHealthVerdict(
+      failures: failAfter,
+      installs: installs.length,
+      networks: networks,
+      countries: countries,
+      successBefore: share(okBefore, failBefore),
+      successAfter: share(okAfter, failAfter),
+    );
+  }
+
   Map<String, dynamic> _eventRow(ResultRow r) {
     final payload = _jsonField(r[7]);
     final device = payload['device'] is Map ? Map<String, dynamic>.from(payload['device'] as Map) : <String, dynamic>{};
@@ -3023,20 +4042,34 @@ class ScoutStore {
 
   Future<int> closeStaleSessions({String? projectId, Session? conn}) async {
     final c = conn ?? await db.connect();
+    final friction = (await db.ensureSchema()).frictionReady;
+    final markStale = friction && !ingestV2;
     final rows = await c.execute(
       Sql.named('''
         UPDATE app_sessions SET
           ended_at = COALESCE(last_seen_at, started_at),
-          duration_ms = GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(last_seen_at, started_at) - started_at)) * 1000)::int,
-          friction_stale = true,
-          friction_rev = friction_rev + 1
+          duration_ms = GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(last_seen_at, started_at) - started_at)) * 1000)::int
+          ${markStale ? ', friction_stale = true, friction_rev = friction_rev + 1' : ''}
         WHERE ended_at IS NULL
           AND (@pid::text IS NULL OR project_id = @pid::text)
           AND COALESCE(last_seen_at, started_at) < (now() AT TIME ZONE 'utc') - make_interval(mins => @mins)
-        RETURNING id
+        RETURNING id, project_id
       '''),
       parameters: {'pid': projectId, 'mins': _sessionIdleMinutes},
     );
+    if (ingestV2 && rows.isNotEmpty) {
+      await c.execute(
+        Sql.named('''
+          INSERT INTO session_dirty (project_id, session_id)
+          SELECT p, s FROM unnest(@pids::text[], @sids::text[]) AS t(p, s)
+          ON CONFLICT DO NOTHING
+        '''),
+        parameters: {
+          'pids': [for (final r in rows) r[1]],
+          'sids': [for (final r in rows) r[0]],
+        },
+      );
+    }
     return rows.length;
   }
 
@@ -3116,6 +4149,8 @@ class ScoutStore {
       'waf': waf.resolved().toJson(),
       'apiHits': _apiHitsConfig(settings).toJson(),
       'issueRules': IssueRules.fromSettings(settings).toJson(),
+      'inAppPackages': inAppPackagesFromSettings(settings) ?? const <String>[],
+      'identityMode': identityModeFromSettings(settings),
     };
   }
 
@@ -3162,6 +4197,9 @@ class ScoutStore {
     if (rulesPatch != null && rulesPatch is! Map) throw const FormatException('issueRules must be an object');
     final issueRules = IssueRules.fromSettings(settings);
     final nextRules = rulesPatch is Map ? issueRules.mergePatch(rulesPatch) : issueRules;
+    final identityMode = patch.containsKey('identityMode')
+        ? identityModeFromSettings({'identityMode': patch['identityMode']})
+        : identityModeFromSettings(settings);
 
     var next = prev;
     if (patch.containsKey('sdk') || patch.containsKey('retention') || patch.containsKey('waf')) {
@@ -3179,6 +4217,12 @@ class ScoutStore {
       'waf': waf.resolved().toJson(),
       'apiHits': apiHits.toJson(),
       'issueRules': nextRules.toJson(),
+      'identityMode': identityMode,
+      if (patch.containsKey('inAppPackages'))
+        'inAppPackages': [
+          for (final e in (patch['inAppPackages'] is List ? patch['inAppPackages'] as List : const []))
+            if (e.toString().trim().isNotEmpty) e.toString().trim(),
+        ],
     };
     await conn.execute(
       Sql.named('''
@@ -3189,11 +4233,12 @@ class ScoutStore {
       parameters: {'id': projectId, 'patch': jsonEncode(settingsPatch)},
     );
 
-    if (patch.containsKey('sdk') &&
-        patch['sdk'] is Map &&
-        (patch['sdk'] as Map).containsKey('expectedNetworkResponses')) {
-      // Re-stamp recent matching network events so Errors/Issues drop them — after the response.
-      _reclassifyInBackground(projectId);
+    if (patch.containsKey('sdk') && patch['sdk'] is Map) {
+      final sdkPatch = patch['sdk'] as Map;
+      if (sdkPatch.containsKey('expectedNetworkResponses') || sdkPatch.containsKey('networkFaultByStatusCode')) {
+        // Re-stamp retained network events so Errors/Issues follow the new mapping — after the response.
+        _reclassifyInBackground(projectId);
+      }
     }
 
     return {
@@ -3202,6 +4247,13 @@ class ScoutStore {
       'waf': waf.resolved().toJson(),
       'apiHits': apiHits.toJson(),
       'issueRules': nextRules.toJson(),
+      'inAppPackages': patch.containsKey('inAppPackages')
+          ? [
+              for (final e in (patch['inAppPackages'] is List ? patch['inAppPackages'] as List : const []))
+                if (e.toString().trim().isNotEmpty) e.toString().trim(),
+            ]
+          : inAppPackagesFromSettings(settings) ?? const <String>[],
+      'identityMode': identityMode,
     };
   }
 
@@ -3229,131 +4281,117 @@ class ScoutStore {
     }();
   }
 
-  /// Apply expected-network rules across events, issues, and error rollups
-  /// (overview / reports / error rate use daily_stats).
+  /// Recompute network readable from current mapping + expected rules, then
+  /// issues and error rollups (overview / reports / error rate use daily_stats).
   Future<int> reclassifyExpectedNetworkEvents(
     String projectId, {
     Session? conn,
     int lookbackDays = 90,
-    int limit = 5000,
+    int limit = 500,
   }) async {
     final c = conn ?? await db.connect();
-    final rules = await _expectedNetworkResponses(c, projectId);
-    if (rules.isEmpty) return 0;
+    _detailsPartitioned = payloadSplit && await _isPartitioned(c, 'event_details');
+    final settingsRows = await c.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    final rawSettings = settingsRows.firstOrNull?[0];
+    final settingsMap = rawSettings is Map ? Map<String, dynamic>.from(rawSettings) : <String, dynamic>{};
+    final sdk = _sdkConfig(settingsMap);
+    final identityMode = identityModeFromSettings(settingsMap);
+    final rules = sdk.expectedNetworkRules;
+    final overrides = sdk.networkFaultOverrides;
 
     final since = DateTime.now().toUtc().subtract(Duration(days: lookbackDays));
-    final rows = await c.execute(
-      Sql.named('''
-        SELECT id, issue_id, payload, occurred_at
-        FROM events
-        WHERE project_id = @pid
-          AND type = 'network'
-          AND occurred_at >= @since
-        ORDER BY occurred_at DESC
-        LIMIT @lim
-      '''),
-      parameters: {'pid': projectId, 'since': since, 'lim': limit},
-    );
-
-    final issueIds = <String>{};
+    final days = <DateTime>{};
     var updated = 0;
-    for (final row in rows) {
-      final id = row[0] as String;
-      final issueId = row[1] as String?;
-      final raw = row[2];
-      if (raw is! Map) continue;
-      final payload = Map<String, dynamic>.from(raw);
-      final network = payload['network'];
-      if (network is! Map) continue;
-      final n = Map<String, dynamic>.from(network);
-      final hit = matchExpectedNetworkResponse(
-        rules: rules,
-        method: n['method']?.toString(),
-        url: n['url']?.toString() ?? n['path']?.toString(),
-        statusCode: int.tryParse('${n['statusCode'] ?? ''}'),
+    var after = '';
+    while (true) {
+      final rows = await c.execute(
+        Sql.named('''
+          SELECT id, issue_id, ${_payload()}, occurred_at
+          FROM events
+          WHERE project_id = @pid
+            AND type = 'network'
+            AND occurred_at >= @since
+            AND id > @after
+          ORDER BY id
+          LIMIT @lim
+        '''),
+        parameters: {'pid': projectId, 'since': since, 'after': after, 'lim': limit},
       );
-      if (hit == null) continue;
+      if (rows.isEmpty) break;
+      after = rows.last[0] as String;
 
-      final readable = n['readable'];
-      final already = readable is Map && isExpectedOrNonOperationalNetwork(readable);
-      if (!already) {
+      for (final row in rows) {
+        final id = row[0] as String;
+        final issueId = row[1] as String?;
+        final raw = row[2];
+        if (raw is! Map) continue;
+        final payload = Map<String, dynamic>.from(raw);
+        final network = payload['network'];
+        if (network is! Map) continue;
         final nextPayload = _payloadWithNetworkReadable(
           payload,
           'network',
+          faultOverrides: overrides,
           expectedResponses: rules,
         );
+        final nextNet = nextPayload['network'] is Map ? Map<String, dynamic>.from(nextPayload['network'] as Map) : const {};
+        final same = _readableCanon(network['readable']) == _readableCanon(nextNet['readable']);
+        final worthy = _qualifiesForIssue('network', nextPayload);
+        final detach = !worthy && issueId != null;
+        if (same && !detach) continue;
+
+        final at = row[3];
+        if (at is DateTime) days.add(DateTime.utc(at.toUtc().year, at.toUtc().month, at.toUtc().day));
         await c.execute(
           Sql.named('''
             UPDATE events
-            SET payload = @payload::jsonb,
+            SET payload = @hot::jsonb,
                 search_text = @search,
-                issue_id = NULL
+                issue_id = CASE WHEN @detach THEN NULL ELSE issue_id END,
+                level = @lvl,
+                category = @cat,
+                failure_kind = @fk,
+                is_error = @ierr,
+                is_success = @isucc
             WHERE id = @id AND project_id = @pid
           '''),
           parameters: {
             'id': id,
             'pid': projectId,
-            'payload': jsonEncode(nextPayload),
-            'search': eventSearchText(nextPayload),
+            'hot': jsonEncode(payloadSplit ? eventSummary(nextPayload) : nextPayload),
+            'search': eventSearchText(nextPayload, identityMode: identityMode),
+            'detach': detach || !worthy,
+            'lvl': nextPayload['level']?.toString(),
+            'cat': nextPayload['category']?.toString(),
+            'fk': eventFailureKind(nextPayload),
+            'ierr': isErrorEvent('network', nextPayload),
+            'isucc': isSuccessEvent('network', nextPayload),
           },
         );
+        if (payloadSplit) {
+          await c.execute(
+            Sql.named('''
+              INSERT INTO event_details (event_id, received_at, payload, enrichment)
+              VALUES (@id, now(), @payload::jsonb, NULL)
+              ON CONFLICT ${_detailsConflict()} DO UPDATE SET payload = EXCLUDED.payload
+            '''),
+            parameters: {'id': id, 'payload': jsonEncode(nextPayload)},
+          );
+        } else {
+          await c.execute(
+            Sql.named('UPDATE events SET payload = @payload::jsonb WHERE id = @id AND project_id = @pid'),
+            parameters: {'id': id, 'pid': projectId, 'payload': jsonEncode(nextPayload)},
+          );
+        }
         updated++;
-      } else if (issueId != null) {
-        await c.execute(
-          Sql.named('UPDATE events SET issue_id = NULL WHERE id = @id AND project_id = @pid'),
-          parameters: {'id': id, 'pid': projectId},
-        );
       }
-      if (issueId != null && issueId.isNotEmpty) issueIds.add(issueId);
+      if (rows.length < limit) break;
     }
 
-    // Open network issues whose latest sample matches a rule.
-    final openIssues = await c.execute(
-      Sql.named('''
-        SELECT i.id
-        FROM issues i
-        WHERE i.project_id = @pid AND i.type = 'network' AND i.status = 'open'
-        LIMIT 500
-      '''),
-      parameters: {'pid': projectId},
-    );
-    for (final row in openIssues) {
-      final iid = row[0] as String;
-      final sample = await c.execute(
-        Sql.named('''
-          SELECT payload FROM events
-          WHERE project_id = @pid AND issue_id = @iid AND type = 'network'
-          ORDER BY occurred_at DESC LIMIT 1
-        '''),
-        parameters: {'pid': projectId, 'iid': iid},
-      );
-      if (sample.isEmpty || sample.first[0] is! Map) continue;
-      final payload = Map<String, dynamic>.from(sample.first[0] as Map);
-      final network = payload['network'];
-      if (network is! Map) continue;
-      final n = Map<String, dynamic>.from(network);
-      final hit = matchExpectedNetworkResponse(
-        rules: rules,
-        method: n['method']?.toString(),
-        url: n['url']?.toString() ?? n['path']?.toString(),
-        statusCode: int.tryParse('${n['statusCode'] ?? ''}'),
-      );
-      if (hit != null) issueIds.add(iid);
-    }
-
-    for (final iid in issueIds) {
-      await c.execute(
-        Sql.named('''
-          UPDATE issues SET
-            status = 'ignored',
-            resolved_at = COALESCE(resolved_at, now())
-          WHERE project_id = @pid AND id = @id AND status = 'open'
-        '''),
-        parameters: {'pid': projectId, 'id': iid},
-      );
-    }
-
-    // Network issues with no remaining true-error events (all expected / cleared).
+    // Keep mixed issues open when a real failure (e.g. 500) still remains.
     await c.execute(
       Sql.named('''
         UPDATE issues i SET
@@ -3372,57 +4410,18 @@ class ScoutStore {
       parameters: {'pid': projectId},
     );
 
-    // Any expected rule for method+path silences the open network issue.
-    // Fingerprints are route-only (404 and "no response" share one bucket), so a
-    // 404 rule still drops that route from Top issues even when the latest title
-    // is a timeout.
-    for (final rule in rules) {
-      final path = normalizeRoute(rule.path);
-      if (path.isEmpty) continue;
-      final method = rule.method == '*' ? null : rule.method;
-      final open = await c.execute(
-        Sql.named('''
-          SELECT id, title FROM issues
-          WHERE project_id = @pid AND type = 'network' AND status = 'open'
-          LIMIT 500
-        '''),
-        parameters: {'pid': projectId},
-      );
-      for (final row in open) {
-        final title = '${row[1]}';
-        final titleMethod = RegExp(r'^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+', caseSensitive: false)
-            .firstMatch(title)
-            ?.group(1)
-            ?.toUpperCase();
-        if (method != null && titleMethod != null && titleMethod != method) continue;
-        var rest = title.replaceFirst(
-          RegExp(r'^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+', caseSensitive: false),
-          '',
-        );
-        rest = rest.split(RegExp(r'\s+[—–-]\s+')).first.trim();
-        final titlePath = normalizeRoute(rest);
-        if (!_issueTitleMatchesExpectedPath(titlePath, path)) continue;
-        await c.execute(
-          Sql.named('''
-            UPDATE issues SET
-              status = 'ignored',
-              resolved_at = COALESCE(resolved_at, now())
-            WHERE project_id = @pid AND id = @id AND status = 'open'
-          '''),
-          parameters: {'pid': projectId, 'id': row[0]},
-        );
+    if (days.isEmpty) {
+      await _rebuildErrorRollups(c, projectId, since: since);
+    } else {
+      for (final day in days) {
+        await _rebuildErrorRollupsBetween(c, {
+          'pid': projectId,
+          'since': day,
+          'until': day.add(const Duration(days: 1)),
+        });
       }
     }
-
-    await _rebuildErrorRollups(c, projectId, since: since);
     return updated;
-  }
-
-  bool _issueTitleMatchesExpectedPath(String titlePath, String rulePath) {
-    if (titlePath.isEmpty || rulePath.isEmpty) return false;
-    if (titlePath == rulePath) return true;
-    final rule = rulePath.startsWith('/') ? rulePath : '/$rulePath';
-    return titlePath.length > rule.length && titlePath.endsWith(rule);
   }
 
   /// Recount error metrics used by overview / reports / stats after reclassify.
@@ -3540,14 +4539,21 @@ class ScoutStore {
       final release = rel == null ? null : (name: rel[0] as String, since: rel[1] as DateTime);
       final issues = await pool.execute(
         Sql.named('''
-          SELECT id, type, status, affected_users, event_count, first_seen_at, last_seen_at,
+          SELECT id, type, status,
+                 GREATEST(affected_users, COALESCE((SELECT COUNT(DISTINCT e.user_id) FILTER (WHERE ${identifiedUserSql(alias: 'e')})::int FROM events e WHERE e.issue_id = issues.id), 0)),
+                 GREATEST(event_count, COALESCE((SELECT SUM(r.events)::int FROM rollup_issue_hour r WHERE r.issue_id = issues.id), 0)),
+                 first_seen_at, last_seen_at,
                  priority, priority_reasons, spike, noise_reason, title, culprit, auto_status_at, auto_status_reason,
-                 suspects
+                 suspects,
+                 COALESCE((SELECT MAX(h.receive_hour) FROM rollup_issue_hour h WHERE h.issue_id = issues.id), last_seen_at),
+                 first_release
           FROM issues WHERE project_id = @pid
             AND (last_seen_at >= now() - interval '8 days' OR spike
                  OR (status = 'open' AND noise_reason IS DISTINCT FROM 'stale' AND last_seen_at < now() - make_interval(days => ${staleAfter.inDays}))
-                 ${quiet == 0 ? '' : '''OR (status = 'open' AND last_seen_at < now() - make_interval(days => $quiet)
-                     AND (auto_status_at IS NULL OR auto_status_at < last_seen_at))'''})
+                 ${quiet == 0 ? '' : '''OR (status = 'open'
+                     AND COALESCE((SELECT MAX(h.receive_hour) FROM rollup_issue_hour h WHERE h.issue_id = issues.id), last_seen_at)
+                         < now() - make_interval(days => $quiet)
+                     AND (auto_status_at IS NULL OR auto_status_at < COALESCE((SELECT MAX(h.receive_hour) FROM rollup_issue_hour h WHERE h.issue_id = issues.id), last_seen_at)))'''})
         '''),
         parameters: params,
       );
@@ -3556,27 +4562,79 @@ class ScoutStore {
       final hourly = <String, List<int>>{};
       for (final r in await pool.execute(
         Sql.named('''
-          SELECT issue_id, GREATEST(0, floor(extract(epoch FROM now() - occurred_at) / 3600))::int, COUNT(*)::int
-          FROM events WHERE project_id = @pid AND issue_id = ANY(@ids) AND occurred_at >= now() - interval '192 hours'
+          SELECT issue_id, hour, SUM(LEAST(n, 20))::int FROM (
+            SELECT issue_id,
+                   GREATEST(0, floor(extract(epoch FROM now() - occurred_at) / 3600))::int AS hour,
+                   COALESCE(NULLIF(user_id, ''), install_id, id) AS actor,
+                   COUNT(*)::int AS n
+            FROM events
+            WHERE project_id = @pid AND issue_id = ANY(@ids) AND occurred_at >= now() - interval '192 hours'
+            GROUP BY 1, 2, 3
+          ) capped
           GROUP BY 1, 2
         '''),
         parameters: window,
       )) {
         (hourly[r[0] as String] ??= List.filled(192, 0))[(r[1] as int).clamp(0, 191)] += r[2] as int;
       }
+      if (hourly.isEmpty && rollupReads) {
+        for (final r in await pool.execute(
+          Sql.named('''
+            SELECT issue_id, GREATEST(0, floor(extract(epoch FROM now() - device_hour) / 3600))::int, SUM(events)::int
+            FROM rollup_issue_hour WHERE project_id = @pid AND issue_id = ANY(@ids) AND device_hour >= now() - interval '192 hours'
+            GROUP BY 1, 2
+          '''),
+          parameters: window,
+        )) {
+          (hourly[r[0] as String] ??= List.filled(192, 0))[(r[1] as int).clamp(0, 191)] += r[2] as int;
+        }
+      }
       final traits = {
         for (final r in await pool.execute(
           Sql.named('''
             SELECT issue_id, COUNT(DISTINCT COALESCE(NULLIF(user_id, ''), install_id))::int,
-                   bool_and(COALESCE(payload->'device'->>'isSimulator' = 'true', false)),
-                   bool_and(COALESCE(payload->'network'->'readable'->>'faultClass' = 'auth', false))
+                   bool_and(COALESCE(${_payload()}->'device'->>'isSimulator' = 'true', false)),
+                   bool_and(COALESCE(${_payload()}->'network'->'readable'->>'faultClass' = 'auth', false)),
+                   COUNT(DISTINCT COALESCE(NULLIF(user_id, ''), install_id)) FILTER (WHERE occurred_at >= now() - interval '24 hours')::int,
+                   COUNT(DISTINCT COALESCE(NULLIF(user_id, ''), install_id)) FILTER (WHERE occurred_at >= now() - interval '7 days')::int,
+                   bool_and(COALESCE(${_payload()}->'network'->'readable'->>'faultKind' = 'expected' OR (${_payload()}->'network'->'readable'->>'operationalError') = 'false', false)),
+                   MIN(${_payload()}->'network'->'readable'->>'faultClass')
             FROM events WHERE project_id = @pid AND issue_id = ANY(@ids) AND occurred_at >= now() - interval '192 hours'
             GROUP BY 1
           '''),
           parameters: window,
         ))
-          r[0] as String: (actors: r[1] as int, sim: r[2] as bool, auth: r[3] as bool),
+          r[0] as String: (
+            actors: r[1] as int,
+            sim: r[2] as bool,
+            auth: r[3] as bool,
+            actors24h: r[4] as int,
+            actors7d: r[5] as int,
+            expected: r[6] as bool,
+            faultClass: r[7] as String?,
+          ),
       };
+      final loops = <String>{};
+      final actorCounts = <String, List<int>>{};
+      for (final r in await pool.execute(
+        Sql.named('''
+          SELECT issue_id, COUNT(*)::int
+          FROM events
+          WHERE project_id = @pid AND issue_id = ANY(@ids) AND occurred_at >= now() - interval '192 hours'
+          GROUP BY issue_id, COALESCE(NULLIF(user_id, ''), install_id, id)
+        '''),
+        parameters: window,
+      )) {
+        (actorCounts[r[0] as String] ??= []).add(r[1] as int);
+      }
+      for (final e in actorCounts.entries) {
+        final counts = e.value..sort((a, b) => b.compareTo(a));
+        final total = counts.fold<int>(0, (a, b) => a + b);
+        if (total == 0 || counts.length < 20) continue;
+        final tiny = (counts.length * 0.01).ceil().clamp(1, counts.length);
+        final top = counts.take(tiny).fold<int>(0, (a, b) => a + b);
+        if (top / total >= 0.8) loops.add(e.key);
+      }
       final messages = rules.ignoreMessageRegexes.isEmpty
           ? const <String, String?>{}
           : {
@@ -3623,6 +4681,7 @@ class ScoutStore {
         final id = r[0] as String;
         final t = traits[id];
         final lastSeen = (r[6] as DateTime).toUtc();
+        final received = (r[16] as DateTime).toUtc();
         final autoAt = r[13] as DateTime?;
         var status = r[2] as String? ?? 'open';
         String? auto;
@@ -3633,7 +4692,7 @@ class ScoutStore {
               : null;
           if (why != null) {
             (status, auto) = ('ignored', 'ignored: $why');
-          } else if (quiet > 0 && now.difference(lastSeen).inDays >= quiet && (autoAt == null || autoAt.isBefore(lastSeen))) {
+          } else if (quiet > 0 && now.difference(received).inDays >= quiet && (autoAt == null || autoAt.isBefore(received))) {
             (status, auto) = ('resolved', 'resolved: quiet for $quiet days');
           }
         }
@@ -3646,8 +4705,14 @@ class ScoutStore {
           lastSeenAt: lastSeen,
           hourly: hourly[id] ?? const [],
           actors: t?.actors ?? 0,
+          actors24h: t?.actors24h,
+          actors7d: t?.actors7d,
           simulatorOnly: t?.sim ?? false,
           authOnly: t?.auth ?? false,
+          deviceLoop: loops.contains(id),
+          expected: t?.expected ?? false,
+          faultClass: t?.faultClass,
+          issueRelease: r[17] as String?,
           release: release,
           now: now,
         );
@@ -3669,7 +4734,7 @@ class ScoutStore {
           'noise': s.noise,
           'status': auto == null ? null : status,
           'auto': auto,
-          'seen': lastSeen.toIso8601String(),
+          'seen': (auto != null && auto.startsWith('resolved: quiet') ? received : lastSeen).toIso8601String(),
           'suspects': newSuspects,
         });
       }
@@ -3690,11 +4755,21 @@ class ScoutStore {
                 noise_reason = s.noise,
                 status = CASE WHEN s.apply THEN s.status ELSE i.status END,
                 resolved_at = CASE WHEN s.apply THEN (CASE WHEN s.status = 'resolved' THEN now() END) ELSE i.resolved_at END,
+                resolved_in_release = CASE WHEN s.apply AND s.status = 'resolved' THEN (
+                  SELECT release FROM releases
+                  WHERE project_id = i.project_id AND lower(environment) IN ('production', 'prod', 'release')
+                  GROUP BY release ORDER BY MIN(first_seen_at) DESC LIMIT 1
+                ) ELSE i.resolved_in_release END,
                 auto_status_at = CASE WHEN s.apply THEN now() ELSE i.auto_status_at END,
                 auto_status_reason = CASE WHEN s.apply THEN s.auto ELSE i.auto_status_reason END,
                 suspects = COALESCE(s.suspects, i.suspects)
               FROM (
-                SELECT r.*, i.status = 'open' AND r.status IS NOT NULL AND i.last_seen_at <= r.seen AS apply
+                SELECT r.*, i.status = 'open' AND r.status IS NOT NULL AND (
+                  CASE WHEN r.auto LIKE 'resolved: quiet%'
+                    THEN COALESCE((SELECT MAX(h.receive_hour) FROM rollup_issue_hour h WHERE h.issue_id = i.id), i.last_seen_at) <= r.seen
+                    ELSE i.last_seen_at <= r.seen
+                  END
+                ) AS apply
                 FROM jsonb_to_recordset(@rows::jsonb)
                   AS r(id text, priority int, reasons jsonb, spike boolean, noise text, status text, auto text, seen timestamptz,
                      suspects jsonb)
@@ -3736,6 +4811,17 @@ class ScoutStore {
     if (!retention.enabled) return 0;
     final conn = await db.connect();
     var total = 0;
+    final partitioned = eventsPartitions && await _isPartitioned(conn, 'events');
+    if (partitioned) {
+      final keepDays = retention.errorDays == 0
+          ? retention.routineDays
+          : (retention.errorDays > retention.routineDays ? retention.errorDays : retention.routineDays);
+      if (retention.errorDays != 0) {
+        total += await PartitionManager(db).dropExpiredPartitions(
+          cutoff: DateTime.now().toUtc().subtract(Duration(days: keepDays)),
+        );
+      }
+    }
     final routineCutoff = DateTime.now().toUtc().subtract(Duration(days: retention.routineDays));
     total += await _deleteExpiredEventBatch(
       conn,
@@ -3754,13 +4840,139 @@ class ScoutStore {
         batchSize: batchSize,
       );
     }
-    await conn.execute(
-      Sql.named('''
-        DELETE FROM app_sessions
-        WHERE project_id = @pid AND started_at < @cutoff::timestamptz
-      '''),
-      parameters: {'pid': projectId, 'cutoff': routineCutoff},
+    await _deleteExpiredSessionBatch(
+      conn,
+      projectId: projectId,
+      cutoff: routineCutoff,
+      batchSize: batchSize,
     );
+    return total;
+  }
+
+  /// Drop aged operational rows. Daily identity stats stay unless [identityDailyStatsDays] > 0.
+  Future<int> purgeOperationalTables({
+    int batchSize = 10000,
+    int? uptimeProbeDays,
+    int? notificationDeliveryDays,
+    int? healthCheckRunDays,
+    int? dashboardLogDays,
+    int? identityDailyStatsDays,
+  }) async {
+    final conn = await db.connect();
+    var total = 0;
+    total += await _deleteAgedRows(
+      conn,
+      table: 'uptime_probes',
+      timeCol: 'checked_at',
+      days: uptimeProbeDays ?? this.uptimeProbeDays,
+      batchSize: batchSize,
+    );
+    total += await _deleteAgedRows(
+      conn,
+      table: 'notification_deliveries',
+      timeCol: 'created_at',
+      days: notificationDeliveryDays ?? this.notificationDeliveryDays,
+      batchSize: batchSize,
+    );
+    total += await _deleteAgedRows(
+      conn,
+      table: 'health_check_runs',
+      timeCol: 'started_at',
+      days: healthCheckRunDays ?? this.healthCheckRunDays,
+      batchSize: batchSize,
+    );
+    total += await _deleteAgedRows(
+      conn,
+      table: 'dashboard_logs',
+      timeCol: 'created_at',
+      days: dashboardLogDays ?? this.dashboardLogDays,
+      batchSize: batchSize,
+    );
+    total += await expireIdentityPii();
+    final identityDays = identityDailyStatsDays ?? this.identityDailyStatsDays;
+    total += await _deleteAgedRows(
+      conn,
+      table: 'user_daily_stats',
+      timeCol: 'date',
+      days: identityDays,
+      batchSize: batchSize,
+      dateCol: true,
+    );
+    total += await _deleteAgedRows(
+      conn,
+      table: 'device_daily_stats',
+      timeCol: 'date',
+      days: identityDays,
+      batchSize: batchSize,
+      dateCol: true,
+    );
+    return total;
+  }
+
+  /// Null identity PII on user_stats whose last seen is older than 90 days.
+  Future<int> expireIdentityPii({Session? conn}) async {
+    final c = conn ?? await db.connect();
+    final rows = await c.execute('''
+      UPDATE user_stats
+      SET email = NULL, display_name = NULL, phone = NULL, username = NULL
+      WHERE last_seen_at < now() - interval '90 days'
+        AND (email IS NOT NULL OR display_name IS NOT NULL OR phone IS NOT NULL OR username IS NOT NULL)
+    ''');
+    return rows.affectedRows;
+  }
+
+  Future<void> _deleteExpiredSessionBatch(
+    Session conn, {
+    required String projectId,
+    required DateTime cutoff,
+    required int batchSize,
+  }) async {
+    while (true) {
+      final rows = await conn.execute(
+        Sql.named('''
+          DELETE FROM app_sessions
+          WHERE id IN (
+            SELECT id FROM app_sessions
+            WHERE project_id = @pid AND started_at < @cutoff::timestamptz
+            LIMIT @limit
+          )
+          RETURNING id
+        '''),
+        parameters: {'pid': projectId, 'cutoff': cutoff, 'limit': batchSize},
+      );
+      if (rows.length < batchSize) break;
+    }
+  }
+
+  Future<int> _deleteAgedRows(
+    Session conn, {
+    required String table,
+    required String timeCol,
+    required int days,
+    required int batchSize,
+    bool dateCol = false,
+  }) async {
+    if (days <= 0) return 0;
+    var total = 0;
+    final cutoff = dateCol
+        ? '(CURRENT_DATE - @days::int)'
+        : "now() - (@days::text || ' days')::interval";
+    while (true) {
+      final rows = await conn.execute(
+        Sql.named('''
+          DELETE FROM $table
+          WHERE ctid IN (
+            SELECT ctid FROM $table
+            WHERE $timeCol < $cutoff
+            LIMIT @limit
+          )
+          RETURNING 1
+        '''),
+        parameters: {'days': days, 'limit': batchSize},
+      );
+      total += rows.length;
+      if (rows.length < batchSize) break;
+    }
     return total;
   }
 

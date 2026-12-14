@@ -6,6 +6,7 @@ import 'package:shelf_router/shelf_router.dart';
 import 'package:scout_models/scout_models.dart';
 
 import '../config/server_config.dart';
+import '../db/schema_requirements.dart';
 import '../db/scout_db.dart';
 import '../middleware/auth_middleware.dart';
 import '../middleware/http_utils.dart';
@@ -18,9 +19,11 @@ import '../notifications/notification_service.dart';
 import '../notifications/notification_router.dart';
 import '../reports/report_service.dart';
 import '../store/health_check_store.dart';
+import '../store/problem_store.dart';
 import '../health_check/health_check_runner.dart';
 import '../health_check/uptime_monitor.dart';
 import '../util/dates.dart';
+import '../util/rollup_reads.dart';
 import '../util/dashboard_links.dart';
 import 'admin_routes.dart';
 
@@ -48,6 +51,14 @@ Future<Response> _api(Future<Response> Function() run) async {
     return await run();
   } on SearchTimeoutException catch (e) {
     return jsonErr('$e', status: 503);
+  } on PeriodTimeoutException catch (e) {
+    return jsonErr('$e', status: 422);
+  } on PendingMigrationException catch (e) {
+    return Response(
+      503,
+      body: jsonEncode({'ok': false, 'error': 'pending_migration', 'migration': e.migration}),
+      headers: {'Content-Type': 'application/json', 'Retry-After': '30'},
+    );
   } catch (e) {
     return jsonErr('$e', status: 500);
   }
@@ -74,24 +85,38 @@ Handler apiRoutes(
   final router = Router();
   final reportService = ReportService(store, analytics, notifications: notificationStore);
   final healthCheckStore = HealthCheckStore(store.db);
+  final problemStore = ProblemStore(store.db);
   final healthCheckRunner = HealthCheckRunner(healthCheckStore, store, config, notifications: notifications);
   final uptimeRunner = (notifications != null && notificationStore != null)
-      ? UptimeMonitorScheduler(
+          ? UptimeMonitorScheduler(
           healthStore: healthCheckStore,
           notificationStore: notificationStore,
           platformStore: notifications.platformStore,
           notifications: notifications,
           config: config,
+          scout: store,
         )
       : null;
 
-  router.get('/health', (_) => Response.ok('{"ok":true,"service":"scout-logger"}', headers: {'Content-Type': 'application/json'}));
+  router.get('/health', (_) async {
+    final schema = await store.db.ensureSchema();
+    return Response.ok(
+      jsonEncode({'ok': true, 'service': 'scout-logger', ...schema.toJson()}),
+      headers: {'Content-Type': 'application/json'},
+    );
+  });
   router.get('/auth/me', meRoute(auth: authStore, config: config));
   router.mount('/admin/', adminRoutes(auth: authStore, config: config, platformStore: notifications?.platformStore ?? PlatformStore(store.db)));
 
   router.get('/projects', (Request request) async {
     final auth = authFrom(request)!;
-    final projects = await store.listProjects(userId: auth.userId, admin: auth.isAdmin);
+    final q = request.url.queryParameters;
+    final windowed = ['days', 'hours', 'from', 'to'].any((k) => (q[k] ?? '').isNotEmpty);
+    final projects = await store.listProjects(
+      userId: auth.userId,
+      admin: auth.isAdmin,
+      window: windowed ? _window(q) : null,
+    );
     return Response.ok(jsonEncode({'ok': true, 'projects': projects}), headers: {'Content-Type': 'application/json'});
   });
 
@@ -203,7 +228,7 @@ Handler apiRoutes(
       final guard = await _projectGuard(request, id, authStore);
       if (guard != null) return guard;
       try {
-        final overview = await store.projectOverview(id, window: _window(request.url.queryParameters, defaultDays: 1));
+        final overview = await store.projectOverview(id, window: _window(request.url.queryParameters, defaultDays: 1), hideNoise: request.url.queryParameters['noise'] == 'hide');
         return Response.ok(jsonEncode({'ok': true, 'overview': overview}), headers: {'Content-Type': 'application/json'});
       } on ArgumentError {
         return jsonErr('Project not found', status: 404);
@@ -221,10 +246,10 @@ Handler apiRoutes(
         // Parallel where useful. Skip sdkHealth on multi-day (returns empty anyway).
         // Include lite recentIssues so the client skips a second heavy /issues scan.
         final futures = <Future<Object>>[
-          store.projectOverview(id, window: w, includeTrend: false),
-          analytics.projectStats(id, window: w),
+          store.projectOverview(id, window: w, includeTrend: false, hideNoise: q['noise'] != 'all'),
+          analytics.projectStats(id, window: w, hideNoise: q['noise'] != 'all'),
           analytics.dashboardInsights(id, window: w),
-          store.listIssues(id, window: w, limit: 5, lite: true, status: 'open'),
+          store.listIssues(id, window: w, limit: 5, lite: true, status: 'open', hideNoise: q['noise'] != 'all'),
         ];
         final needSdkHealth = !preferIdentityRollups(w);
         if (needSdkHealth) {
@@ -260,13 +285,27 @@ Handler apiRoutes(
       final guard = await _projectGuard(request, id, authStore);
       if (guard != null) return guard;
       if (_searchTooShort(request.url.queryParameters) case final err?) return err;
-      final users = await analytics.listUsers(
+      final q = request.url.queryParameters;
+      final limit = int.tryParse(q['limit'] ?? '')?.clamp(1, 200) ?? 100;
+      final rows = await analytics.listUsers(
         id,
-        window: _window(request.url.queryParameters, defaultDays: 7),
-        limit: int.tryParse(request.url.queryParameters['limit'] ?? '')?.clamp(1, 200) ?? 100,
-        q: request.url.queryParameters['q'],
+        window: _window(q, defaultDays: 7),
+        limit: limit + 1,
+        q: q['q'],
+        cursor: q['cursor'],
       );
-      return Response.ok(jsonEncode({'ok': true, 'users': users}), headers: {'Content-Type': 'application/json'});
+      final hasMore = rows.length > limit;
+      final users = hasMore ? rows.sublist(0, limit) : rows;
+      return Response.ok(jsonEncode({
+        'ok': true,
+        'users': users,
+        'pagination': {
+          'limit': limit,
+          'hasMore': hasMore,
+          if (hasMore && users.isNotEmpty)
+            'nextCursor': encodeEventCursor(DateTime.parse(users.last['lastSeenAt'] as String), users.last['userId'] as String),
+        },
+      }), headers: {'Content-Type': 'application/json'});
     });
   });
 
@@ -285,13 +324,27 @@ Handler apiRoutes(
       final guard = await _projectGuard(request, id, authStore);
       if (guard != null) return guard;
       if (_searchTooShort(request.url.queryParameters) case final err?) return err;
-      final devices = await analytics.listDevices(
+      final q = request.url.queryParameters;
+      final limit = int.tryParse(q['limit'] ?? '')?.clamp(1, 200) ?? 100;
+      final rows = await analytics.listDevices(
         id,
-        window: _window(request.url.queryParameters, defaultDays: 7),
-        limit: int.tryParse(request.url.queryParameters['limit'] ?? '')?.clamp(1, 200) ?? 100,
-        q: request.url.queryParameters['q'],
+        window: _window(q, defaultDays: 7),
+        limit: limit + 1,
+        q: q['q'],
+        cursor: q['cursor'],
       );
-      return Response.ok(jsonEncode({'ok': true, 'devices': devices}), headers: {'Content-Type': 'application/json'});
+      final hasMore = rows.length > limit;
+      final devices = hasMore ? rows.sublist(0, limit) : rows;
+      return Response.ok(jsonEncode({
+        'ok': true,
+        'devices': devices,
+        'pagination': {
+          'limit': limit,
+          'hasMore': hasMore,
+          if (hasMore && devices.isNotEmpty)
+            'nextCursor': encodeEventCursor(DateTime.parse(devices.last['lastSeenAt'] as String), devices.last['installId'] as String),
+        },
+      }), headers: {'Content-Type': 'application/json'});
     });
   });
 
@@ -309,7 +362,7 @@ Handler apiRoutes(
     return _api(() async {
       final guard = await _projectGuard(request, id, authStore);
       if (guard != null) return guard;
-      final stats = await analytics.projectStats(id, window: _window(request.url.queryParameters));
+      final stats = await analytics.projectStats(id, window: _window(request.url.queryParameters), hideNoise: request.url.queryParameters['noise'] != 'all');
       return Response.ok(jsonEncode({'ok': true, 'stats': stats}), headers: {'Content-Type': 'application/json'});
     });
   });
@@ -355,6 +408,31 @@ Handler apiRoutes(
     });
   });
 
+  router.get('/projects/<id>/problems', (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final q = request.url.queryParameters;
+      final items = await problemStore.list(id, label: q['label'], status: q['status']);
+      return Response.ok(jsonEncode({'ok': true, 'problems': items}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.patch('/projects/<id>/problems/<problemId>', (Request request, String id, String problemId) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore, write: true);
+      if (guard != null) return guard;
+      final json = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
+      final label = json['label']?.toString();
+      if (label == null || !problemLabels.contains(label)) {
+        return jsonErr('label must be real, false_alarm, duplicate, or not_actionable');
+      }
+      final problem = await problemStore.label(id, problemId, label);
+      if (problem == null) return jsonErr('Problem not found', status: 404);
+      return Response.ok(jsonEncode({'ok': true, 'problem': problem}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
   router.get('/projects/<id>/issues', (Request request, String id) async {
     return _api(() async {
       final guard = await _projectGuard(request, id, authStore);
@@ -369,7 +447,8 @@ Handler apiRoutes(
           (appVersion != null && appVersion.isNotEmpty) ||
           (deviceName != null && deviceName.isNotEmpty);
       final lite = q['lite'] == '1' || q['lite'] == 'true' || ((search == null || search.isEmpty) && !hasFacets);
-      final issues = await store.listIssues(
+      final limit = int.tryParse(q['limit'] ?? '')?.clamp(1, 200) ?? 100;
+      final rows = await store.listIssues(
         id,
         type: q['type'],
         status: q['status'],
@@ -377,14 +456,31 @@ Handler apiRoutes(
         environment: environment,
         appVersion: appVersion,
         deviceName: deviceName,
-        limit: int.tryParse(q['limit'] ?? '')?.clamp(1, 200) ?? 100,
+        limit: limit + 1,
         window: _searchWindow(q, defaultDays: 30),
         lite: lite,
         hideNoise: q['noise'] == 'hide',
         byPriority: q['sort'] == 'priority',
         firstRelease: q['firstRelease'],
+        cursor: q['cursor'],
       );
-      return Response.ok(jsonEncode({'ok': true, 'issues': issues}), headers: {'Content-Type': 'application/json'});
+      final hasMore = rows.length > limit;
+      final issues = hasMore ? rows.sublist(0, limit) : rows;
+      return Response.ok(jsonEncode({
+        'ok': true,
+        'issues': issues,
+        'pagination': {
+          'limit': limit,
+          'hasMore': hasMore,
+          if (hasMore && issues.isNotEmpty)
+            'nextCursor': encodeIssueCursor(
+              at: DateTime.parse(issues.last['lastSeenAt'] as String),
+              id: issues.last['id'] as String,
+              priority: (issues.last['priority'] as num?)?.toInt(),
+              byPriority: q['sort'] == 'priority',
+            ),
+        },
+      }), headers: {'Content-Type': 'application/json'});
     });
   });
 
@@ -479,6 +575,7 @@ Handler apiRoutes(
         id,
         limit: int.tryParse(q['limit'] ?? '')?.clamp(1, 200) ?? 50,
         offset: int.tryParse(q['offset'] ?? '') ?? 0,
+        cursor: q['cursor'],
         type: q['type'] ?? q['kind'],
         level: q['level'],
         category: q['category'],
@@ -487,7 +584,7 @@ Handler apiRoutes(
         environment: q['environment'],
         appVersion: q['appVersion'] ?? q['app_version'],
         deviceName: q['device'] ?? q['deviceName'],
-        window: _searchWindow(q, defaultDays: 30),
+        window: _searchWindow(q, defaultDays: (q['type'] ?? q['kind']) == 'waf' ? 7 : 30),
         view: q['view'] ?? 'all',
         groupKey: q['group'] ?? q['groupKey'],
       );
@@ -517,6 +614,7 @@ Handler apiRoutes(
             'limit': page['limit'],
             'offset': page['offset'],
             'hasMore': page['hasMore'],
+            if (page['nextCursor'] != null) 'nextCursor': page['nextCursor'],
           },
         }),
         headers: {'Content-Type': 'application/json'},
@@ -537,6 +635,7 @@ Handler apiRoutes(
         q: query,
         limit: int.tryParse(q['limit'] ?? '')?.clamp(1, 100) ?? 50,
         offset: int.tryParse(q['offset'] ?? '') ?? 0,
+        cursor: q['cursor'],
         window: _searchWindow(q, defaultDays: 7),
       );
       final indexing = await store.searchTextBackfillPending();
@@ -550,6 +649,7 @@ Handler apiRoutes(
             'limit': page['limit'],
             'offset': page['offset'],
             'hasMore': page['hasMore'],
+            if (page['nextCursor'] != null) 'nextCursor': page['nextCursor'],
           },
         }),
         headers: {'Content-Type': 'application/json'},
@@ -568,7 +668,7 @@ Handler apiRoutes(
         q: q['q'],
         environment: q['environment'],
         appVersion: q['appVersion'] ?? q['app_version'],
-        window: _searchWindow(q, defaultDays: 30),
+        window: _searchWindow(q, defaultDays: 7),
         limit: int.tryParse(q['limit'] ?? '')?.clamp(1, 5000) ?? 500,
       );
       final events = [
@@ -711,6 +811,7 @@ Handler apiRoutes(
     return _api(() async {
       final guard = await _projectGuard(request, id, authStore);
       if (guard != null) return guard;
+      if (!(await store.db.ensureSchema()).frictionReady) throw PendingMigrationException(frictionMigration);
       final friction = await analytics.frictionSummary(id, window: _window(request.url.queryParameters, defaultDays: 7));
       return Response.ok(jsonEncode({'ok': true, 'friction': friction}), headers: {'Content-Type': 'application/json'});
     });
@@ -768,13 +869,31 @@ Handler apiRoutes(
     return _api(() async {
       final guard = await _projectGuard(request, id, authStore);
       if (guard != null) return guard;
+      if (!(await store.db.ensureSchema()).frictionReady) throw PendingMigrationException(frictionMigration);
       await store.closeStaleSessions(projectId: id);
-      final sessions = await analytics.listSessions(
+      final q = request.url.queryParameters;
+      final limit = int.tryParse(q['limit'] ?? '')?.clamp(1, 200) ?? 50;
+      final rows = await analytics.listSessions(
         id,
-        window: _window(request.url.queryParameters),
-        limit: int.tryParse(request.url.queryParameters['limit'] ?? '')?.clamp(1, 200) ?? 50,
+        window: _window(q),
+        limit: limit + 1,
+        cursor: q['cursor'],
       );
-      return Response.ok(jsonEncode({'ok': true, 'sessions': sessions}), headers: {'Content-Type': 'application/json'});
+      final hasMore = rows.length > limit;
+      final sessions = hasMore ? rows.sublist(0, limit) : rows;
+      return Response.ok(jsonEncode({
+        'ok': true,
+        'sessions': sessions,
+        'pagination': {
+          'limit': limit,
+          'hasMore': hasMore,
+          if (hasMore && sessions.isNotEmpty)
+            'nextCursor': encodeEventCursor(
+              DateTime.parse((sessions.last['lastSeenAt'] ?? sessions.last['startedAt']) as String),
+              sessions.last['id'] as String,
+            ),
+        },
+      }), headers: {'Content-Type': 'application/json'});
     });
   });
 
@@ -919,7 +1038,22 @@ Handler apiRoutes(
         final current = await healthCheckStore.getUptime(id);
         final enabled = body.containsKey('enabled') ? body['enabled'] == true : current.enabled;
         late final UptimeMonitorConfig next;
-        if (body['urls'] is List) {
+        if (body['targets'] is List) {
+          final prevByUrl = {for (final t in current.targets) t.url.trim(): t};
+          final targets = <UptimeTarget>[];
+          for (final raw in body['targets'] as List) {
+            if (raw is! Map) continue;
+            final incoming = UptimeTarget.fromJson(Map<String, dynamic>.from(raw));
+            if (incoming.url.isEmpty) continue;
+            final prev = prevByUrl[incoming.url];
+            targets.add((prev ?? incoming).copyWith(
+              url: incoming.url,
+              expectedReachability: incoming.expectedReachability,
+              note: incoming.note,
+            ));
+          }
+          next = UptimeMonitorConfig(enabled: enabled, targets: targets);
+        } else if (body['urls'] is List) {
           final text = (body['urls'] as List).map((e) => e.toString()).join('\n');
           next = UptimeMonitorConfig.fromUrlsText(enabled: enabled, text: text, previous: current.targets);
         } else if (body.containsKey('urlsText') || body.containsKey('url')) {

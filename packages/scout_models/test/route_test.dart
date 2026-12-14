@@ -32,5 +32,14 @@ void main() {
     expect(isDynamicSegment('a1b2c3d4e5f6a7b8'), isTrue);
     expect(isDynamicSegment('users'), isFalse);
     expect(isDynamicSegment(''), isFalse);
+    expect(isDynamicSegment('97F5DCDF0123456789ABCDEF  '), isTrue);
+  });
+
+  test('v3 strips EPA leading ids and Egypt context before mob', () {
+    expect(
+      normalizeRoute('/123/EPAMobileAppServices/resources/empCardImageM'),
+      '/EPAMobileAppServices/resources/empCardImageM',
+    );
+    expect(normalizeRoute('/97F5DCDF0123456789ABCDEF%20%20/khadamat/mob/auth'), '/:id/mob/auth');
   });
 }

@@ -211,6 +211,55 @@ bool _isHttpUrl(String raw) {
   return uri != null && (uri.scheme == 'http' || uri.scheme == 'https') && uri.host.isNotEmpty;
 }
 
+const kUptimeReachabilityPublic = 'public';
+const kUptimeReachabilityGeoRestricted = 'geo_restricted';
+const kUptimeReachabilityDisabled = 'disabled';
+const kUptimeStatusProbeUnreachable = 'probe_unreachable';
+const kUptimeProbeUnreachableLabel =
+    'Unreachable from probe region (likely geo-restricted)';
+
+String parseUptimeReachability(Object? raw) {
+  final v = raw?.toString().trim().toLowerCase() ?? '';
+  if (v == kUptimeReachabilityGeoRestricted || v == kUptimeReachabilityDisabled) return v;
+  return kUptimeReachabilityPublic;
+}
+
+bool probeUnreachableFromHere(String? status, String? detail) {
+  if (status == 'timeout') return true;
+  final d = (detail ?? '').toLowerCase();
+  return d.contains('connection refused') ||
+      d.contains('connection timed out') ||
+      d.contains('timed out') ||
+      d.contains('timeoutexception') ||
+      d.contains('network is unreachable');
+}
+
+/// Keep DOWN when the probe cannot reach a host that devices also cannot reach.
+String uptimeRegionAwareStatus({
+  required String? probeStatus,
+  required String? probeDetail,
+  required String expectedReachability,
+  required int deviceSuccessesLastHour,
+  required String fallbackStatus,
+}) {
+  if (expectedReachability == kUptimeReachabilityDisabled) return 'disabled';
+  if (expectedReachability == kUptimeReachabilityGeoRestricted) {
+    return kUptimeStatusProbeUnreachable;
+  }
+  if (!probeUnreachableFromHere(probeStatus, probeDetail)) return fallbackStatus;
+  if (deviceSuccessesLastHour > 0) return kUptimeStatusProbeUnreachable;
+  return fallbackStatus;
+}
+
+String uptimeStatusLabel(String status) => switch (status) {
+      'ok' => 'OK',
+      'down' => 'DOWN',
+      'confirming' => 'CONFIRMING',
+      'disabled' => 'DISABLED',
+      kUptimeStatusProbeUnreachable => kUptimeProbeUnreachableLabel,
+      _ => status.toUpperCase(),
+    };
+
 /// One watched server URL + last probe result.
 class UptimeTarget {
   const UptimeTarget({
@@ -219,6 +268,8 @@ class UptimeTarget {
     this.lastCheckedAt,
     this.lastLatencyMs,
     this.lastDetail,
+    this.expectedReachability = kUptimeReachabilityPublic,
+    this.note,
   });
 
   final String url;
@@ -226,8 +277,11 @@ class UptimeTarget {
   final DateTime? lastCheckedAt;
   final int? lastLatencyMs;
   final String? lastDetail;
+  final String expectedReachability;
+  final String? note;
 
   bool get isValid => _isHttpUrl(url);
+  bool get isDisabled => expectedReachability == kUptimeReachabilityDisabled;
 
   factory UptimeTarget.fromJson(Map<String, dynamic> json) => UptimeTarget(
         url: json['url']?.toString().trim() ?? '',
@@ -235,10 +289,14 @@ class UptimeTarget {
         lastCheckedAt: DateTime.tryParse(json['lastCheckedAt']?.toString() ?? '')?.toUtc(),
         lastLatencyMs: (json['lastLatencyMs'] as num?)?.toInt(),
         lastDetail: json['lastDetail']?.toString(),
+        expectedReachability: parseUptimeReachability(json['expectedReachability']),
+        note: json['note']?.toString(),
       );
 
   Map<String, dynamic> toJson() => {
         'url': url,
+        'expectedReachability': expectedReachability,
+        if (note != null && note!.isNotEmpty) 'note': note,
         if (lastStatus != null) 'lastStatus': lastStatus,
         if (lastCheckedAt != null) 'lastCheckedAt': lastCheckedAt!.toUtc().toIso8601String(),
         if (lastLatencyMs != null) 'lastLatencyMs': lastLatencyMs,
@@ -251,6 +309,8 @@ class UptimeTarget {
     DateTime? lastCheckedAt,
     int? lastLatencyMs,
     String? lastDetail,
+    String? expectedReachability,
+    String? note,
   }) =>
       UptimeTarget(
         url: url ?? this.url,
@@ -258,6 +318,8 @@ class UptimeTarget {
         lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
         lastLatencyMs: lastLatencyMs ?? this.lastLatencyMs,
         lastDetail: lastDetail ?? this.lastDetail,
+        expectedReachability: expectedReachability ?? this.expectedReachability,
+        note: note ?? this.note,
       );
 }
 
@@ -305,6 +367,8 @@ class UptimeMonitorConfig {
           lastCheckedAt: DateTime.tryParse(json['lastCheckedAt']?.toString() ?? '')?.toUtc(),
           lastLatencyMs: (json['lastLatencyMs'] as num?)?.toInt(),
           lastDetail: json['lastDetail']?.toString(),
+          expectedReachability: parseUptimeReachability(json['expectedReachability']),
+          note: json['note']?.toString(),
         ),
       ],
     );
@@ -359,7 +423,9 @@ bool uptimeShouldStartConfirm({
 }) {
   if (reachable || confirmInFlight) return false;
   // Already in a confirmed outage — periodic checks stay quiet.
-  if (previousStatus == 'down') return false;
+  if (previousStatus == 'down' || previousStatus == kUptimeStatusProbeUnreachable || previousStatus == 'disabled') {
+    return false;
+  }
   // First failure (ok/null), or stranded `confirming` after a process restart.
   return true;
 }

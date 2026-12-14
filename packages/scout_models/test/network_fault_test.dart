@@ -41,6 +41,29 @@ void main() {
       expect(f.kind, 'transport');
     });
 
+    test('offline-flagged transport is client_offline and not issue-worthy', () {
+      final f = classifyNetworkFault({
+        'error': 'SocketException',
+        'failure': {
+          'kind': 'device_offline',
+          'connectivity': {'type': 'none', 'isOnline': false},
+        },
+      });
+      expect(f.failureKind, 'device_offline');
+      expect(f.issueWorthy, isFalse);
+      expect(f.operationalError, isFalse);
+      expect(networkReadableFrom({
+        'method': 'GET',
+        'url': 'https://api.test/pay',
+        'hasResponse': false,
+        'error': 'SocketException',
+        'failure': {
+          'kind': 'device_offline',
+          'connectivity': {'type': 'none', 'isOnline': false},
+        },
+      })['transportClass'], 'client_offline');
+    });
+
     test('project override can reclassify 404 as user', () {
       final f = classifyNetworkFault(
         {'statusCode': 404},
@@ -70,6 +93,24 @@ void main() {
       expect(r['faultClass'], 'user');
       expect(r['faultKind'], 'validation');
       expect(r['actionHint'], isNotEmpty);
+    });
+
+    test('status mapping rebuild replaces a stored critical 404', () {
+      final network = {
+        'method': 'GET',
+        'url': 'https://api.example.com/gone',
+        'statusCode': 404,
+        'hasResponse': true,
+      };
+      final stored = networkReadableFrom(network);
+      expect(stored['faultClass'], 'critical');
+      final r = networkReadableFrom(
+        {...network, 'readable': stored},
+        faultOverrides: {404: NetworkFaultClass.user},
+      );
+      expect(r['faultClass'], 'user');
+      expect(r['operationalError'], isFalse);
+      expect(r['issueWorthy'], isFalse);
     });
   });
 }

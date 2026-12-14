@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import '../store/scout_store.dart';
+import 'partition_manager.dart';
 
 /// Nightly-style purge of expired raw events. Rollup counters are never deleted.
 class RetentionScheduler {
@@ -20,10 +21,23 @@ class RetentionScheduler {
 
   Future<void> runRetention() async {
     try {
-      final results = await store.runEventRetentionForAllProjects();
-      final deleted = results.values.fold<int>(0, (a, b) => a + b);
+      final results = await store.withJobLock('retention', () async {
+        if (store.eventsPartitions) {
+          final partitions = PartitionManager(store.db);
+          await partitions.ensurePartitions();
+          await partitions.dropLegacyIfExpired();
+        }
+        final events = await store.runEventRetentionForAllProjects();
+        final tables = await store.purgeOperationalTables();
+        return (events: events, tables: tables);
+      });
+      if (results == null) return;
+      final deleted = results.events.values.fold<int>(0, (a, b) => a + b);
       if (deleted > 0) {
-        stdout.writeln('retention: deleted $deleted raw events across ${results.length} projects');
+        stdout.writeln('retention: deleted $deleted raw events across ${results.events.length} projects');
+      }
+      if (results.tables > 0) {
+        stdout.writeln('retention: deleted ${results.tables} operational rows');
       }
     } catch (e, st) {
       stderr.writeln('retention scheduler error: $e\n$st');

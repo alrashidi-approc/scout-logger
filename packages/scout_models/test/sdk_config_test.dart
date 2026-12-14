@@ -13,6 +13,14 @@ void main() {
     expect(normalizeNetworkLogScope('errors_only'), 'errorsOnly');
     expect(normalizeNetworkLogScope('slowOnly'), 'slowOnly');
     expect(normalizeNetworkLogScope('bogus'), 'all');
+    expect(normalizeNetworkLogScope('errorsAndSlow'), 'errorsAndSlow');
+  });
+
+  test('new-project privacy defaults are errorsAndSlow and no success bodies', () {
+    final sdk = ProjectSdkConfig.privacyDefaults();
+    expect(sdk.networkLogScope, 'errorsAndSlow');
+    expect(sdk.captureSuccessBodies, isFalse);
+    expect(sdk.captureFailedBodies, isTrue);
   });
 
   test('normalizeStatusCodes filters valid HTTP codes', () {
@@ -45,5 +53,13 @@ void main() {
     expect(parsed.configVersion, 2);
     expect(parsed.sdk.resolved().enabledLevels, ['error']);
     expect(parsed.sdk.resolved().networkCaptureBodies, false);
+  });
+
+  test('resolved body capture defaults keep failed bodies and drop success', () {
+    final sdk = const ProjectSdkConfig().resolved();
+    expect(sdk.captureFailedBodies, isTrue);
+    expect(sdk.captureSuccessBodies, isFalse);
+    expect(sdk.maxFailedBodyBytes, 2048);
+    expect(sdk.toClientJson()['captureSuccessBodies'], isFalse);
   });
 }

@@ -23,7 +23,9 @@ Set<String> notificationCategoriesFor({
   final fault = NetworkFaultInfo.fromJson(readable is Map ? readable['fault'] : null) ?? classifyNetworkFault(n);
   if (!fault.operationalError || !fault.alertWorthy || fault.kind == 'expected') return cats;
 
-  if (fault.kind == 'transport') cats.add('network_transport');
+  if (fault.kind == 'transport' || kServerSideFailureKinds.contains(fault.failureKind) || kCriticalConfigFailureKinds.contains(fault.failureKind)) {
+    cats.add('network_transport');
+  }
   switch (fault.faultClass) {
     case NetworkFaultClass.critical:
       cats.add('network_critical');

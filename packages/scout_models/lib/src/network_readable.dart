@@ -1,3 +1,4 @@
+import 'network_failure.dart';
 import 'network_fault.dart';
 import 'expected_network.dart';
 
@@ -27,9 +28,13 @@ Map<String, dynamic> networkReadableFrom(
     method: method,
     url: url,
     statusCode: statusCode,
+    hasResponse: hasResponse,
+    errorType: errorType,
+    error: error,
+    failureKind: inferNetworkFailureKind(network),
   );
   final fault = expected != null
-      ? expectedNetworkFaultInfo(note: expected.note)
+      ? expectedNetworkFaultInfo(note: expected.displayLabel)
       : classifyNetworkFault(network, faultOverrides: faultOverrides);
 
   final outcome = fault.faultClass == NetworkFaultClass.success
@@ -59,6 +64,12 @@ Map<String, dynamic> networkReadableFrom(
     'faultClass': fault.faultClass.name,
     'faultKind': fault.kind,
     'faultLabel': fault.label,
+    if (fault.failureKind != null) 'failureKind': fault.failureKind,
+    if (fault.failureLabel != null) 'failureLabel': fault.failureLabel,
+    if (fault.kind == 'transport')
+      'transportClass': fault.operationalError == false
+          ? 'client_offline'
+          : (fault.failureKind != null && fault.failureKind!.contains('timeout') ? 'timeout' : 'server_unreachable'),
     'actionHint': fault.actionHint,
     'alertWorthy': fault.alertWorthy,
     'issueWorthy': fault.issueWorthy,
@@ -89,32 +100,20 @@ Map<String, dynamic> networkReadableFrom(
   };
 
   if (stored.isEmpty) return built;
-  // Expected-response rules must win over any client-supplied readable fault.
-  if (expected != null) {
-    return {
-      ...stored,
-      ...built,
-      'fault': built['fault'],
-      'faultClass': built['faultClass'],
-      'faultKind': built['faultKind'],
-      'faultLabel': built['faultLabel'],
-      'actionHint': built['actionHint'],
-      'alertWorthy': built['alertWorthy'],
-      'issueWorthy': built['issueWorthy'],
-      'operationalError': built['operationalError'],
-    };
-  }
+  // Server classification (mapping + expected rules) wins over a previously stored fault.
   return {
-    ...built,
     ...stored,
-    'fault': stored['fault'] ?? built['fault'],
-    'faultClass': stored['faultClass'] ?? built['faultClass'],
-    'faultKind': stored['faultKind'] ?? built['faultKind'],
-    'faultLabel': stored['faultLabel'] ?? built['faultLabel'],
-    'actionHint': stored['actionHint'] ?? built['actionHint'],
-    'alertWorthy': stored['alertWorthy'] ?? built['alertWorthy'],
-    'issueWorthy': stored['issueWorthy'] ?? built['issueWorthy'],
-    'operationalError': stored['operationalError'] ?? built['operationalError'],
+    ...built,
+    'fault': built['fault'],
+    'faultClass': built['faultClass'],
+    'faultKind': built['faultKind'],
+    'faultLabel': built['faultLabel'],
+    if (built['failureKind'] != null) 'failureKind': built['failureKind'],
+    if (built['failureLabel'] != null) 'failureLabel': built['failureLabel'],
+    'actionHint': built['actionHint'],
+    'alertWorthy': built['alertWorthy'],
+    'issueWorthy': built['issueWorthy'],
+    'operationalError': built['operationalError'],
   };
 }
 

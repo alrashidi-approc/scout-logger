@@ -1,5 +1,5 @@
 /// Transport type — how the server routes and stores the event.
-const kEventTypes = {'error', 'crash', 'network', 'span', 'session', 'log'};
+const kEventTypes = {'error', 'crash', 'network', 'span', 'session', 'log', 'aggregate'};
 
 /// Severity shown in dashboard (error, info, warning, success).
 const kEventLevels = {'error', 'info', 'warning', 'success'};

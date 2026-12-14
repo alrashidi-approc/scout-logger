@@ -36,4 +36,45 @@ const eprocess = "https://mobileserver.epa.gov.kw/EPAChatbotAPIs-context-root";
       expect(merged['verdict'], 'degraded');
     });
   });
+
+  group('applyProbeRegionAwareness', () {
+    test('EPA fixture: probe timeout + 500 device successes is unreachable from probe, not down', () {
+      final probe = {
+        'summary': '0/1 hosts reachable · 1 timeout',
+        'probes': [
+          {
+            'host': 'mobileserver.epa.gov.kw',
+            'sampleUrl': 'https://mobileserver.epa.gov.kw',
+            'status': 'timeout',
+            'detail': 'TimeoutException after 10s (no response from this server)',
+          },
+        ],
+        'hint': 'Timeouts from Scout but OK in the mobile app usually mean geo/IP firewall — this server may not be on an allowed network.',
+      };
+      final next = applyProbeRegionAwareness(
+        probe,
+        deviceSuccessesByHost: const {'mobileserver.epa.gov.kw': 500},
+      );
+      final row = (next['probes'] as List).single as Map;
+      expect(row['status'], 'probe_unreachable');
+      expect(row['detail'], contains('Unreachable from probe region'));
+      expect(next['hint'], contains('probe region'));
+    });
+
+    test('probe timeout with no device successes stays timeout', () {
+      final probe = {
+        'summary': '0/1 hosts reachable · 1 timeout',
+        'probes': [
+          {
+            'host': 'mobileserver.epa.gov.kw',
+            'sampleUrl': 'https://mobileserver.epa.gov.kw',
+            'status': 'timeout',
+            'detail': 'TimeoutException after 10s',
+          },
+        ],
+      };
+      final next = applyProbeRegionAwareness(probe, deviceSuccessesByHost: const {});
+      expect((next['probes'] as List).single['status'], 'timeout');
+    });
+  });
 }

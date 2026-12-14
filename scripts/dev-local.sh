@@ -112,6 +112,10 @@ case "$cmd" in
   seed)
     exec bash "${ROOT}/scripts/seed-demo-data.sh"
     ;;
+  loadgen)
+    cd "${ROOT}/apps/server"
+    exec dart run bin/loadgen.dart "${@:2}"
+    ;;
   pull-db)
     exec bash "${ROOT}/scripts/pull-db.sh" "${@:2}"
     ;;
@@ -174,7 +178,7 @@ case "$cmd" in
     echo "OK — refresh dashboard Issues / Events"
     ;;
   *)
-    echo "Usage: $0 {server|db|migrate|docker|dashboard|seed|pull-db|test}"
+    echo "Usage: $0 {server|db|migrate|docker|dashboard|seed|pull-db|test|loadgen}"
     echo "  migrate       — apply DB migrations (auth tables, etc.) — no manual SQL needed"
     echo "  pull-db       — dump server Postgres to dumps/ (--import to load locally)"
     echo "  docker up     — build + start containers (default)"
@@ -182,6 +186,7 @@ case "$cmd" in
     echo "  docker reset  — wipe DB volume + restart (fixes password mismatch)"
     echo "  docker logs   — follow server logs"
     echo "  seed          — fill DB with demo errors/crashes for UI preview"
+    echo "  loadgen       — synthetic ingest + dashboard baseline (see apps/server/test/perf/README.md)"
     exit 1
     ;;
 esac

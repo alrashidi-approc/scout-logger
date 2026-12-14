@@ -14,6 +14,7 @@ import '../utils/project_roles.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
 import '../widgets/page_header.dart';
+import '../widgets/privacy_defaults_banner.dart';
 import '../widgets/sdk_health_card.dart';
 
 class ProjectSettingsScreen extends StatefulWidget {
@@ -35,9 +36,12 @@ class _ProjectSettingsCache {
     required this.flutterHooks,
     required this.trackNavigation,
     required this.networkBodies,
+    required this.captureFailedBodies,
+    required this.captureSuccessBodies,
     required this.slowThresholdMs,
     required this.ignoreCodes,
     required this.networkLogScope,
+    required this.identityMode,
     required this.faultEdits,
     required this.expectedResponses,
     required this.retentionEnabled,
@@ -62,9 +66,12 @@ class _ProjectSettingsCache {
   final bool flutterHooks;
   final bool trackNavigation;
   final bool networkBodies;
+  final bool captureFailedBodies;
+  final bool captureSuccessBodies;
   final int slowThresholdMs;
   final Set<int> ignoreCodes;
   final String networkLogScope;
+  final String identityMode;
   final Map<int, String> faultEdits;
   final List<ExpectedNetworkResponse> expectedResponses;
   final bool retentionEnabled;
@@ -96,6 +103,8 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
   bool _flutterHooks = true;
   bool _trackNavigation = true;
   bool _networkBodies = true;
+  bool _captureFailedBodies = true;
+  bool _captureSuccessBodies = false;
   int _slowThresholdMs = 3000;
   final _ignoreCodesCtrl = TextEditingController();
   final _memberEmailCtrl = TextEditingController();
@@ -104,6 +113,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
   final _wafTypesCtrl = TextEditingController();
   Set<int> _ignoreCodes = {};
   String _networkLogScope = ProjectSdkConfig.defaultNetworkLogScope;
+  String _identityMode = 'hashed';
   Map<int, String> _faultEdits = {};
   List<ExpectedNetworkResponse> _expectedResponses = [];
   final _newFaultCodeCtrl = TextEditingController();
@@ -111,6 +121,9 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
   final _expectedPathCtrl = TextEditingController();
   final _expectedCodesCtrl = TextEditingController(text: '404');
   final _expectedNoteCtrl = TextEditingController();
+  bool _expectedTransport = false;
+  bool _expectedTimeout = false;
+  bool _expectedAny = false;
   bool _retentionEnabled = true;
   int _routineDays = 30;
   int _errorDays = 90;
@@ -197,10 +210,13 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     _flutterHooks = cached.flutterHooks;
     _trackNavigation = cached.trackNavigation;
     _networkBodies = cached.networkBodies;
+    _captureFailedBodies = cached.captureFailedBodies;
+    _captureSuccessBodies = cached.captureSuccessBodies;
     _slowThresholdMs = cached.slowThresholdMs;
     _ignoreCodes = cached.ignoreCodes;
     _ignoreCodesCtrl.text = _ignoreCodes.join(', ');
     _networkLogScope = cached.networkLogScope;
+    _identityMode = cached.identityMode;
     _faultEdits = cached.faultEdits;
     _expectedResponses = List<ExpectedNetworkResponse>.from(cached.expectedResponses);
     _retentionEnabled = cached.retentionEnabled;
@@ -238,9 +254,12 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
         flutterHooks: _flutterHooks,
         trackNavigation: _trackNavigation,
         networkBodies: _networkBodies,
+        captureFailedBodies: _captureFailedBodies,
+        captureSuccessBodies: _captureSuccessBodies,
         slowThresholdMs: _slowThresholdMs,
         ignoreCodes: _ignoreCodes,
         networkLogScope: _networkLogScope,
+        identityMode: _identityMode,
         faultEdits: _faultEdits,
         expectedResponses: List<ExpectedNetworkResponse>.from(_expectedResponses),
         retentionEnabled: _retentionEnabled,
@@ -320,10 +339,14 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           _flutterHooks = sdk.enableFlutterHooks!;
           _trackNavigation = sdk.trackNavigation!;
           _networkBodies = sdk.networkCaptureBodies!;
+          _captureFailedBodies = sdk.captureFailedBodies ?? true;
+          _captureSuccessBodies = sdk.captureSuccessBodies ?? false;
           _slowThresholdMs = sdk.networkSlowThresholdMs!;
           _ignoreCodes = sdk.networkIgnoreStatusCodes!.toSet();
           _ignoreCodesCtrl.text = _ignoreCodes.join(', ');
           _networkLogScope = sdk.networkLogScope!;
+          final mode = settings['identityMode']?.toString();
+          _identityMode = mode == 'off' || mode == 'full' || mode == 'hashed' ? mode! : 'hashed';
           _faultEdits = _buildFaultEdits(sdk.networkFaultByStatusCode ?? const {});
           _expectedResponses = List<ExpectedNetworkResponse>.from(sdk.expectedNetworkRules);
           _retentionEnabled = retention.enabled;
@@ -390,11 +413,15 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     try {
       final settings = await _api.updateProjectSettings(widget.projectId, {
         'issueRules': issueRules.toJson(),
+        'identityMode': _identityMode,
         'sdk': {
           'enabledLevels': normalizeEnabledLevels(_levels.toList()),
           'enableFlutterHooks': _flutterHooks,
           'trackNavigation': _trackNavigation,
           'networkCaptureBodies': _networkBodies,
+          'captureFailedBodies': _captureFailedBodies,
+          'captureSuccessBodies': _captureSuccessBodies,
+          'maxFailedBodyBytes': 2048,
           'networkSlowThresholdMs': _slowThresholdMs,
           'networkIgnoreStatusCodes':
               normalizeStatusCodes(_ignoreCodes.toList()),
@@ -489,11 +516,20 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       final n = int.tryParse(part.trim());
       if (n != null && n >= 100 && n <= 599) codes.add(n);
     }
+    final outcomes = <String>[
+      for (final c in codes) '$c',
+      if (_expectedTransport) 'transport',
+      if (_expectedTimeout) 'timeout',
+      if (_expectedAny) 'any',
+    ];
+    final label = _expectedNoteCtrl.text.trim();
     final rule = ExpectedNetworkResponse(
       method: method,
       path: path,
       statusCodes: codes,
-      note: _expectedNoteCtrl.text.trim(),
+      outcomes: outcomes,
+      note: label,
+      label: label,
     );
     if (!rule.isValid) return;
     setState(() {
@@ -502,6 +538,9 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       _expectedNoteCtrl.clear();
       _expectedCodesCtrl.text = '404';
       _expectedMethodCtrl.text = 'POST';
+      _expectedTransport = false;
+      _expectedTimeout = false;
+      _expectedAny = false;
     });
   }
 
@@ -718,6 +757,19 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
               label: const Text('Save'),
             ),
           ],
+        ),
+        const SizedBox(height: 16),
+        PrivacyDefaultsBanner(
+          networkLogScope: _networkLogScope,
+          captureSuccessBodies: _captureSuccessBodies,
+          successEvents: _sdkHealth['successEvents'] as int? ?? 0,
+          onSwitch: () {
+            setState(() {
+              _networkLogScope = 'errorsAndSlow';
+              _captureSuccessBodies = false;
+            });
+            _save();
+          },
         ),
         if (_canManageMembers) ...[
           const SizedBox(height: 16),
@@ -1120,13 +1172,24 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
               const Text('Expected network responses', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
               const SizedBox(height: 6),
               const Text(
-                'Treat matching method + route + status as normal business outcomes — not errors, '
+                'Treat matching method + route + outcomes as normal business outcomes — not errors, '
                 'not issues, and not counted in error rate / reports / alerts. '
-                'Example: POST empCardImageM → 404 when the employee has no image. '
-                'Leave Codes blank to match any outcome (including no response / timeouts). '
-                'Saving reapplies rules to recent events and drops matching routes from Top issues.',
+                'Example: POST empCardImageM with outcomes 404 + transport when the employee has no photo. '
+                'Leave Codes blank and pick Any to match every failure on the route. '
+                'Saving reapplies rules to all retained events on those routes.',
                 style: TextStyle(color: AppTheme.muted, fontSize: 13),
               ),
+              if (expected404OverrideRouteCount(
+                    _expectedResponses,
+                    faultOverrides: parseNetworkFaultOverrides(_faultEdits),
+                  ) >
+                  0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '404 overridden by rule on ${expected404OverrideRouteCount(_expectedResponses, faultOverrides: parseNetworkFaultOverrides(_faultEdits))} routes',
+                  style: const TextStyle(color: AppTheme.warning, fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ],
               const SizedBox(height: 16),
               if (_expectedResponses.isEmpty)
                 const Padding(
@@ -1148,10 +1211,13 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
                               style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: 'monospace', fontSize: 13),
                             ),
                             Text(
-                              _expectedResponses[i].statusCodes.isEmpty
-                                  ? 'Any status'
-                                  : 'HTTP ${_expectedResponses[i].statusCodes.join(', ')}'
-                                      '${_expectedResponses[i].note.isNotEmpty ? ' — ${_expectedResponses[i].note}' : ''}',
+                              [
+                                if (_expectedResponses[i].resolvedOutcomes.isEmpty)
+                                  'Any outcome'
+                                else
+                                  _expectedResponses[i].resolvedOutcomes.join(', '),
+                                if (_expectedResponses[i].displayLabel.isNotEmpty) _expectedResponses[i].displayLabel,
+                              ].join(' — '),
                               style: const TextStyle(color: AppTheme.muted, fontSize: 12),
                             ),
                           ],
@@ -1204,8 +1270,23 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
                     width: 200,
                     child: TextField(
                       controller: _expectedNoteCtrl,
-                      decoration: const InputDecoration(labelText: 'Note', isDense: true),
+                      decoration: const InputDecoration(labelText: 'Label', hintText: 'Employee has no photo', isDense: true),
                     ),
+                  ),
+                  FilterChip(
+                    label: const Text('Transport'),
+                    selected: _expectedTransport,
+                    onSelected: (v) => setState(() => _expectedTransport = v),
+                  ),
+                  FilterChip(
+                    label: const Text('Timeout'),
+                    selected: _expectedTimeout,
+                    onSelected: (v) => setState(() => _expectedTimeout = v),
+                  ),
+                  FilterChip(
+                    label: const Text('Any'),
+                    selected: _expectedAny,
+                    onSelected: (v) => setState(() => _expectedAny = v),
                   ),
                   OutlinedButton(onPressed: _addExpectedResponse, child: const Text('Add rule')),
                 ],
@@ -1273,9 +1354,23 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Network response bodies'),
                 subtitle: const Text(
-                    'Include request/response bodies in network events'),
+                    'Master switch for capturing request/response bodies'),
                 value: _networkBodies,
                 onChanged: (v) => setState(() => _networkBodies = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Failed response bodies'),
+                subtitle: const Text('Keep truncated, masked bodies on failed requests (max 2 KB)'),
+                value: _captureFailedBodies,
+                onChanged: (v) => setState(() => _captureFailedBodies = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Success response bodies'),
+                subtitle: const Text('Off by default — success payloads are dropped'),
+                value: _captureSuccessBodies,
+                onChanged: (v) => setState(() => _captureSuccessBodies = v),
               ),
               const SizedBox(height: 8),
               Text('Slow request threshold (${_slowThresholdMs}ms)',
@@ -1302,10 +1397,29 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
                   ButtonSegment(value: 'all', label: Text('All')),
                   ButtonSegment(value: 'errorsOnly', label: Text('Errors')),
                   ButtonSegment(value: 'slowOnly', label: Text('Slow')),
+                  ButtonSegment(value: 'errorsAndSlow', label: Text('Errors+slow')),
                 ],
                 selected: {_networkLogScope},
                 onSelectionChanged: (v) =>
                     setState(() => _networkLogScope = v.first),
+              ),
+              const SizedBox(height: 16),
+              const Text('Identity mode',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Hashed keeps a user id only. Full stores email, name, and phone. Off stores neither.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'hashed', label: Text('Hashed')),
+                  ButtonSegment(value: 'full', label: Text('Full')),
+                  ButtonSegment(value: 'off', label: Text('Off')),
+                ],
+                selected: {_identityMode},
+                onSelectionChanged: (v) => setState(() => _identityMode = v.first),
               ),
               const SizedBox(height: 16),
               const Text('Ignore HTTP status codes',

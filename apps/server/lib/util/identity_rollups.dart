@@ -16,6 +16,7 @@ void upsertIdentityRollups(
   String? environment,
   String? release,
   String? country,
+  String identityMode = 'hashed',
 }) {
   final day = occurredAt.toIso8601String().substring(0, 10);
   final err = isErrorEvent(type, payload) ? 1 : 0;
@@ -25,15 +26,16 @@ void upsertIdentityRollups(
 
   final user = payload['user'] is Map ? Map<String, dynamic>.from(payload['user'] as Map) : <String, dynamic>{};
   final device = payload['device'] is Map ? Map<String, dynamic>.from(payload['device'] as Map) : <String, dynamic>{};
-  final email = _trim(user['email']);
-  final displayName = _trim(user['name']);
-  final phone = _trim(user['phone']);
-  final username = _trim(user['username']);
+  final keepPii = identityMode == 'full';
+  final email = keepPii ? _trim(user['email']) : null;
+  final displayName = keepPii ? _trim(user['name']) : null;
+  final phone = keepPii ? _trim(user['phone']) : null;
+  final username = keepPii ? _trim(user['username']) : null;
   final deviceName = _trim(device['deviceName']) ?? _trim(device['deviceModel']) ?? _trim(device['model']);
   final locale = _trim(_nested(device, 'geo', 'locale')) ?? _trim(device['locale']);
   final route = _trim(_nested(payload, 'screen', 'currentRoute'));
 
-  if (identified && userId != null) {
+  if (identityMode != 'off' && identified && userId != null) {
     rollups.add(
       '''
         INSERT INTO user_stats (

@@ -21,6 +21,7 @@ import '../screens/reports_screen.dart';
 import '../screens/dashboard_logs_screen.dart';
 import '../screens/project_notifications_screen.dart';
 import '../screens/health_check_screen.dart';
+import '../screens/problems_screen.dart';
 import '../screens/project_settings_screen.dart';
 import '../screens/projects_screen.dart';
 import '../screens/waf_rejects_screen.dart';
@@ -387,6 +388,10 @@ GoRouter createRouter() {
           GoRoute(
             path: '/p/:projectId/logs',
             pageBuilder: (c, s) => scoutPage(s, DashboardLogsScreen(projectId: s.pathParameters['projectId']!)),
+          ),
+          GoRoute(
+            path: '/p/:projectId/problems',
+            pageBuilder: (c, s) => scoutPage(s, ProblemsScreen(projectId: s.pathParameters['projectId']!)),
           ),
           GoRoute(
             path: '/p/:projectId/reports',

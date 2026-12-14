@@ -135,6 +135,29 @@ class HealthCheckRunner {
     }
   }
 
+  Future<Map<String, dynamic>> _probeWithRegion(String projectId, String script) async {
+    final raw = await runNetworkProbe(script);
+    final successes = <String, int>{};
+    final reach = <String, String>{};
+    final uptime = await store.getUptime(projectId);
+    for (final t in uptime.targets) {
+      final host = Uri.tryParse(t.url)?.host.toLowerCase();
+      if (host == null || host.isEmpty) continue;
+      reach[host] = t.expectedReachability;
+    }
+    for (final p in (raw['probes'] as List? ?? const [])) {
+      if (p is! Map) continue;
+      final host = p['host']?.toString().toLowerCase() ?? '';
+      if (host.isEmpty) continue;
+      successes[host] = await scoutStore.recentNetworkSuccesses(projectId, host);
+    }
+    return applyProbeRegionAwareness(
+      raw,
+      deviceSuccessesByHost: successes,
+      expectedReachabilityByHost: reach,
+    );
+  }
+
   Future<Map<String, dynamic>> run(String projectId, {String? triggeredBy}) async {
     if (await store.hasRunningRun(projectId)) {
       throw StateError('A health check is already running for this project');
@@ -148,7 +171,7 @@ class HealthCheckRunner {
 
     final runId = await store.createRun(projectId: projectId, triggeredBy: triggeredBy);
     final sw = Stopwatch()..start();
-    final networkProbe = await runNetworkProbe(script);
+    final networkProbe = await _probeWithRegion(projectId, script);
     Directory? tempDir;
     Process? process;
 

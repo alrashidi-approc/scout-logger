@@ -8,8 +8,16 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-scout}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scout}
       POSTGRES_DB: ${POSTGRES_DB:-scout}
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - shared_preload_libraries=pg_stat_statements
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./infra/postgres/runtime.conf:/etc/postgresql/runtime.conf:ro
     # HTTP port lives here — server shares this container's network (Podman DNS for "db" is unreliable).
     ports:
       - "${PORT:-8080}:${PORT:-8080}"

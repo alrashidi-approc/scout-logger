@@ -39,6 +39,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
   bool _hasData = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
+  bool _hideNoise = true;
 
   String get _cacheKey => screenCacheKey('overview', projectId: widget.projectId, period: _period);
 
@@ -85,14 +86,14 @@ class _OverviewScreenState extends State<OverviewScreen> {
       Map<String, dynamic> data;
       List<Map<String, dynamic>> recent = const [];
       try {
-        data = await _api.fetchDashboard(widget.projectId, period: _period);
+        data = await _api.fetchDashboard(widget.projectId, period: _period, hideNoise: _hideNoise);
         recent = jsonListMaps(data['recentIssues']).take(5).toList();
       } catch (_) {
         // Legacy servers without /dashboard or recentIssues.
         final results = await Future.wait<Object>([
-          _api.fetchOverview(widget.projectId, period: _period),
-          _api.fetchStats(widget.projectId, period: _period),
-          _api.fetchIssues(widget.projectId, period: _period),
+          _api.fetchOverview(widget.projectId, period: _period, hideNoise: _hideNoise),
+          _api.fetchStats(widget.projectId, period: _period, hideNoise: _hideNoise),
+          _api.fetchIssues(widget.projectId, period: _period, hideNoise: _hideNoise),
         ]);
         data = {...results[0] as Map<String, dynamic>, ...results[1] as Map<String, dynamic>};
         recent = (results[2] as List).cast<Map<String, dynamic>>().take(5).toList();
@@ -161,7 +162,22 @@ class _OverviewScreenState extends State<OverviewScreen> {
         ),
         Padding(
           padding: pageInsets(context, top: 12),
-          child: FilterBar(period: _period, onPeriodChanged: _setPeriod),
+          child: FilterBar(
+            period: _period,
+            onPeriodChanged: _setPeriod,
+            extra: [
+              FilterChip(
+                avatar: const Icon(Icons.graphic_eq, size: 16),
+                label: const Text('Signal'),
+                selected: _hideNoise,
+                onSelected: (v) {
+                  setState(() => _hideNoise = v);
+                  _load();
+                },
+                tooltip: 'Hide noise, expected, and device-loop issues. Off = All.',
+              ),
+            ],
+          ),
         ),
         Expanded(
           child: AsyncScreenBody(
@@ -204,17 +220,26 @@ class _OverviewScreenState extends State<OverviewScreen> {
           KpiWrap(
             children: [
               StatCard(label: 'Crash-free', value: '${jsonPct(d['crashFreeRatePct'], fallback: '100')}%', icon: Icons.verified_user_outlined, color: AppTheme.success, hint: '${d['completedSessions'] ?? 0} sessions'),
-              StatCard(label: 'Error rate', value: '${jsonPct(d['errorRatePct'])}%', icon: Icons.speed, color: AppTheme.warning, hint: '${d['errors'] ?? 0} / ${d['events'] ?? 0} ev'),
-              StatCard(label: 'Events', value: '${d['events'] ?? d['eventsToday']}', icon: Icons.show_chart, delta: _delta('events'), onTap: () => context.go(Uri(path: '/p/$pid/events', queryParameters: _period.toQuery()).toString())),
+              StatCard(label: 'Error rate', value: '${jsonPct(d['errorRatePct'])}%', icon: Icons.speed, color: AppTheme.warning, hint: '${d['errors'] ?? 0} / ${d['events'] ?? 0} ev · scope ${d['networkLogScope'] ?? 'all'}'),
+              StatCard(label: 'Events received', value: '${d['events'] ?? d['eventsToday']}', icon: Icons.show_chart, delta: _delta('events'), hint: 'daily totals', onTap: () => context.go(Uri(path: '/p/$pid/events', queryParameters: _period.toQuery()).toString())),
+              StatCard(
+                label: 'Stored raw events',
+                value: '${jsonMap(d['project'])['storedEventCount'] ?? 0}',
+                icon: Icons.inventory_2_outlined,
+                hint: 'kept ${jsonMap(d['project'])['retentionRoutineDays'] ?? 30}d / ${jsonMap(d['project'])['retentionErrorDays'] ?? 90}d',
+              ),
               StatCard(label: 'Errors', value: '${d['errors'] ?? d['errorsToday']}', icon: Icons.error_outline, color: AppTheme.error, delta: _delta('errors'), deltaGoodWhenDown: true, onTap: () => context.go(Uri(path: '/p/$pid/events', queryParameters: _period.mergeQuery({'level': 'error', 'type': 'errors'})).toString())),
               StatCard(label: 'Logged-in w/ errors', value: '${d['usersAffectedByErrors'] ?? 0}', icon: Icons.person_off_outlined, color: AppTheme.accentPink, hint: 'Identified accounts only', onTap: () => context.go(Uri(path: '/p/$pid/users', queryParameters: _period.toQuery()).toString())),
-              StatCard(label: 'Peak hour', value: formatHour(jsonInt(d['peakHour'])), icon: Icons.schedule, color: AppTheme.info, hint: '${d['peakHourEvents'] ?? 0} ev'),
-              StatCard(label: 'Peak error hour', value: formatHour(jsonInt(d['peakErrorHour'])), icon: Icons.warning_amber_outlined, color: AppTheme.warning, hint: '${d['peakErrorHourCount'] ?? 0} err'),
+              if (!hidePeakHourCards(d, _period)) ...[
+                StatCard(label: 'Peak hour', value: formatHour(jsonInt(d['peakHour'])), icon: Icons.schedule, color: AppTheme.info, hint: '${d['peakHourEvents'] ?? 0} ev'),
+                StatCard(label: 'Peak error hour', value: formatHour(jsonInt(d['peakErrorHour'])), icon: Icons.warning_amber_outlined, color: AppTheme.warning, hint: '${d['peakErrorHourCount'] ?? 0} err'),
+              ],
               StatCard(label: 'Logged-in users', value: '${d['uniqueUsers'] ?? d['uniqueUsersToday']}', icon: Icons.people_outline, color: AppTheme.success, delta: _delta('uniqueUsers'), hint: 'Excludes guest UUIDs', onTap: () => context.go(Uri(path: '/p/$pid/users', queryParameters: _period.toQuery()).toString())),
               StatCard(label: 'Sessions', value: '${d['completedSessions'] ?? 0}', icon: Icons.play_circle_outline, color: AppTheme.accentPurple, onTap: () => context.go(Uri(path: '/p/$pid/sessions', queryParameters: _period.toQuery()).toString())),
               StatCard(label: 'Friction sessions', value: '${d['frictionSessions'] ?? 0}', icon: Icons.report_gmailerrorred_outlined, color: AppTheme.warning, onTap: () => context.go(Uri(path: '/p/$pid/friction', queryParameters: _period.toQuery()).toString())),
               StatCard(label: 'Crashes', value: '${d['crashes'] ?? d['crashesToday']}', icon: Icons.bolt, color: AppTheme.error, delta: _delta('crashes'), deltaGoodWhenDown: true, onTap: () => context.go(Uri(path: '/p/$pid/events', queryParameters: _period.mergeQuery({'type': 'crash'})).toString())),
-              StatCard(label: 'Open issues', value: '${d['openIssues']}', icon: Icons.bug_report_outlined, color: AppTheme.accentPurple, onTap: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.toQuery()).toString())),
+              StatCard(label: 'Open issues', value: '${d['openIssues']}', icon: Icons.bug_report_outlined, color: AppTheme.accentPurple, hint: _hideNoise ? 'signal' : 'all', onTap: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'})).toString())),
+              StatCard(label: 'Known', value: '${d['knownIssues'] ?? 0}', icon: Icons.rule_folder_outlined, color: AppTheme.muted, hint: 'ignored, expected, noise', onTap: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': 'all'})).toString())),
               if (d['latestRelease'] case final String rel)
                 StatCard(label: 'New issues', value: '${d['newIssuesSinceLatestRelease'] ?? 0}', icon: Icons.new_releases_outlined, color: AppTheme.warning, hint: 'since $rel', onTap: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: {'firstRelease': rel}).toString())),
               if ((d['highSeverityIssues'] as int? ?? 0) > 0)
@@ -228,6 +253,10 @@ class _OverviewScreenState extends State<OverviewScreen> {
               health: sdkHealth,
               onOpenSettings: () => context.go('/p/$pid/settings'),
             ),
+          ],
+          if (hidePeakHourCards(d, _period)) ...[
+            const SizedBox(height: 12),
+            Text(peakHourUnavailableReason(d), style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
           ],
           const SizedBox(height: 12),
           LayoutBuilder(builder: (context, c) {
@@ -255,35 +284,37 @@ class _OverviewScreenState extends State<OverviewScreen> {
                   ]),
                   child: UserAudienceChart(points: trend, hourly: hourlyTrend, height: compact ? 180 : 220),
                 ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    SizedBox(
-                      width: compact ? c.maxWidth : (c.maxWidth - 12) / 2,
-                      child: DashboardPanel(
-                        title: 'Peak error times',
-                        subtitle: 'Errors by hour (UTC)',
-                        trailing: chartLegend([_legend(AppTheme.error, 'Errors')]),
-                        child: HourlyChart(points: hourly, errorsOnly: true, height: compact ? 170 : 200),
+                if (!hidePeakHourCards(d, _period)) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      SizedBox(
+                        width: compact ? c.maxWidth : (c.maxWidth - 12) / 2,
+                        child: DashboardPanel(
+                          title: 'Peak error times',
+                          subtitle: 'Errors by hour (UTC)',
+                          trailing: chartLegend([_legend(AppTheme.error, 'Errors')]),
+                          child: HourlyChart(points: hourly, errorsOnly: true, height: compact ? 170 : 200),
+                        ),
                       ),
-                    ),
-                    SizedBox(
-                      width: compact ? c.maxWidth : (c.maxWidth - 12) / 2,
-                      child: DashboardPanel(
-                        title: 'Activity by hour',
-                        subtitle: 'Events · errors · success (UTC)',
-                        trailing: chartLegend([
-                          _legend(AppTheme.primary, 'Events'),
-                          _legend(AppTheme.error, 'Errors'),
-                          _legend(AppTheme.success, 'Success'),
-                        ]),
-                        child: HourlyChart(points: hourly, height: compact ? 170 : 200),
+                      SizedBox(
+                        width: compact ? c.maxWidth : (c.maxWidth - 12) / 2,
+                        child: DashboardPanel(
+                          title: 'Activity by hour',
+                          subtitle: 'Events · errors · success (UTC)',
+                          trailing: chartLegend([
+                            _legend(AppTheme.primary, 'Events'),
+                            _legend(AppTheme.error, 'Errors'),
+                            _legend(AppTheme.success, 'Success'),
+                          ]),
+                          child: HourlyChart(points: hourly, height: compact ? 170 : 200),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                ],
               ],
             );
           }),
@@ -423,6 +454,15 @@ class _OverviewScreenState extends State<OverviewScreen> {
         ],
       );
 }
+
+bool hidePeakHourCards(Map<String, dynamic> d, PeriodFilter period) {
+  if (d['peakHourAvailable'] == false) return true;
+  return !period.usesHourlyTrend && d['peakHour'] == null;
+}
+
+String peakHourUnavailableReason(Map<String, dynamic> d) =>
+    d['peakHourReason']?.toString() ??
+    'Peak hour needs hourly rollups. Daily totals stay available for this range.';
 
 class _PlatformPie extends StatelessWidget {
   const _PlatformPie(this.items, {this.compact = false});

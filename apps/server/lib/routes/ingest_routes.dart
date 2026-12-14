@@ -1,16 +1,18 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:postgres/postgres.dart';
 import 'package:shelf/shelf.dart';
 import 'package:scout_models/scout_models.dart';
 
 import '../middleware/http_utils.dart';
+import '../middleware/rate_limit.dart';
 import '../services/geo_enricher.dart';
 import '../store/scout_store.dart';
 
 const maxBatchEvents = 1000;
 
-Handler ingestRoutes(ScoutStore store, GeoEnricher geo) {
+Handler ingestRoutes(ScoutStore store, GeoEnricher geo, {RateLimiter? installLimiter}) {
   return (Request request) async {
     if (request.method != 'POST') return jsonErr('Method not allowed', status: 405);
 
@@ -29,6 +31,17 @@ Handler ingestRoutes(ScoutStore store, GeoEnricher geo) {
       if (events.length > maxBatchEvents) {
         stderr.writeln('ingest: dropped ${events.length - maxBatchEvents} events over batch cap (project ${project['projectId']})');
         events = events.sublist(0, maxBatchEvents);
+      }
+
+      if (installLimiter != null) {
+        final ids = <String>{
+          for (final e in events)
+            if (installIdFromPayload(e.payload) case final id? when id.isNotEmpty) id,
+        };
+        for (final id in ids) {
+          final wait = installLimiter.hit(id);
+          if (wait != null) return tooManyRequests(wait);
+        }
       }
 
       final enrichment = {
@@ -53,8 +66,11 @@ Handler ingestRoutes(ScoutStore store, GeoEnricher geo) {
       return jsonErr('$e', status: 413);
     } on FormatException catch (e) {
       return jsonErr(e.message);
+    } on ServerException catch (e) {
+      const busy = {'40P01', '55P03', '57014'};
+      return jsonErr(busy.contains(e.code) ? 'ingest busy' : e.toString(), status: 503);
     } catch (e) {
-      return jsonErr(e.toString(), status: 500);
+      return jsonErr(e.toString(), status: 503);
     }
   };
 }

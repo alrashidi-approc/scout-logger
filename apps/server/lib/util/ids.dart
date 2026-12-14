@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
-import 'package:scout_models/scout_models.dart' show normalizeRoute;
+import 'package:scout_models/scout_models.dart'
+    show inferNetworkFailureKind, isClientSideFailureKind, networkFailureLabel, normalizeRoute;
 
 import 'insights.dart';
 
@@ -32,23 +33,50 @@ String networkRoute(Map<String, dynamic> payload) {
   return normalizeRoute((network['url'] ?? payload['url'] ?? payload['path'] ?? '').toString());
 }
 
-String eventFingerprint(String type, Map<String, dynamic> payload) {
+/// Fingerprint group for a network call: 4xx status, `5xx`, client, or failure kind.
+String networkFailureGroup(Map network) {
+  final readable = network['readable'] is Map ? Map<String, dynamic>.from(network['readable'] as Map) : const <String, dynamic>{};
+  final kind = readable['failureKind']?.toString() ?? inferNetworkFailureKind(network);
+  if (isClientSideFailureKind(kind)) return 'client';
+  final status = int.tryParse('${network['statusCode'] ?? ''}');
+  if (status != null && status >= 500) return '5xx';
+  if (status != null && status >= 400) return '$status';
+  if (kind == null || kind.isEmpty) return 'unknown';
+  return kind;
+}
+
+String eventFingerprint(String type, Map<String, dynamic> payload, {List<String>? inAppPackages}) {
   if (type == 'network') {
-    // Group by endpoint only: same method + route, ignoring query string,
-    // request body and dynamic path ids. A 404 and a 500 on the same route
-    // roll into one issue so every occurrence is visible together.
+    final network = payload['network'] is Map ? Map<String, dynamic>.from(payload['network'] as Map) : <String, dynamic>{};
+    final method = (network['method']?.toString() ?? 'GET').toUpperCase();
+    return 'v3:${sha256.convert(utf8.encode('network|$method|${networkRoute(payload)}|${networkFailureGroup(network)}'))}';
+  }
+  // v3: in-app frames only. Generic exceptions hash type + message + top file.
+  // Stable signatures (PlatformException code, Invalid image data) omit frames.
+  final category = payload['category']?.toString() ?? '';
+  final raw = payload['message']?.toString() ?? '';
+  final message = normalizeMessage(raw);
+  final packages = inAppPackages ?? inferInAppPackages(stackFromPayload(payload));
+  final frames = stackFrames(stackFromPayload(payload), inAppPackages: packages);
+  final framePart = !fingerprintUsesStack(message)
+      ? ''
+      : isGenericException(raw, message) || frames.isEmpty
+          ? (culpritPath(stackFromPayload(payload), inAppPackages: packages) ?? '')
+          : frames.take(3).map((f) => f.key).join('|');
+  return 'v3:${sha256.convert(utf8.encode('$type|$category|$message|$framePart'))}';
+}
+
+/// Pre-v3 error fingerprint — used only to find a predecessor on insert.
+String v2Fingerprint(String type, Map<String, dynamic> payload) {
+  if (type == 'network') {
     final network = payload['network'] is Map ? payload['network'] as Map : const {};
     final method = (network['method']?.toString() ?? 'GET').toUpperCase();
-    return sha256.convert(utf8.encode('network|$method|${networkRoute(payload)}')).toString();
+    return sha256.convert(utf8.encode('network|$method|${_legacyNetworkRoute(payload)}')).toString();
   }
-  // v2 (errors / crashes): normalized message + top in-app frames. The version is
-  // part of the stored value; v1 issues (bare hash) keep their rows and go quiet.
-  // Stable signatures (PlatformException code, Invalid image data) omit frames so
-  // tags / call-site churn do not explode issue counts.
   final category = payload['category']?.toString() ?? '';
-  final message = normalizeMessage(payload['message']?.toString() ?? '');
-  final frames = fingerprintUsesStack(message)
-      ? stackFrames(stackFromPayload(payload)).take(3).map((f) => f.key).join('|')
+  final message = _legacyNormalizeMessage(payload['message']?.toString() ?? '');
+  final frames = _legacyUsesStack(message)
+      ? _legacyStackFrames(stackFromPayload(payload)).take(3).map((f) => f.key).join('|')
       : '';
   return 'v2:${sha256.convert(utf8.encode('$type|$category|$message|$frames'))}';
 }
@@ -83,9 +111,18 @@ String normalizeMessage(String message) {
   if (RegExp(r'Invalid image data', caseSensitive: false).hasMatch(trimmed)) {
     return 'Invalid image data';
   }
+  final attest = RegExp(
+    r'^(BootstrapApiException)\([^)]*code:\s*([A-Za-z0-9_]+)',
+    caseSensitive: false,
+  ).firstMatch(trimmed);
+  if (attest != null) return '${attest.group(1)}(${attest.group(2)})';
   return trimmed
+      .replaceAll(RegExp(r'\b\d+:\d{2}:\d{2}(?:\.\d+)?\b'), '<duration>')
       .replaceAll(RegExp(r'\b[a-z][a-z0-9+.-]*://\S+', caseSensitive: false), '<url>')
       .replaceAll(RegExp(r'[\w.+-]+@[\w-]+(\.[\w-]+)+'), '<email>')
+      .replaceAll(RegExp(r'\S*X-Amz-\S+', caseSensitive: false), '<url>')
+      .replaceAll(RegExp(r'\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s]*)?', caseSensitive: false), '<url>')
+      .replaceAll(RegExp(r'(?:%[0-9A-Fa-f]{2})+\S*'), '<enc>')
       .replaceAll(
         RegExp(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', caseSensitive: false),
         '<id>',
@@ -97,9 +134,25 @@ String normalizeMessage(String message) {
       .trim();
 }
 
+bool isGenericException(String raw, String normalized) {
+  final hay = '${raw.toLowerCase()} ${normalized.toLowerCase()}';
+  const needles = [
+    'timeoutexception',
+    'null check operator used on a null value',
+    'rangeerror',
+    'ui_stuck_loading',
+    'firebase app check',
+    'clientexception',
+    'httpexception',
+    'socketexception',
+  ];
+  return needles.any(hay.contains);
+}
+
 /// Stable exception signatures hash without stack frames (see [eventFingerprint]).
 bool fingerprintUsesStack(String normalizedMessage) {
   if (normalizedMessage.startsWith('PlatformException(')) return false;
+  if (normalizedMessage.startsWith('BootstrapApiException(')) return false;
   if (normalizedMessage == 'Invalid image data') return false;
   return true;
 }
@@ -119,13 +172,24 @@ String eventTitle(String type, Map<String, dynamic> payload) {
     final method = network['method'] ?? 'GET';
     final url = (network['url'] ?? network['path'] ?? '/').toString();
     final readable = network['readable'] is Map ? network['readable'] as Map : const {};
-    final label = readable['faultLabel']?.toString() ?? '';
+    final stored = readable['failureLabel']?.toString().trim() ?? '';
+    final fault = readable['faultLabel']?.toString() ?? '';
+    final kind = readable['failureKind']?.toString() ?? inferNetworkFailureKind(network);
+    final status = int.tryParse('${network['statusCode'] ?? ''}');
+    final label = stored.isNotEmpty
+        ? stored
+        : (fault.isNotEmpty
+            ? fault
+            : (kind != null && kind != 'unknown' ? networkFailureLabel(kind, statusCode: status) : ''));
     return '$method ${normalizeRoute(url)}${label.isEmpty ? '' : ' · $label'}';
   }
   final message = payload['message']?.toString() ?? '';
   final culprit = stackFrames(stackFromPayload(payload)).firstOrNull?.key;
   final file = culprit == null ? null : RegExp(r'([\w-]+\.dart)').firstMatch(culprit)?.group(1);
-  if (message.isNotEmpty) return _clip(file == null ? message : '$file: ${normalizeMessage(message)}');
+  if (message.isNotEmpty) {
+    final normalized = normalizeMessage(message);
+    return _clip(file == null ? normalized : '$file: $normalized');
+  }
   final category = payload['category']?.toString();
   if (category != null && category.isNotEmpty) return '$category · $type';
   return type;
@@ -160,4 +224,64 @@ String? releaseFromPayload(Map<String, dynamic> payload) {
   final app = payload['app'];
   final v = app is Map ? (app['version'] ?? app['build'])?.toString().trim() : null;
   return v != null && v.isNotEmpty ? v : null;
+}
+
+String _legacyNetworkRoute(Map<String, dynamic> payload) {
+  final network = payload['network'] is Map ? payload['network'] as Map : const {};
+  final url = (network['url'] ?? payload['url'] ?? payload['path'] ?? '').toString();
+  if (url.isEmpty) return '';
+  var path = Uri.tryParse(url)?.path ?? url.split('?').first.split('#').first;
+  if (path.isEmpty) path = url.split('?').first.split('#').first;
+  if (path.isEmpty) return '';
+  return path.split('/').map((s) {
+    if (RegExp(r'^\d+$').hasMatch(s)) return ':id';
+    if (RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(s)) {
+      return ':id';
+    }
+    if (RegExp(r'^[0-9a-fA-F]{16,}$').hasMatch(s)) return ':id';
+    return s;
+  }).join('/');
+}
+
+String _legacyNormalizeMessage(String message) {
+  final trimmed = message.trim();
+  final platform = RegExp(r'^PlatformException\(\s*([^,)]+)').firstMatch(trimmed);
+  if (platform != null) return 'PlatformException(${platform.group(1)!.trim()})';
+  if (RegExp(r'Invalid image data', caseSensitive: false).hasMatch(trimmed)) return 'Invalid image data';
+  return trimmed
+      .replaceAll(RegExp(r'\b[a-z][a-z0-9+.-]*://\S+', caseSensitive: false), '<url>')
+      .replaceAll(RegExp(r'[\w.+-]+@[\w-]+(\.[\w-]+)+'), '<email>')
+      .replaceAll(
+        RegExp(r'\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b', caseSensitive: false),
+        '<id>',
+      )
+      .replaceAll(RegExp(r'\b(0x[0-9a-f]+|(?=[0-9a-f]*\d)[0-9a-f]{8,})\b', caseSensitive: false), '<id>')
+      .replaceAll(RegExp(r'''(['"`])[^\s'"`]{1,200}\1'''), '<str>')
+      .replaceAll(RegExp(r'(?<![A-Za-z_])\d+(\.\d+)?'), '<num>')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+bool _legacyUsesStack(String normalizedMessage) {
+  if (normalizedMessage.startsWith('PlatformException(')) return false;
+  if (normalizedMessage == 'Invalid image data') return false;
+  return true;
+}
+
+List<({String raw, String key})> _legacyStackFrames(String? trace) {
+  final dartSdk = RegExp(r'(^|[\s(])dart:');
+  bool inApp(String lower) =>
+      !lower.contains(dartSdk) &&
+      !lower.contains('package:flutter/') &&
+      !lower.contains('package:flutter_') &&
+      (lower.startsWith('#') || lower.contains('.dart') || lower.contains('package:'));
+  String key(String line) => line
+      .replaceFirst(RegExp(r'^#\d+\s+'), '')
+      .replaceAll(RegExp(r'\.?<anonymous closure>|\.<fn>'), '')
+      .replaceAll(RegExp(r'(?<=\.dart)(:\d+)+|(?<=\.dart)\s+\d+:\d+'), '')
+      .replaceAll(RegExp(r'\s+'), ' ');
+  return [
+    for (final line in (trace ?? '').split('\n').map((l) => l.trim()))
+      if (inApp(line.toLowerCase())) (raw: line, key: key(line)),
+  ];
 }

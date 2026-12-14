@@ -8,6 +8,7 @@ import '../notifications/notification_service.dart';
 import '../store/health_check_store.dart';
 import '../store/notification_store.dart';
 import '../store/platform_store.dart';
+import '../store/scout_store.dart';
 import 'network_probe.dart';
 
 /// Light URL reachability checks every [kUptimeMonitorIntervalMinutes] minutes.
@@ -21,6 +22,9 @@ class UptimeMonitorScheduler {
     required this.platformStore,
     required this.notifications,
     required this.config,
+    this.scout,
+    this.probe,
+    this.onDownAlert,
     this.interval = const Duration(minutes: kUptimeMonitorIntervalMinutes),
     this.confirmRetry1 = const Duration(minutes: kUptimeConfirmRetry1Minutes),
     this.confirmRetry2 = const Duration(minutes: kUptimeConfirmRetry2Minutes),
@@ -31,10 +35,16 @@ class UptimeMonitorScheduler {
   final PlatformStore platformStore;
   final NotificationService notifications;
   final ServerConfig config;
+  final ScoutStore? scout;
+  final Future<Map<String, dynamic>> Function(String url)? probe;
+  final Future<void> Function({required String url})? onDownAlert;
   final Duration interval;
   final Duration confirmRetry1;
   final Duration confirmRetry2;
   Timer? _timer;
+
+  /// In-flight confirm jobs (awaited by tests).
+  Future<void> lastConfirm = Future.value();
 
   /// In-flight confirm jobs keyed by `projectId|url`.
   final Set<String> _confirming = {};
@@ -54,9 +64,17 @@ class UptimeMonitorScheduler {
   int _bumpConfirm(String key) => _confirmGen[key] = (_confirmGen[key] ?? 0) + 1;
 
   Future<void> runChecks() async {
-    try {
+    Future<void> run() async {
       for (final e in await healthStore.allEnabledUptime()) {
         await checkProject(projectId: e.id, projectName: e.name, uptime: e.uptime);
+      }
+    }
+
+    try {
+      if (scout == null) {
+        await run();
+      } else {
+        await scout!.withJobLock('uptime', run);
       }
     } catch (e) {
       stderr.writeln('uptime monitor error: $e');
@@ -79,6 +97,14 @@ class UptimeMonitorScheduler {
         updated.add(target);
         continue;
       }
+      if (target.isDisabled) {
+        updated.add(target.copyWith(
+          lastStatus: 'disabled',
+          lastCheckedAt: DateTime.now().toUtc(),
+          lastDetail: target.note ?? 'Uptime probe disabled',
+        ));
+        continue;
+      }
       final key = _confirmKey(projectId, target.url);
       final probe = await _probe(target.url);
       final reachable = probe['status'] == 'ok';
@@ -90,16 +116,26 @@ class UptimeMonitorScheduler {
         _confirming.remove(key);
       }
 
-      final status = uptimeStatusAfterProbe(previousStatus: previous, reachable: reachable);
+      var status = uptimeStatusAfterProbe(previousStatus: previous, reachable: reachable);
+      if (!reachable) {
+        status = uptimeRegionAwareStatus(
+          probeStatus: probe['status']?.toString(),
+          probeDetail: probe['detail']?.toString(),
+          expectedReachability: target.expectedReachability,
+          deviceSuccessesLastHour: await _deviceSuccesses(projectId, target.url),
+          fallbackStatus: status,
+        );
+      }
       final next = _targetFromProbe(target, probe, status: status);
       updated.add(next);
       unawaited(_recordProbe(projectId: projectId, url: target.url, probe: probe, status: status));
 
-      if (uptimeShouldStartConfirm(
-        previousStatus: previous,
-        reachable: reachable,
-        confirmInFlight: inFlight,
-      )) {
+      if (status != kUptimeStatusProbeUnreachable &&
+          uptimeShouldStartConfirm(
+            previousStatus: previous,
+            reachable: reachable,
+            confirmInFlight: inFlight,
+          )) {
         toConfirm.add(next);
       }
     }
@@ -108,20 +144,39 @@ class UptimeMonitorScheduler {
     await healthStore.saveUptime(projectId, saved);
     unawaited(healthStore.pruneUptimeProbes(projectId));
 
-    for (final t in toConfirm) {
-      unawaited(_confirmDown(
-        projectId: projectId,
-        projectName: projectName,
-        url: t.url,
-      ));
+    if (toConfirm.isNotEmpty) {
+      lastConfirm = Future.wait([
+        for (final t in toConfirm)
+          _confirmDown(
+            projectId: projectId,
+            projectName: projectName,
+            url: t.url,
+          ),
+      ]);
+      unawaited(lastConfirm);
     }
 
     return saved;
   }
 
   Future<Map<String, dynamic>> _probe(String url) async {
+    final injected = probe;
+    if (injected != null) return injected(url);
     final uri = Uri.parse(url.trim());
     return probeHost(host: uri.host, sampleUrl: url.trim());
+  }
+
+  Future<int> _deviceSuccesses(String projectId, String url) async {
+    final store = scout;
+    if (store == null) return 0;
+    final host = Uri.tryParse(url.trim())?.host ?? '';
+    if (host.isEmpty) return 0;
+    try {
+      return await store.recentNetworkSuccesses(projectId, host);
+    } catch (e) {
+      stderr.writeln('uptime device-success query error ($projectId $url): $e');
+      return 0;
+    }
   }
 
   Future<void> _recordProbe({
@@ -209,22 +264,40 @@ class UptimeMonitorScheduler {
         return;
       }
 
+      final current = await healthStore.getUptime(projectId);
+      UptimeTarget? target;
+      for (final t in current.targets) {
+        if (t.url.trim() == url.trim()) target = t;
+      }
+      final status = uptimeRegionAwareStatus(
+        probeStatus: probe['status']?.toString(),
+        probeDetail: probe['detail']?.toString(),
+        expectedReachability: target?.expectedReachability ?? kUptimeReachabilityPublic,
+        deviceSuccessesLastHour: await _deviceSuccesses(projectId, url),
+        fallbackStatus: 'down',
+      );
+      await _persistTargetStatus(projectId: projectId, url: url, probe: probe, status: status);
+      if (status != 'down') return;
+
       final detail = probe['detail']?.toString() ?? 'unreachable';
       final latencyMs = (probe['latencyMs'] as num?)?.toInt();
-      await _persistTargetStatus(projectId: projectId, url: url, probe: probe, status: 'down');
-
       try {
-        final platform = await platformStore.getNotificationPolicy();
-        final cfg = await notificationStore.getConfig(projectId);
-        await notifications.onUptimeDown(
-          projectId: projectId,
-          projectName: projectName,
-          url: url,
-          detail: detail,
-          latencyMs: latencyMs,
-          notifications: cfg,
-          platform: platform,
-        );
+        final injected = onDownAlert;
+        if (injected != null) {
+          await injected(url: url);
+        } else {
+          final platform = await platformStore.getNotificationPolicy();
+          final cfg = await notificationStore.getConfig(projectId);
+          await notifications.onUptimeDown(
+            projectId: projectId,
+            projectName: projectName,
+            url: url,
+            detail: detail,
+            latencyMs: latencyMs,
+            notifications: cfg,
+            platform: platform,
+          );
+        }
       } catch (e) {
         stderr.writeln('uptime alert error ($projectId $url): $e');
       }

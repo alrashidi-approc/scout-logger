@@ -113,7 +113,7 @@ Future<void> main() async {
       SELECT id, type, payload::text,
              is_heartbeat, $_inlineHeartbeat,
              is_error, $_inlineError,
-             is_success, $_inlineSuccess
+             is_success, COALESCE($_inlineSuccess, false)
       FROM events ORDER BY id
     ''');
     final mismatches = [
@@ -144,10 +144,7 @@ Future<void> main() async {
     // statusCode; SQL counts a network-less debug event as an error; SQL honors the
     // string "false" for operationalError, Dart only the bool.
     expect(mismatches, [
-      'network {}: heartbeat false/false error true/true success false/null',
-      'network {"level":"debug"}: heartbeat false/false error false/true success false/null',
-      'network {"network":null}: heartbeat false/false error true/true success false/null',
-      'network {"network":{}}: heartbeat false/false error true/true success false/null',
+      'network {"level":"debug"}: heartbeat false/false error false/true success false/false',
       'network {"network":{"statusCode":500,"readable":{"operationalError":"false"}}}: '
           'heartbeat false/false error true/false success false/false',
     ]);

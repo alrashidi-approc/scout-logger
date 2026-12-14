@@ -193,3 +193,59 @@ class ProjectOverview {
     );
   }
 }
+
+class DetectedProblem {
+  const DetectedProblem({
+    required this.id,
+    required this.projectId,
+    required this.detector,
+    required this.fingerprint,
+    required this.title,
+    required this.severity,
+    required this.status,
+    required this.shadow,
+    required this.detectedAt,
+    this.label,
+    this.payload = const {},
+  });
+
+  final String id;
+  final String projectId;
+  final String detector;
+  final String fingerprint;
+  final String title;
+  final String severity;
+  final String status;
+  final bool shadow;
+  final String detectedAt;
+  final String? label;
+  final Map<String, dynamic> payload;
+
+  factory DetectedProblem.fromJson(Map<String, dynamic> json) => DetectedProblem(
+        id: json['id'] as String? ?? '',
+        projectId: json['projectId'] as String? ?? '',
+        detector: json['detector'] as String? ?? '',
+        fingerprint: json['fingerprint'] as String? ?? '',
+        title: json['title'] as String? ?? '',
+        severity: json['severity'] as String? ?? 'medium',
+        status: json['status'] as String? ?? 'open',
+        shadow: json['shadow'] != false,
+        detectedAt: json['detectedAt'] as String? ?? '',
+        label: json['label'] as String?,
+        payload: json['payload'] is Map ? Map<String, dynamic>.from(json['payload'] as Map) : const {},
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'projectId': projectId,
+        'detector': detector,
+        'fingerprint': fingerprint,
+        'title': title,
+        'severity': severity,
+        'status': status,
+        'shadow': shadow,
+        'detectedAt': detectedAt,
+        if (label != null) 'label': label,
+        if (payload.isNotEmpty) 'payload': payload,
+      };
+}

@@ -136,11 +136,11 @@ Future<void> main() async {
         ],
       }),
     ]);
-    final stale = await (await db.connect()).execute(
-      Sql.named("SELECT friction_stale FROM app_sessions WHERE project_id = @pid AND id = 'ok'"),
+    final dirty = await (await db.connect()).execute(
+      Sql.named("SELECT 1 FROM session_dirty WHERE project_id = @pid AND session_id = 'ok'"),
       parameters: {'pid': pid},
     );
-    expect(stale.first[0], isTrue);
+    expect(dirty, isNotEmpty);
 
     final summary = await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
     expect(summary['frictionSessions'], 3);

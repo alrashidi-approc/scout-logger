@@ -25,10 +25,15 @@ class UsersScreen extends StatefulWidget {
 }
 
 class _UsersScreenState extends State<UsersScreen> {
+  static const _pageSize = 50;
   final _api = ScoutApi();
+  final _scroll = ScrollController();
   List<Map<String, dynamic>> _users = [];
   bool _loading = true;
   bool _refreshing = false;
+  bool _loadingMore = false;
+  bool _hasMore = false;
+  String? _cursor;
   bool _hasData = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
@@ -44,13 +49,34 @@ class _UsersScreenState extends State<UsersScreen> {
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(_onScroll);
     if (!_restore()) _load();
   }
 
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients || !_hasMore || _loadingMore || _loading) return;
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) _loadMore();
+  }
+
   bool _restore() {
-    final cached = ScreenCache.instance.read<List<Map<String, dynamic>>>(_cacheKey);
-    if (cached == null) return false;
-    _users = cached;
+    final cached = ScreenCache.instance.read<Object>(_cacheKey);
+    if (cached is List) {
+      _users = cached.cast<Map<String, dynamic>>();
+    } else if (cached is Map) {
+      final users = cached['users'];
+      if (users is! List) return false;
+      _users = users.cast<Map<String, dynamic>>();
+      _cursor = cached['cursor'] as String?;
+      _hasMore = cached['hasMore'] == true;
+    } else {
+      return false;
+    }
     _hasData = true;
     _loading = false;
     _refreshing = false;
@@ -77,8 +103,16 @@ class _UsersScreenState extends State<UsersScreen> {
       );
     });
     try {
-      final users = await _api.fetchUsers(widget.projectId, period: _period, q: _search.isEmpty ? null : _search);
-      ScreenCache.instance.write(_cacheKey, users);
+      final page = await _api.fetchUsersPage(
+        widget.projectId,
+        period: _period,
+        limit: _pageSize,
+        q: _search.isEmpty ? null : _search,
+      );
+      final users = (page['users'] as List).cast<Map<String, dynamic>>();
+      _cursor = page['nextCursor'] as String?;
+      _hasMore = page['hasMore'] == true;
+      ScreenCache.instance.write(_cacheKey, {'users': users, 'cursor': _cursor, 'hasMore': _hasMore});
       if (mounted) setState(() {
         _users = users;
         _hasData = true;
@@ -112,6 +146,30 @@ class _UsersScreenState extends State<UsersScreen> {
       setState(() {});
     } else {
       _load();
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || !_hasMore || _cursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await _api.fetchUsersPage(
+        widget.projectId,
+        period: _period,
+        limit: _pageSize,
+        q: _search.isEmpty ? null : _search,
+        cursor: _cursor,
+      );
+      if (!mounted) return;
+      setState(() {
+        _users = [..._users, ...(page['users'] as List).cast<Map<String, dynamic>>()];
+        _hasMore = page['hasMore'] == true;
+        _cursor = page['nextCursor'] as String?;
+        _loadingMore = false;
+      });
+      ScreenCache.instance.write(_cacheKey, {'users': _users, 'cursor': _cursor, 'hasMore': _hasMore});
+    } catch (_) {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -162,9 +220,20 @@ class _UsersScreenState extends State<UsersScreen> {
             onRefresh: _load,
             child: ListView.builder(
               key: PageStorageKey('users-${widget.projectId}'),
+              controller: _scroll,
               padding: pageInsets(context, top: 12, bottom: pagePad(context)),
-              itemCount: _users.length,
-              itemBuilder: (_, i) => _UserCard(user: _users[i], onTap: () => context.push('/p/${widget.projectId}/users/${Uri.encodeComponent(_users[i]['userId'] as String)}')),
+              itemCount: _users.length + (_hasMore ? 1 : 0),
+              itemBuilder: (_, i) {
+                if (i >= _users.length) {
+                  return Center(
+                    child: TextButton(
+                      onPressed: _loadingMore ? null : _loadMore,
+                      child: Text(_loadingMore ? 'Loading…' : 'Load more'),
+                    ),
+                  );
+                }
+                return _UserCard(user: _users[i], onTap: () => context.push('/p/${widget.projectId}/users/${Uri.encodeComponent(_users[i]['userId'] as String)}'));
+              },
             ),
           ),
         ),

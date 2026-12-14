@@ -236,6 +236,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           ..._projects.map((p) {
             final id = p['id'] as String;
             final events = p['eventCount'] as int? ?? 0;
+            final stored = p['storedEventCount'] as int? ?? 0;
+            final routineDays = p['retentionRoutineDays'] as int? ?? 30;
+            final errorDays = p['retentionErrorDays'] as int? ?? 90;
             final issues = p['issueCount'] as int? ?? 0;
             final expanded = _expandedCreds.contains(id);
             final creds = _credentials[id];
@@ -259,7 +262,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           Text(p['name'] as String? ?? id, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                           const SizedBox(height: 4),
-                          Text('$events events · $issues issues', style: const TextStyle(color: AppTheme.muted, fontSize: 13)),
+                          Text('$events events received · $issues issues', style: const TextStyle(color: AppTheme.muted, fontSize: 13)),
+                          const SizedBox(height: 2),
+                          Text('$stored stored raw · kept ${routineDays}d routine / ${errorDays}d errors', style: const TextStyle(color: AppTheme.muted, fontSize: 12)),
                         ]),
                       ),
                       if (AuthService.instance.isAdmin || p['role'] == 'owner' || p['role'] == 'admin')

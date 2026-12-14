@@ -71,7 +71,9 @@ Future<void> main() async {
     });
     expect(await similar('boom'), {'cart.dart: boom': ['successor']});
     expect(await similar('a.dart: token timeout after <num>s'), {'b.dart: token timeout after <num>s': ['same_group_hint']});
-    expect(await similar('GET /api/pay/:id · Server error'), {'POST /api/pay/:id · Server error': ['same_route']});
+    expect(await similar('GET /api/pay/:id · 500 Internal Server Error'), {
+      'POST /api/pay/:id · 500 Internal Server Error': ['same_route'],
+    });
     expect(await similar('home.dart: unrelated'), isEmpty);
   });
 

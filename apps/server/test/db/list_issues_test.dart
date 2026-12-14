@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:postgres/postgres.dart';
 import 'package:scout_models/scout_models.dart';
 import 'package:scout_server/store/scout_store.dart';
 import 'package:scout_server/util/dates.dart';
@@ -88,6 +89,7 @@ Future<void> main() async {
       expect(issue.keys, unorderedEquals([
         'id', 'projectId', 'fingerprint', 'type', 'title', 'status', 'firstSeenAt', 'lastSeenAt', //
         'eventCount', 'affectedUsers', 'topCountry', 'priority', 'priorityReasons', 'spike', 'spikeAt', 'noiseReason', 'firstRelease', 'summary', 'likelyCause', 'culprit', 'autoStatusReason', 'autoStatusAt', 'suspects', 'regressedAt', 'suggestedAssignee', 'suggestedOwnerPrefix', 'notes', 'events', 'geoBreakdown', 'deviceBreakdown', 'insights',
+        if (issue['type'] == 'network') ...['networkBreakdown', 'routeHealth'],
       ]));
       expect({...issue}..removeWhere((k, _) => !r.containsKey(k)), {...r}..removeWhere((k, _) => !issue.containsKey(k)));
       expect((issue['insights'] as Map)['severity'], r['severity']);
@@ -130,5 +132,35 @@ Future<void> main() async {
     expect(errors.any((i) => '${i['title']}'.contains('Null check')), isFalse);
     expect(errors.any((i) => '${i['title']}'.contains('PlatformException')), isTrue);
     expect(errors.any((i) => '${i['title']}'.contains('TimeoutException')), isTrue);
+  });
+
+  test('listIssues keyset cursor pages without repeating ids', () async {
+    final pid = 'ik${DateTime.now().microsecondsSinceEpoch}';
+    await (await db.connect()).execute(
+      Sql.named('INSERT INTO projects (id, name, slug) VALUES (@id, @id, @id)'),
+      parameters: {'id': pid},
+    );
+    final now = DateTime.now().toUtc();
+    await store.ingestBatch(
+      projectId: pid,
+      keyId: 'k',
+      enrichment: const {},
+      events: [
+        for (var i = 0; i < 5; i++)
+          IngestEvent(
+            type: 'error',
+            timestamp: now.subtract(Duration(minutes: i)).toIso8601String(),
+            payload: {'message': 'page ${['alpha', 'bravo', 'charlie', 'delta', 'echo'][i]}', 'level': 'error'},
+          ),
+      ],
+    );
+    final first = await store.listIssues(pid, limit: 2, lite: true);
+    expect(first, hasLength(2));
+    final cursor = '${first.last['lastSeenAt']}|${first.last['id']}';
+    final second = await store.listIssues(pid, limit: 2, lite: true, cursor: cursor);
+    final a = {for (final i in first) i['id']};
+    final b = {for (final i in second) i['id']};
+    expect(a.intersection(b), isEmpty);
+    expect(second, isNotEmpty);
   });
 }

@@ -46,12 +46,14 @@ class MonitorScheduler {
 
   Future<void> runChecks() async {
     try {
-      final platform = await platformStore.getNotificationPolicy();
-      final now = DateTime.now().toUtc();
-      for (final e in await store.allEnabledConfigs()) {
-        await _checkThresholds(e.id, e.name, e.config, platform);
-        await _maybeDigest(e.id, e.name, e.config, platform, now);
-      }
+      await scout.withJobLock('monitor', () async {
+        final platform = await platformStore.getNotificationPolicy();
+        final now = DateTime.now().toUtc();
+        for (final e in await store.allEnabledConfigs()) {
+          await _checkThresholds(e.id, e.name, e.config, platform);
+          await _maybeDigest(e.id, e.name, e.config, platform, now);
+        }
+      });
     } catch (e) {
       stderr.writeln('monitor scheduler error: $e');
     }

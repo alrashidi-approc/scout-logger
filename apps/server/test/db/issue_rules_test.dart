@@ -45,7 +45,15 @@ Future<void> main() async {
       WITH i AS (
         UPDATE issues SET first_seen_at = now() - interval '10 days', last_seen_at = now() - interval '10 days'
         WHERE project_id = @pid AND title = 'quiet one' RETURNING id
-      ) UPDATE events SET occurred_at = now() - interval '10 days' WHERE issue_id IN (SELECT id FROM i)''');
+      ), aged AS (
+        UPDATE events SET occurred_at = now() - interval '10 days', created_at = now() - interval '10 days',
+                          received_at = now() - interval '10 days'
+        WHERE issue_id IN (SELECT id FROM i)
+      )
+      UPDATE rollup_issue_hour
+         SET device_hour = device_hour - interval '10 days',
+             receive_hour = receive_hour - interval '10 days'
+       WHERE issue_id IN (SELECT id FROM i)''');
   });
 
   test('settings PATCH validates and stores issueRules', () async {

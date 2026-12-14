@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
@@ -6,6 +7,16 @@ import 'package:test/test.dart';
 import 'package:scout_server/config/env_file.dart';
 import 'package:scout_server/config/server_config.dart';
 import 'package:scout_server/middleware/http_utils.dart';
+
+class _Conn implements HttpConnectionInfo {
+  _Conn(this.remoteAddress);
+  @override
+  final InternetAddress remoteAddress;
+  @override
+  int get remotePort => 12345;
+  @override
+  int get localPort => 8080;
+}
 
 void main() {
   test('constantTimeEquals', () {
@@ -80,5 +91,54 @@ void main() {
       final chunk = List.filled(1024 * 1024, 0);
       expect(readBody(post(Stream.fromIterable(List.filled(11, chunk)))), throwsA(isA<BodyTooLargeException>()));
     });
+  });
+
+  group('clientIp', () {
+    Request req({
+      required String peer,
+      Map<String, String> headers = const {},
+      String trustedProxy = '',
+    }) =>
+        Request(
+          'GET',
+          Uri.parse('http://localhost/'),
+          headers: headers,
+          context: {'shelf.io.connection_info': _Conn(InternetAddress(peer))},
+        );
+
+    test('trusted proxy off ignores CF-Connecting-IP', () {
+      expect(
+        clientIp(
+          req(peer: '127.0.0.1', headers: {'cf-connecting-ip': '203.0.113.9'}),
+          trustedProxy: '',
+        ),
+        '127.0.0.1',
+      );
+    });
+
+    test('cloudflare trusts CF-Connecting-IP from loopback', () {
+      expect(
+        clientIp(
+          req(peer: '127.0.0.1', headers: {'cf-connecting-ip': '203.0.113.9'}),
+          trustedProxy: 'cloudflare',
+        ),
+        '203.0.113.9',
+      );
+    });
+
+    test('spoofed CF-Connecting-IP from a non-trusted peer is ignored', () {
+      expect(
+        clientIp(
+          req(peer: '198.51.100.10', headers: {'cf-connecting-ip': '203.0.113.9'}),
+          trustedProxy: 'cloudflare',
+        ),
+        '198.51.100.10',
+      );
+    });
+  });
+
+  test('503 responses carry Retry-After', () async {
+    final res = jsonErr('unavailable', status: 503);
+    expect(res.headers['retry-after'], '30');
   });
 }

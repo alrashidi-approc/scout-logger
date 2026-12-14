@@ -34,8 +34,9 @@ Future<void> main(List<String> args) async {
         break;
       } on MigrationLockTimeoutException catch (e) {
         if (attempt == 3) rethrow;
-        stderr.writeln('$e — retrying in 10s');
-        await Future<void>.delayed(const Duration(seconds: 10));
+        final wait = Duration(seconds: 5 * attempt);
+        stderr.writeln('$e — retrying in ${wait.inSeconds}s');
+        await Future<void>.delayed(wait);
       }
     }
     final conn = await db.connect();

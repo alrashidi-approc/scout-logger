@@ -300,14 +300,24 @@ class HealthCheckStore {
     int retentionDays = kUptimeProbeRetentionDays,
   }) async {
     final conn = await db.connect();
-    await conn.execute(
-      Sql.named('''
-        DELETE FROM uptime_probes
-        WHERE project_id = @pid
-          AND checked_at < now() - (@days::text || ' days')::interval
-      '''),
-      parameters: {'pid': projectId, 'days': retentionDays.clamp(7, 90)},
-    );
+    final days = retentionDays.clamp(7, 90);
+    const batchSize = 10000;
+    while (true) {
+      final rows = await conn.execute(
+        Sql.named('''
+          DELETE FROM uptime_probes
+          WHERE id IN (
+            SELECT id FROM uptime_probes
+            WHERE project_id = @pid
+              AND checked_at < now() - (@days::text || ' days')::interval
+            LIMIT @limit
+          )
+          RETURNING id
+        '''),
+        parameters: {'pid': projectId, 'days': days, 'limit': batchSize},
+      );
+      if (rows.length < batchSize) break;
+    }
   }
 
   Future<List<UptimeProbeSample>> listUptimeProbes(

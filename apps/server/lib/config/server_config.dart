@@ -31,6 +31,19 @@ class ServerConfig {
     this.telegramWebhookSecret = '',
     this.signupEnabled = false,
     this.corsOrigins = const {},
+    this.trustedProxy = '',
+    this.ingestKeyLimitPerMin = 20000,
+    this.ingestInstallLimitPerMin = 120,
+    this.authIpLimitPerMin = 30,
+    this.rollupReads = true,
+    this.ingestV2 = true,
+    this.payloadSplit = true,
+    this.eventsPartitions = true,
+    this.uptimeProbeDays = 30,
+    this.notificationDeliveryDays = 90,
+    this.healthCheckRunDays = 90,
+    this.dashboardLogDays = 30,
+    this.identityDailyStatsDays = 0,
   });
 
   factory ServerConfig.load({EnvFile? env}) {
@@ -69,6 +82,19 @@ class ServerConfig {
       telegramBotUsername: (e['TELEGRAM_BOT_USERNAME'] ?? '').trim().replaceFirst(RegExp(r'^@'), ''),
       telegramWebhookSecret: (e['TELEGRAM_WEBHOOK_SECRET'] ?? '').trim(),
       signupEnabled: _bool(e['SIGNUP_ENABLED'], defaultValue: false),
+      trustedProxy: (e['TRUSTED_PROXY'] ?? '').trim().toLowerCase(),
+      ingestKeyLimitPerMin: int.tryParse(e['INGEST_KEY_LIMIT_PER_MIN'] ?? '') ?? 20000,
+      ingestInstallLimitPerMin: int.tryParse(e['INGEST_INSTALL_LIMIT_PER_MIN'] ?? '') ?? 120,
+      authIpLimitPerMin: int.tryParse(e['AUTH_IP_LIMIT_PER_MIN'] ?? '') ?? 30,
+      rollupReads: _bool(e['ROLLUP_READS'], defaultValue: true),
+      ingestV2: _bool(e['INGEST_V2'], defaultValue: true),
+      payloadSplit: _bool(e['PAYLOAD_SPLIT'], defaultValue: true),
+      eventsPartitions: _bool(e['EVENTS_PARTITIONS'], defaultValue: true),
+      uptimeProbeDays: _days(e['UPTIME_PROBE_DAYS'], 30, min: 1),
+      notificationDeliveryDays: _days(e['NOTIFICATION_DELIVERY_DAYS'], 90, min: 1),
+      healthCheckRunDays: _days(e['HEALTH_CHECK_RUN_DAYS'], 90, min: 1),
+      dashboardLogDays: _days(e['DASHBOARD_LOG_DAYS'], 30, min: 1),
+      identityDailyStatsDays: _days(e['IDENTITY_DAILY_STATS_DAYS'], 0, min: 0),
       corsOrigins: {
         Uri.parse(publicUrl).origin,
         for (final o in (e['CORS_ORIGINS'] ?? '').split(','))
@@ -113,6 +139,39 @@ class ServerConfig {
   /// Origins allowed to call non-`/v1/*` routes cross-origin: PUBLIC_URL's origin + `CORS_ORIGINS`.
   final Set<String> corsOrigins;
 
+  /// `cloudflare` trusts `CF-Connecting-IP` from a loopback peer. Empty keeps the socket IP.
+  final String trustedProxy;
+  final int ingestKeyLimitPerMin;
+  final int ingestInstallLimitPerMin;
+  final int authIpLimitPerMin;
+
+  /// Dashboard/job reads use ingest rollups. `ROLLUP_READS=false` restores raw-event scans.
+  final bool rollupReads;
+
+  /// Short ingest transactions. `INGEST_V2=false` restores the previous write path.
+  final bool ingestV2;
+
+  /// Full payload lives in `event_details`. `PAYLOAD_SPLIT=false` keeps it on `events.payload`.
+  final bool payloadSplit;
+
+  /// Dual-write + partition retention. `EVENTS_PARTITIONS=false` keeps heap-only writes.
+  final bool eventsPartitions;
+
+  /// Days to keep uptime probe rows. Default 30.
+  final int uptimeProbeDays;
+
+  /// Days to keep notification delivery rows. Default 90.
+  final int notificationDeliveryDays;
+
+  /// Days to keep health-check run rows. Default 90.
+  final int healthCheckRunDays;
+
+  /// Days to keep dashboard log rows. Default 30.
+  final int dashboardLogDays;
+
+  /// Days to keep user/device daily stats. 0 keeps them forever.
+  final int identityDailyStatsDays;
+
   String get dashboardUrlPath => '/$dashboardWebPath';
 
   String get dashboardPublicUrl => '$publicUrl$dashboardUrlPath/';
@@ -128,6 +187,12 @@ class ServerConfig {
   static bool _bool(String? v, {required bool defaultValue}) {
     if (v == null) return defaultValue;
     return v == '1' || v.toLowerCase() == 'true' || v.toLowerCase() == 'yes';
+  }
+
+  static int _days(String? v, int fallback, {required int min, int max = 730}) {
+    final n = int.tryParse(v ?? '');
+    if (n == null || n < min) return fallback;
+    return n > max ? max : n;
   }
 
   static String _normalizeWebPath(String raw) {

@@ -26,6 +26,7 @@ Future<void> main() async {
           'environment': 'production',
           'user': {'id': user},
           'device': {'installId': 'd-$user', 'isSimulator': sim},
+          'release': {'name': '2.0.0'},
         },
       );
 
@@ -36,7 +37,13 @@ Future<void> main() async {
         WITH i AS (
           UPDATE issues SET first_seen_at = first_seen_at - @by::interval, last_seen_at = last_seen_at - @by::interval
           WHERE project_id = @pid AND title = @t RETURNING id
-        ) UPDATE events SET occurred_at = occurred_at - @by::interval WHERE issue_id IN (SELECT id FROM i)''',
+        ), aged AS (
+          UPDATE events SET occurred_at = occurred_at - @by::interval WHERE issue_id IN (SELECT id FROM i)
+        )
+        UPDATE rollup_issue_hour
+           SET device_hour = device_hour - @by::interval,
+               receive_hour = receive_hour - @by::interval
+         WHERE issue_id IN (SELECT id FROM i)''',
       {'t': title, 'by': '${by.inHours} hours'});
 
   Future<Map<String, List<Object?>>> signals() async => {
@@ -63,8 +70,8 @@ Future<void> main() async {
     await age('lonely', const Duration(days: 2));
     await age('old', const Duration(days: 20));
     await sql('''
-      UPDATE events SET payload = payload || '{"network": {"readable": {"faultClass": "auth"}}}'
-      WHERE issue_id = (SELECT id FROM issues WHERE project_id = @pid AND title = 'auth')''');
+      UPDATE event_details SET payload = payload || '{"network": {"readable": {"faultClass": "auth"}}}'
+      WHERE event_id IN (SELECT id FROM events WHERE issue_id = (SELECT id FROM issues WHERE project_id = @pid AND title = 'auth'))''');
   });
 
   test('refresh tags spikes, priority reasons and every noise reason', () async {

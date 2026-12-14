@@ -2,13 +2,15 @@ import 'dart:async';
 import 'dart:io';
 
 import '../store/analytics_store.dart';
+import '../store/scout_store.dart';
 
 /// Recomputes stored session friction for rows marked stale.
 /// Runs on the live server in small batches so deploy does not wait on it.
 class FrictionBackfill {
-  FrictionBackfill({required this.analytics, this.interval = const Duration(seconds: 2)});
+  FrictionBackfill({required this.analytics, this.store, this.interval = const Duration(seconds: 2)});
 
   final AnalyticsStore analytics;
+  final ScoutStore? store;
   final Duration interval;
   Timer? _timer;
   var _running = false;
@@ -24,7 +26,9 @@ class FrictionBackfill {
     if (_running) return;
     _running = true;
     try {
-      final n = await analytics.backfillSessionFriction();
+      final n = store == null
+          ? await analytics.backfillSessionFriction()
+          : await store!.withJobLock('friction', analytics.backfillSessionFriction) ?? 0;
       if (n == 0) return;
       stdout.writeln('friction: recomputed $n sessions');
     } catch (e, st) {

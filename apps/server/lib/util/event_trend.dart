@@ -11,9 +11,14 @@ Future<List<Map<String, dynamic>>> fetchEventTrend(
   String projectId,
   TimeWindow w, {
   bool includeUsers = false,
+  bool rollupReads = true,
 }) async {
-  if (w.usesHourlyTrend) return _hourlyTrend(conn, projectId, w, includeUsers: includeUsers);
-  if (preferIdentityRollups(w)) {
+  if (w.usesHourlyTrend) {
+    return rollupReads
+        ? _hourlyTrendFromRollups(conn, projectId, w, includeUsers: includeUsers)
+        : _hourlyTrend(conn, projectId, w, includeUsers: includeUsers);
+  }
+  if (rollupReads || preferIdentityRollups(w)) {
     return _dailyTrendFromRollups(conn, projectId, w, includeUsers: includeUsers);
   }
   return _dailyTrend(conn, projectId, w, includeUsers: includeUsers);
@@ -93,6 +98,65 @@ Future<List<Map<String, dynamic>>> _dailyTrendFromRollups(
       },
     };
   }).toList();
+}
+
+Future<List<Map<String, dynamic>>> _hourlyTrendFromRollups(
+  Session conn,
+  String projectId,
+  TimeWindow w, {
+  required bool includeUsers,
+}) async {
+  final rows = await conn.execute(
+    Sql.named('''
+      SELECT device_hour,
+             COALESCE(SUM(events), 0)::int,
+             COALESCE(SUM(errors), 0)::int,
+             COALESCE(SUM(crashes), 0)::int,
+             COALESCE(SUM(network_success), 0)::int
+      FROM rollup_project_hour
+      WHERE project_id = @pid
+        AND (@since::timestamptz IS NULL OR device_hour >= date_trunc('hour', @since::timestamptz))
+        AND (@until::timestamptz IS NULL OR device_hour < @until::timestamptz)
+      GROUP BY 1 ORDER BY 1
+    '''),
+    parameters: {'pid': projectId, ...timeParams(w)},
+  );
+
+  final byHour = <String, Map<String, dynamic>>{};
+  for (final r in rows) {
+    final bucket = _hourBucket(r[0] as DateTime);
+    final events = r[1] as int;
+    final errors = r[2] as int;
+    byHour[bucket] = {
+      'date': bucket,
+      'events': events,
+      'errors': errors,
+      'crashes': r[3],
+      if (includeUsers) ...{
+        'success': r[4] as int,
+        'users': 0,
+        'loggedInUsers': 0,
+        'guestDevices': 0,
+      },
+    };
+  }
+
+  final since = DateTime.parse(w.since!).toUtc();
+  final until = w.until != null ? DateTime.parse(w.until!).toUtc() : DateTime.now().toUtc();
+  var t = DateTime.utc(since.year, since.month, since.day, since.hour);
+  final out = <Map<String, dynamic>>[];
+  while (t.isBefore(until)) {
+    final key = _hourBucket(t);
+    out.add(byHour[key] ?? {
+      'date': key,
+      'events': 0,
+      'errors': 0,
+      'crashes': 0,
+      if (includeUsers) ...const {'success': 0, 'users': 0, 'loggedInUsers': 0, 'guestDevices': 0},
+    });
+    t = t.add(const Duration(hours: 1));
+  }
+  return out;
 }
 
 Future<List<Map<String, dynamic>>> _hourlyTrend(

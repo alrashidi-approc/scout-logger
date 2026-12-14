@@ -7,13 +7,20 @@ import '../db/scout_db.dart';
 import '../util/dates.dart';
 import '../util/event_filters.dart';
 import '../util/event_trend.dart';
+import '../util/rollup_reads.dart';
 import '../util/user_identity.dart';
+import 'scout_store.dart' show sqlKnownIssue, sqlSignalIssue;
 
 /// Product analytics queries — funnels, retention, releases, session timelines.
 class AnalyticsStore {
-  AnalyticsStore(this.db);
+  AnalyticsStore(this.db, {this.rollupReads = true, this.payloadSplit = true});
 
   final ScoutDb db;
+  final bool rollupReads;
+  final bool payloadSplit;
+
+  String get _payload => sqlFullPayload(details: payloadSplit);
+  String _payloadAs(String alias) => sqlFullPayload(alias: alias, details: payloadSplit);
 
   Future<List<String>> distinctRoutes(String projectId, {int days = 30, TimeWindow? window}) async {
     final conn = await db.connect();
@@ -38,7 +45,7 @@ class AnalyticsStore {
     final fallback = await conn.execute(
       Sql.named('''
         SELECT DISTINCT step->>'route' AS route
-        FROM events, jsonb_array_elements(payload->'screenTrail') AS step
+        FROM events, jsonb_array_elements($_payload->'screenTrail') AS step
         WHERE project_id = @pid
           AND $sqlHideSessionHeartbeat
           AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
@@ -61,16 +68,16 @@ class AnalyticsStore {
       Sql.named('''
         SELECT session_id, payload->'screenTrail' AS trail
         FROM (
-          SELECT DISTINCT ON (session_id) session_id, payload
+          SELECT DISTINCT ON (session_id) session_id, $_payload AS payload
           FROM events
           WHERE project_id = @pid
             AND $sqlHideSessionHeartbeat
             AND session_id IS NOT NULL
             AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
             AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
-            AND jsonb_typeof(payload->'screenTrail') = 'array'
-            AND jsonb_array_length(payload->'screenTrail') > 0
-          ORDER BY session_id, jsonb_array_length(payload->'screenTrail') DESC, occurred_at DESC
+            AND jsonb_typeof($_payload->'screenTrail') = 'array'
+            AND jsonb_array_length($_payload->'screenTrail') > 0
+          ORDER BY session_id, jsonb_array_length($_payload->'screenTrail') DESC, occurred_at DESC
         ) t
       '''),
       parameters: {'pid': projectId, ...timeParams(w)},
@@ -251,9 +258,16 @@ class AnalyticsStore {
     }).toList();
   }
 
-  Future<List<Map<String, dynamic>>> listSessions(String projectId, {int days = 7, int limit = 50, TimeWindow? window}) async {
+  Future<List<Map<String, dynamic>>> listSessions(
+    String projectId, {
+    int days = 7,
+    int limit = 50,
+    TimeWindow? window,
+    String? cursor,
+  }) async {
     final conn = await db.connect();
     final w = window ?? TimeWindow.lastDays(days);
+    final cur = parseEventCursor(cursor);
     final rows = await conn.execute(
       Sql.named('''
         SELECT s.id, s.user_id, s.started_at, s.ended_at, s.duration_ms, s.last_seen_at
@@ -261,10 +275,17 @@ class AnalyticsStore {
         WHERE s.project_id = @pid
           AND (@since::timestamptz IS NULL OR s.started_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR s.started_at < @until::timestamptz)
-        ORDER BY COALESCE(s.last_seen_at, s.started_at) DESC
+          AND (@ct::timestamptz IS NULL OR (COALESCE(s.last_seen_at, s.started_at), s.id) < (@ct::timestamptz, @cid::text))
+        ORDER BY COALESCE(s.last_seen_at, s.started_at) DESC, s.id DESC
         LIMIT @lim
       '''),
-      parameters: {'pid': projectId, 'lim': limit.clamp(1, 200), ...timeParams(w)},
+      parameters: {
+        'pid': projectId,
+        'lim': limit.clamp(1, 201),
+        'ct': cur?.at,
+        'cid': cur?.id,
+        ...timeParams(w),
+      },
     );
     return rows
         .map((r) => {
@@ -294,13 +315,13 @@ class AnalyticsStore {
 
     final rows = await conn.execute(
       Sql.named('''
-        SELECT payload->'breadcrumbs' AS crumbs, payload->'screenTrail' AS trail, occurred_at
+        SELECT $_payload->'breadcrumbs' AS crumbs, $_payload->'screenTrail' AS trail, occurred_at
         FROM events
         WHERE project_id = @pid AND session_id = @sid
           AND $sqlHideSessionHeartbeat
         ORDER BY GREATEST(
-          CASE WHEN jsonb_typeof(payload->'breadcrumbs') = 'array' THEN jsonb_array_length(payload->'breadcrumbs') ELSE 0 END,
-          CASE WHEN jsonb_typeof(payload->'screenTrail') = 'array' THEN jsonb_array_length(payload->'screenTrail') ELSE 0 END
+          CASE WHEN jsonb_typeof($_payload->'breadcrumbs') = 'array' THEN jsonb_array_length($_payload->'breadcrumbs') ELSE 0 END,
+          CASE WHEN jsonb_typeof($_payload->'screenTrail') = 'array' THEN jsonb_array_length($_payload->'screenTrail') ELSE 0 END
         ) DESC, occurred_at DESC
         LIMIT 1
       '''),
@@ -344,11 +365,15 @@ class AnalyticsStore {
     final slowThresholdMs = await _slowThresholdMs(conn, projectId);
     final sessionRows = await conn.execute(
       Sql.named('''
-        SELECT id, ended_at, friction_kinds, friction_signals, friction_stale, friction_threshold_ms
-        FROM app_sessions
-        WHERE project_id = @pid
-          AND (@since::timestamptz IS NULL OR started_at >= @since::timestamptz)
-          AND (@until::timestamptz IS NULL OR started_at < @until::timestamptz)
+        SELECT s.id, s.ended_at, s.friction_kinds, s.friction_signals,
+               s.friction_stale OR EXISTS (
+                 SELECT 1 FROM session_dirty d WHERE d.project_id = s.project_id AND d.session_id = s.id
+               ),
+               s.friction_threshold_ms
+        FROM app_sessions s
+        WHERE s.project_id = @pid
+          AND (@since::timestamptz IS NULL OR s.started_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR s.started_at < @until::timestamptz)
       '''),
       parameters: {'pid': projectId, ...timeParams(w)},
     );
@@ -395,12 +420,19 @@ class AnalyticsStore {
 
   /// Newest stale sessions first. Returns how many rows were written.
   Future<int> backfillSessionFriction({int limit = 80}) async {
+    if (!(await db.ensureSchema()).frictionReady) return 0;
     final conn = await db.connect();
     final rows = await conn.execute(
       Sql.named('''
-        SELECT project_id, id, ended_at
-        FROM app_sessions
-        WHERE friction_stale
+        SELECT project_id, id, ended_at FROM (
+          SELECT project_id, id, ended_at, started_at
+          FROM app_sessions
+          WHERE friction_stale
+          UNION
+          SELECT s.project_id, s.id, s.ended_at, s.started_at
+          FROM session_dirty d
+          JOIN app_sessions s ON s.project_id = d.project_id AND s.id = d.session_id
+        ) q
         ORDER BY started_at DESC
         LIMIT @lim
       '''),
@@ -442,14 +474,14 @@ class AnalyticsStore {
 
     final trailRows = await conn.execute(
       Sql.named('''
-        SELECT DISTINCT ON (session_id) session_id, payload->'breadcrumbs' AS crumbs, payload->'screenTrail' AS trail
+        SELECT DISTINCT ON (session_id) session_id, $_payload->'breadcrumbs' AS crumbs, $_payload->'screenTrail' AS trail
         FROM events
         WHERE project_id = @pid
           AND session_id = ANY(@ids)
           AND $sqlHideSessionHeartbeat
         ORDER BY session_id, GREATEST(
-          CASE WHEN jsonb_typeof(payload->'breadcrumbs') = 'array' THEN jsonb_array_length(payload->'breadcrumbs') ELSE 0 END,
-          CASE WHEN jsonb_typeof(payload->'screenTrail') = 'array' THEN jsonb_array_length(payload->'screenTrail') ELSE 0 END
+          CASE WHEN jsonb_typeof($_payload->'breadcrumbs') = 'array' THEN jsonb_array_length($_payload->'breadcrumbs') ELSE 0 END,
+          CASE WHEN jsonb_typeof($_payload->'screenTrail') = 'array' THEN jsonb_array_length($_payload->'screenTrail') ELSE 0 END
         ) DESC, occurred_at DESC
       '''),
       parameters: {'pid': projectId, 'ids': ids},
@@ -460,7 +492,7 @@ class AnalyticsStore {
 
     final eventRows = await conn.execute(
       Sql.named('''
-        SELECT session_id, type, occurred_at, payload
+        SELECT session_id, type, occurred_at, $_payload
         FROM events
         WHERE project_id = @pid
           AND session_id = ANY(@ids)
@@ -511,6 +543,10 @@ class AnalyticsStore {
           'thr': slowThresholdMs,
         },
       );
+      await conn.execute(
+        Sql.named('DELETE FROM session_dirty WHERE project_id = @pid AND session_id = @id'),
+        parameters: {'pid': projectId, 'id': id},
+      );
     }
     return out;
   }
@@ -532,7 +568,7 @@ class AnalyticsStore {
   Future<List<Map<String, dynamic>>> _sessionFrictionEvents(Session conn, String projectId, String sessionId) async {
     final rows = await conn.execute(
       Sql.named('''
-        SELECT type, occurred_at, payload
+        SELECT type, occurred_at, $_payload
         FROM events
         WHERE project_id = @pid AND session_id = @sid AND $sqlHideSessionHeartbeat
         ORDER BY occurred_at ASC
@@ -630,15 +666,42 @@ class AnalyticsStore {
   }
 
   /// Full KPI bundle for the Statistics dashboard page.
-  Future<Map<String, dynamic>> projectStats(String projectId, {int days = 7, TimeWindow? window}) async {
-    final conn = await db.connect();
+  Future<Map<String, dynamic>> projectStats(String projectId, {int days = 7, TimeWindow? window, bool hideNoise = false}) async {
+    return db.timed('3s', (conn) async {
     final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
     final period = w.approximateDays;
     final prev = w.previousPeriod();
-    final useRollups = preferIdentityRollups(w);
+    final useRollups = rollupReads || preferIdentityRollups(w);
 
     Future<List<dynamic>> metrics(TimeWindow range) async {
-      if (useRollups && preferIdentityRollups(range)) {
+      if (rollupReads && range.usesHourlyTrend) {
+        final daily = await conn.execute(
+          Sql.named(statsHourSql),
+          parameters: {'pid': projectId, ...timeParams(range)},
+        );
+        final users = await conn.execute(
+          Sql.named('''
+            SELECT COUNT(DISTINCT user_id)::int
+            FROM user_daily_stats
+            WHERE project_id = @pid
+              AND (@fromDate::date IS NULL OR date >= @fromDate::date)
+              AND (@untilDate::date IS NULL OR date < @untilDate::date)
+          '''),
+          parameters: {'pid': projectId, ...dateParams(range)},
+        );
+        final sessions = await conn.execute(
+          Sql.named('''
+            SELECT COUNT(*)::int FROM app_sessions
+            WHERE project_id = @pid
+              AND (@since::timestamptz IS NULL OR started_at >= @since::timestamptz)
+              AND (@until::timestamptz IS NULL OR started_at < @until::timestamptz)
+          '''),
+          parameters: {'pid': projectId, ...timeParams(range)},
+        );
+        final d = daily.first;
+        return [d[0], d[1], d[2], d[3], d[4], 0, 0, users.first[0], sessions.first[0]];
+      }
+      if (useRollups && (rollupReads || preferIdentityRollups(range))) {
         final dp = dateParams(range);
         final daily = await conn.execute(
           Sql.named('''
@@ -722,9 +785,21 @@ class AnalyticsStore {
     final sess = sessions.first;
 
     final openIssues = await conn.execute(
-      Sql.named('SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND status = \'open\''),
+      Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND status = 'open'${hideNoise ? ' AND $sqlSignalIssue' : ''}"),
       parameters: {'pid': projectId},
     );
+    final knownIssues = await conn.execute(
+      Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND ($sqlKnownIssue)"),
+      parameters: {'pid': projectId},
+    );
+    final settingsRow = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    final rawSettings = settingsRow.firstOrNull?[0];
+    final settings = rawSettings is Map ? Map<String, dynamic>.from(rawSettings) : <String, dynamic>{};
+    final sdk = settings['sdk'] is Map ? Map<String, dynamic>.from(settings['sdk'] as Map) : <String, dynamic>{};
+    final networkLogScope = ProjectRemoteConfig.fromSettings(settings).sdk.resolved().networkLogScope ?? sdk['networkLogScope'];
 
     late final List byType;
     late final List byPlatform;
@@ -795,7 +870,7 @@ class AnalyticsStore {
       );
     }
 
-    final trend = await fetchEventTrend(conn, projectId, w, includeUsers: true);
+    final trend = await fetchEventTrend(conn, projectId, w, includeUsers: true, rollupReads: rollupReads);
 
     int n(dynamic v) => v == null ? 0 : (v is int ? v : (v as num).toInt());
     double delta(num current, num previous) =>
@@ -822,6 +897,8 @@ class AnalyticsStore {
       'completedSessions': n(totalSessions),
       'avgSessionDurationMs': sess[1] == null ? null : n(sess[1]),
       'openIssues': n(openIssues.first[0]),
+      'knownIssues': n(knownIssues.first[0]),
+      'networkLogScope': networkLogScope,
       'crashFreeRatePct': totalSessions == 0 ? 100.0 : ((totalSessions - crashed) / totalSessions * 100),
       'errorRatePct': events == 0 ? 0.0 : (errors / events * 100),
       'deltas': {
@@ -835,17 +912,19 @@ class AnalyticsStore {
       'trendGranularity': trendGranularity(w),
       'dailyTrend': trend,
     };
+    });
   }
 
   /// Extended breakdowns for unified dashboard (peak hours, top endpoints/screens, etc.).
   Future<Map<String, dynamic>> dashboardInsights(String projectId, {int days = 7, TimeWindow? window}) async {
-    final conn = await db.connect();
-    final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
-    // Multi-day: avoid full events JSON scans — those are the 20s+ waits on Overview.
-    if (preferIdentityRollups(w)) {
-      return _dashboardInsightsFromRollups(conn, projectId, w);
-    }
-    return _dashboardInsightsFromEvents(conn, projectId, w);
+    return db.timed('3s', (conn) async {
+      final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
+      // Multi-day: avoid full events JSON scans — those are the 20s+ waits on Overview.
+      if (rollupReads || preferIdentityRollups(w)) {
+        return _dashboardInsightsFromRollups(conn, projectId, w);
+      }
+      return _dashboardInsightsFromEvents(conn, projectId, w);
+    });
   }
 
   Future<Map<String, dynamic>> _dashboardInsightsFromRollups(
@@ -902,15 +981,49 @@ class AnalyticsStore {
       '''),
       parameters: {'pid': projectId, ...dp},
     );
-    final n = (dynamic v) => v == null ? 0 : (v is int ? v : (v as num).toInt());
+    final hourly = await conn.execute(
+      Sql.named('''
+        SELECT EXTRACT(HOUR FROM device_hour AT TIME ZONE 'UTC')::int AS h,
+               COALESCE(SUM(events), 0)::int,
+               COALESCE(SUM(errors), 0)::int,
+               COALESCE(SUM(network_success), 0)::int
+        FROM rollup_project_hour
+        WHERE project_id = @pid
+          AND (@since::timestamptz IS NULL OR device_hour >= date_trunc('hour', @since::timestamptz))
+          AND (@until::timestamptz IS NULL OR device_hour < @until::timestamptz)
+        GROUP BY 1 ORDER BY 1
+      '''),
+      parameters: {'pid': projectId, ...tp},
+    );
+    final endpoints = await conn.execute(
+      Sql.named('''
+        SELECT route, COALESCE(SUM(errors), 0)::int
+        FROM rollup_route_hour
+        WHERE project_id = @pid AND errors > 0
+          AND (@since::timestamptz IS NULL OR device_hour >= date_trunc('hour', @since::timestamptz))
+          AND (@until::timestamptz IS NULL OR device_hour < @until::timestamptz)
+        GROUP BY route ORDER BY 2 DESC LIMIT 10
+      '''),
+      parameters: {'pid': projectId, ...tp},
+    );
+    int n(dynamic v) => v == null ? 0 : (v is int ? v : (v as num).toInt());
+    int? peakHour, peakErrorHour;
+    var peakHourEvents = 0, peakErrorHourCount = 0;
+    for (final r in hourly) {
+      final ev = n(r[1]), err = n(r[2]);
+      if (ev > peakHourEvents) (peakHourEvents, peakHour) = (ev, n(r[0]));
+      if (err > peakErrorHourCount) (peakErrorHourCount, peakErrorHour) = (err, n(r[0]));
+    }
     return {
       'usersAffectedByErrors': n(usersAffected.first[0]),
-      'peakHour': null,
-      'peakHourEvents': 0,
-      'peakErrorHour': null,
-      'peakErrorHourCount': 0,
-      'hourlyActivity': const <Map<String, dynamic>>[],
-      'topFailingEndpoints': const <Map<String, dynamic>>[],
+      'peakHour': peakHour,
+      'peakHourEvents': peakHourEvents,
+      'peakErrorHour': peakErrorHour,
+      'peakErrorHourCount': peakErrorHourCount,
+      'peakHourAvailable': peakHour != null,
+      if (peakHour == null) 'peakHourReason': 'No events in this range.',
+      'hourlyActivity': hourly.map((r) => {'hour': r[0], 'events': r[1], 'errors': r[2], 'success': r[3]}).toList(),
+      'topFailingEndpoints': endpoints.map((r) => {'endpoint': r[0], 'count': r[1]}).toList(),
       'topCrashScreens': const <Map<String, dynamic>>[],
       'topErrorDevices': errorDevices.map((r) => {'device': r[0], 'count': r[1], 'installs': r[2]}).toList(),
       'byEnvironment': byEnv.map((r) => {'environment': r[0], 'count': r[1]}).toList(),
@@ -957,13 +1070,13 @@ class AnalyticsStore {
 
     final endpoints = await conn.execute(
       Sql.named('''
-        SELECT payload->'network'->>'url' AS endpoint, COUNT(*)::int
+        SELECT $_payload->'network'->>'url' AS endpoint, COUNT(*)::int
         FROM events
         WHERE project_id = @pid
           AND $sqlHideSessionHeartbeat
           AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
-          AND payload->'network'->>'url' IS NOT NULL
+          AND $_payload->'network'->>'url' IS NOT NULL
           AND ${sqlIsErrorEvent()}
         GROUP BY endpoint ORDER BY 2 DESC LIMIT 10
       '''),
@@ -1027,9 +1140,9 @@ class AnalyticsStore {
     final byDeploy = await conn.execute(
       Sql.named('''
         SELECT COALESCE(
-          NULLIF(payload->'custom'->>'deployment', ''),
-          NULLIF(payload->'custom'->>'deploymentTag', ''),
-          NULLIF(payload->'custom'->>'deployTag', '')
+          NULLIF($_payload->'custom'->>'deployment', ''),
+          NULLIF($_payload->'custom'->>'deploymentTag', ''),
+          NULLIF($_payload->'custom'->>'deployTag', '')
         ) AS tag, COUNT(*)::int
         FROM events
         WHERE project_id = @pid
@@ -1037,9 +1150,9 @@ class AnalyticsStore {
           AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
           AND COALESCE(
-            NULLIF(payload->'custom'->>'deployment', ''),
-            NULLIF(payload->'custom'->>'deploymentTag', ''),
-            NULLIF(payload->'custom'->>'deployTag', '')
+            NULLIF($_payload->'custom'->>'deployment', ''),
+            NULLIF($_payload->'custom'->>'deploymentTag', ''),
+            NULLIF($_payload->'custom'->>'deployTag', '')
           ) IS NOT NULL
         GROUP BY tag ORDER BY 2 DESC LIMIT 10
       '''),
@@ -1062,6 +1175,8 @@ class AnalyticsStore {
       'peakHourEvents': peakHourEvents,
       'peakErrorHour': peakErrorHour,
       'peakErrorHourCount': peakErrorHourCount,
+      'peakHourAvailable': peakHour != null,
+      if (peakHour == null) 'peakHourReason': 'No events in this range.',
       'hourlyActivity': hourly.map((r) => {'hour': r[0], 'events': r[1], 'errors': r[2], 'success': r[3]}).toList(),
       'topFailingEndpoints': endpoints.map((r) => {'endpoint': r[0], 'count': r[1]}).toList(),
       'topCrashScreens': screens.map((r) => {'screen': r[0], 'count': r[1]}).toList(),
@@ -1078,12 +1193,14 @@ class AnalyticsStore {
     int limit = 100,
     TimeWindow? window,
     String? q,
+    String? cursor,
   }) async {
     final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
     final query = q?.trim();
     final qParam = query == null || query.isEmpty ? null : query;
+    final cur = parseEventCursor(cursor);
 
-    if (preferIdentityRollups(w)) {
+    if (rollupReads || preferIdentityRollups(w)) {
       final rows = await db.search(qParam, (s) => s.execute(
         Sql.named('''
           SELECT u.user_id,
@@ -1105,6 +1222,7 @@ class AnalyticsStore {
            AND (@fromDate::date IS NULL OR d.date >= @fromDate::date)
            AND (@untilDate::date IS NULL OR d.date < @untilDate::date)
           WHERE u.project_id = @pid
+            AND (@ct::timestamptz IS NULL OR (u.last_seen_at, u.user_id) < (@ct::timestamptz, @cid::text))
             AND (
               @q::text IS NULL
               OR u.user_id IN (
@@ -1122,7 +1240,7 @@ class AnalyticsStore {
                    u.email, u.display_name, u.phone, u.username,
                    u.platform, u.app_version, u.environment, u.release, u.country,
                    u.device_name, u.locale, u.last_route, u.install_id
-          ORDER BY u.last_seen_at DESC
+          ORDER BY u.last_seen_at DESC, u.user_id DESC
           LIMIT @lim
         '''),
         parameters: {
@@ -1131,6 +1249,8 @@ class AnalyticsStore {
           ...dateParams(w),
           'lim': limit,
           'q': qParam,
+          'ct': cur?.at,
+          'cid': cur?.id,
         },
       ));
       return rows
@@ -1171,25 +1291,25 @@ class AnalyticsStore {
                COUNT(*) FILTER (WHERE type = 'crash')::int,
                COUNT(DISTINCT session_id) FILTER (WHERE session_id IS NOT NULL)::int,
                COUNT(DISTINCT install_id) FILTER (WHERE install_id IS NOT NULL)::int,
-               MAX(NULLIF(TRIM(payload->'user'->>'email'), '')) AS email,
-               MAX(NULLIF(TRIM(payload->'user'->>'name'), '')) AS display_name,
-               MAX(NULLIF(TRIM(payload->'user'->>'phone'), '')) AS phone,
-               MAX(NULLIF(TRIM(payload->'user'->>'username'), '')) AS username,
+               MAX(NULLIF(TRIM($_payload->'user'->>'email'), '')) AS email,
+               MAX(NULLIF(TRIM($_payload->'user'->>'name'), '')) AS display_name,
+               MAX(NULLIF(TRIM($_payload->'user'->>'phone'), '')) AS phone,
+               MAX(NULLIF(TRIM($_payload->'user'->>'username'), '')) AS username,
                MAX(platform) AS platform,
                MAX(app_version) AS app_version,
                MAX(environment) AS environment,
                MAX(release) AS release,
                MAX(country) AS country,
-               MAX(COALESCE(NULLIF(payload->'device'->>'deviceName', ''),
-                            NULLIF(payload->'device'->>'deviceModel', ''),
-                            NULLIF(payload->'device'->>'model', ''))) AS device_name,
-               MAX(COALESCE(NULLIF(payload->'device'->'geo'->>'locale', ''),
-                            NULLIF(payload->'device'->>'locale', ''))) AS locale,
-               (SELECT e2.payload->'screen'->>'currentRoute'
+               MAX(COALESCE(NULLIF($_payload->'device'->>'deviceName', ''),
+                            NULLIF($_payload->'device'->>'deviceModel', ''),
+                            NULLIF($_payload->'device'->>'model', ''))) AS device_name,
+               MAX(COALESCE(NULLIF($_payload->'device'->'geo'->>'locale', ''),
+                            NULLIF($_payload->'device'->>'locale', ''))) AS locale,
+               (SELECT ${_payloadAs('e2')}->'screen'->>'currentRoute'
                 FROM events e2
                 WHERE e2.project_id = @pid AND e2.user_id = events.user_id
-                  AND e2.payload->'screen'->>'currentRoute' IS NOT NULL
-                  AND e2.payload->'screen'->>'currentRoute' <> ''
+                  AND ${_payloadAs('e2')}->'screen'->>'currentRoute' IS NOT NULL
+                  AND ${_payloadAs('e2')}->'screen'->>'currentRoute' <> ''
                 ORDER BY e2.occurred_at DESC LIMIT 1) AS last_route,
                (SELECT e2.install_id
                 FROM events e2
@@ -1204,18 +1324,19 @@ class AnalyticsStore {
             @q::text IS NULL
             OR user_id ILIKE '%' || @q::text || '%'
             OR install_id ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'user'->>'email'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'user'->>'name'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'user'->>'phone'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'user'->>'username'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'device'->>'deviceName'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'device'->>'deviceModel'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'device'->>'model'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'device'->>'deviceId'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'user'->>'email'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'user'->>'name'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'user'->>'phone'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'user'->>'username'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'device'->>'deviceName'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'device'->>'deviceModel'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'device'->>'model'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'device'->>'deviceId'), '') ILIKE '%' || @q::text || '%'
             OR country ILIKE '%' || @q::text || '%'
           )
         GROUP BY user_id
-        ORDER BY MAX(occurred_at) DESC
+        HAVING (@ct::timestamptz IS NULL OR (MAX(occurred_at), user_id) < (@ct::timestamptz, @cid::text))
+        ORDER BY MAX(occurred_at) DESC, user_id DESC
         LIMIT @lim
       '''),
       parameters: {
@@ -1223,6 +1344,8 @@ class AnalyticsStore {
         ...timeParams(w),
         'lim': limit,
         'q': qParam,
+        'ct': cur?.at,
+        'cid': cur?.id,
       },
     ));
     return rows
@@ -1326,7 +1449,7 @@ class AnalyticsStore {
     final devices = await conn.execute(
       Sql.named('''
         SELECT install_id,
-               MAX(COALESCE(payload->'device'->>'deviceName', payload->'device'->>'deviceModel')) AS device_name,
+               MAX(COALESCE($_payload->'device'->>'deviceName', $_payload->'device'->>'deviceModel')) AS device_name,
                MAX(platform) AS platform,
                MIN(occurred_at) AS first_seen,
                MAX(occurred_at) AS last_seen,
@@ -1349,9 +1472,9 @@ class AnalyticsStore {
           WHERE project_id = @pid AND user_id = @uid AND install_id IS NOT NULL AND user_id <> install_id
         )
         SELECT id, type, occurred_at, message, release, platform, environment, app_version,
-               payload->'screen'->>'currentRoute' AS route,
-               COALESCE(payload->'device'->>'deviceName', payload->'device'->>'model') AS device_name,
-               payload->'network'->>'url' AS network_url,
+               COALESCE(route, payload->'screen'->>'currentRoute') AS route,
+               COALESCE($_payload->'device'->>'deviceName', $_payload->'device'->>'model') AS device_name,
+               $_payload->'network'->>'url' AS network_url,
                payload->'network'->>'statusCode' AS status_code,
                payload->>'category' AS category,
                payload->>'level' AS level,
@@ -1374,24 +1497,24 @@ class AnalyticsStore {
 
     final profile = await conn.execute(
       Sql.named('''
-        SELECT MAX(NULLIF(TRIM(payload->'user'->>'email'), '')),
-               MAX(NULLIF(TRIM(payload->'user'->>'name'), '')),
-               MAX(NULLIF(TRIM(payload->'user'->>'phone'), '')),
-               MAX(NULLIF(TRIM(payload->'user'->>'username'), '')),
+        SELECT MAX(NULLIF(TRIM($_payload->'user'->>'email'), '')),
+               MAX(NULLIF(TRIM($_payload->'user'->>'name'), '')),
+               MAX(NULLIF(TRIM($_payload->'user'->>'phone'), '')),
+               MAX(NULLIF(TRIM($_payload->'user'->>'username'), '')),
                MAX(platform),
                MAX(environment),
                MAX(release),
                MAX(country),
-               MAX(COALESCE(NULLIF(payload->'device'->>'deviceName', ''),
-                            NULLIF(payload->'device'->>'deviceModel', ''),
-                            NULLIF(payload->'device'->>'model', ''))),
-               MAX(COALESCE(NULLIF(payload->'device'->'geo'->>'locale', ''),
-                            NULLIF(payload->'device'->>'locale', ''))),
-               (SELECT e2.payload->'screen'->>'currentRoute'
+               MAX(COALESCE(NULLIF($_payload->'device'->>'deviceName', ''),
+                            NULLIF($_payload->'device'->>'deviceModel', ''),
+                            NULLIF($_payload->'device'->>'model', ''))),
+               MAX(COALESCE(NULLIF($_payload->'device'->'geo'->>'locale', ''),
+                            NULLIF($_payload->'device'->>'locale', ''))),
+               (SELECT ${_payloadAs('e2')}->'screen'->>'currentRoute'
                 FROM events e2
                 WHERE e2.project_id = @pid AND e2.user_id = @uid
-                  AND e2.payload->'screen'->>'currentRoute' IS NOT NULL
-                  AND e2.payload->'screen'->>'currentRoute' <> ''
+                  AND ${_payloadAs('e2')}->'screen'->>'currentRoute' IS NOT NULL
+                  AND ${_payloadAs('e2')}->'screen'->>'currentRoute' <> ''
                 ORDER BY e2.occurred_at DESC LIMIT 1),
                (SELECT e2.install_id
                 FROM events e2
@@ -1411,9 +1534,9 @@ class AnalyticsStore {
       Sql.named('''
         SELECT app_version,
                COALESCE(
-                 NULLIF(payload->'device'->>'buildNumber', ''),
-                 NULLIF(payload->'device'->>'build', ''),
-                 NULLIF(payload->'release'->>'buildNumber', '')
+                 NULLIF($_payload->'device'->>'buildNumber', ''),
+                 NULLIF($_payload->'device'->>'build', ''),
+                 NULLIF($_payload->'release'->>'buildNumber', '')
                ) AS build_number,
                platform,
                environment,
@@ -1433,12 +1556,12 @@ class AnalyticsStore {
         SELECT COALESCE(NULLIF(TRIM(app_version), ''), 'unknown') AS ver,
                (ARRAY_AGG(
                  COALESCE(
-                   NULLIF(payload->'device'->>'buildNumber', ''),
-                   NULLIF(payload->'device'->>'build', '')
+                   NULLIF($_payload->'device'->>'buildNumber', ''),
+                   NULLIF($_payload->'device'->>'build', '')
                  ) ORDER BY occurred_at DESC
                ) FILTER (WHERE
-                 NULLIF(payload->'device'->>'buildNumber', '') IS NOT NULL
-                 OR NULLIF(payload->'device'->>'build', '') IS NOT NULL
+                 NULLIF($_payload->'device'->>'buildNumber', '') IS NOT NULL
+                 OR NULLIF($_payload->'device'->>'build', '') IS NOT NULL
                ))[1] AS build_number,
                MIN(occurred_at) AS first_seen,
                MAX(occurred_at) AS last_seen,
@@ -1559,12 +1682,14 @@ class AnalyticsStore {
     int limit = 100,
     TimeWindow? window,
     String? q,
+    String? cursor,
   }) async {
     final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
     final query = q?.trim();
     final qParam = query == null || query.isEmpty ? null : query;
+    final cur = parseEventCursor(cursor);
 
-    if (preferIdentityRollups(w)) {
+    if (rollupReads || preferIdentityRollups(w)) {
       final rows = await db.search(qParam, (s) => s.execute(
         Sql.named('''
           SELECT d.install_id,
@@ -1585,6 +1710,7 @@ class AnalyticsStore {
            AND (@fromDate::date IS NULL OR dd.date >= @fromDate::date)
            AND (@untilDate::date IS NULL OR dd.date < @untilDate::date)
           WHERE d.project_id = @pid
+            AND (@ct::timestamptz IS NULL OR (d.last_seen_at, d.install_id) < (@ct::timestamptz, @cid::text))
             AND (
               @q::text IS NULL
               OR d.install_id IN (
@@ -1601,7 +1727,7 @@ class AnalyticsStore {
             )
           GROUP BY d.project_id, d.install_id, d.first_seen_at, d.last_seen_at,
                    d.device_name, d.platform, d.app_version, d.environment, d.country
-          ORDER BY d.last_seen_at DESC
+          ORDER BY d.last_seen_at DESC, d.install_id DESC
           LIMIT @lim
         '''),
         parameters: {
@@ -1610,6 +1736,8 @@ class AnalyticsStore {
           ...dateParams(w),
           'lim': limit,
           'q': qParam,
+          'ct': cur?.at,
+          'cid': cur?.id,
         },
       ));
       return rows
@@ -1648,9 +1776,9 @@ class AnalyticsStore {
                COUNT(DISTINCT session_id) FILTER (WHERE session_id IS NOT NULL)::int,
                COUNT(DISTINCT user_id) FILTER (WHERE ${identifiedUserSql()})::int,
                COUNT(*) FILTER (WHERE ${guestUserSql()})::int,
-               MAX(COALESCE(NULLIF(payload->'device'->>'deviceName', ''),
-                            NULLIF(payload->'device'->>'deviceModel', ''),
-                            NULLIF(payload->'device'->>'model', ''))) AS device_name,
+               MAX(COALESCE(NULLIF($_payload->'device'->>'deviceName', ''),
+                            NULLIF($_payload->'device'->>'deviceModel', ''),
+                            NULLIF($_payload->'device'->>'model', ''))) AS device_name,
                MAX(platform) AS platform,
                MAX(app_version) AS app_version,
                MAX(environment) AS environment,
@@ -1663,19 +1791,20 @@ class AnalyticsStore {
             @q::text IS NULL
             OR install_id ILIKE '%' || @q::text || '%'
             OR user_id ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'device'->>'deviceName'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'device'->>'deviceModel'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'device'->>'model'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'device'->>'deviceId'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'user'->>'email'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'user'->>'name'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'user'->>'phone'), '') ILIKE '%' || @q::text || '%'
-            OR NULLIF(TRIM(payload->'user'->>'username'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'device'->>'deviceName'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'device'->>'deviceModel'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'device'->>'model'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'device'->>'deviceId'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'user'->>'email'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'user'->>'name'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'user'->>'phone'), '') ILIKE '%' || @q::text || '%'
+            OR NULLIF(TRIM($_payload->'user'->>'username'), '') ILIKE '%' || @q::text || '%'
             OR platform ILIKE '%' || @q::text || '%'
             OR country ILIKE '%' || @q::text || '%'
           )
         GROUP BY install_id
-        ORDER BY MAX(occurred_at) DESC
+        HAVING (@ct::timestamptz IS NULL OR (MAX(occurred_at), install_id) < (@ct::timestamptz, @cid::text))
+        ORDER BY MAX(occurred_at) DESC, install_id DESC
         LIMIT @lim
       '''),
       parameters: {
@@ -1683,6 +1812,8 @@ class AnalyticsStore {
         ...timeParams(w),
         'lim': limit,
         'q': qParam,
+        'ct': cur?.at,
+        'cid': cur?.id,
       },
     ));
     return rows
@@ -1722,16 +1853,16 @@ class AnalyticsStore {
           COUNT(DISTINCT session_id) FILTER (WHERE session_id IS NOT NULL)::int,
           COUNT(DISTINCT user_id) FILTER (WHERE ${identifiedUserSql()})::int,
           COUNT(*) FILTER (WHERE ${guestUserSql()})::int,
-          MAX(COALESCE(NULLIF(payload->'device'->>'deviceName', ''),
-                       NULLIF(payload->'device'->>'deviceModel', ''),
-                       NULLIF(payload->'device'->>'model', ''))),
+          MAX(COALESCE(NULLIF($_payload->'device'->>'deviceName', ''),
+                       NULLIF($_payload->'device'->>'deviceModel', ''),
+                       NULLIF($_payload->'device'->>'model', ''))),
           MAX(platform),
           MAX(app_version),
           MAX(environment),
           MAX(release),
           MAX(country),
-          MAX(COALESCE(NULLIF(payload->'device'->'geo'->>'locale', ''),
-                       NULLIF(payload->'device'->>'locale', '')))
+          MAX(COALESCE(NULLIF($_payload->'device'->'geo'->>'locale', ''),
+                       NULLIF($_payload->'device'->>'locale', '')))
         FROM events
         WHERE project_id = @pid AND $sqlHideSessionHeartbeat AND install_id = @iid
           AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
@@ -1744,9 +1875,9 @@ class AnalyticsStore {
     final users = await conn.execute(
       Sql.named('''
         SELECT user_id,
-               MAX(NULLIF(TRIM(payload->'user'->>'email'), '')) AS email,
-               MAX(NULLIF(TRIM(payload->'user'->>'name'), '')) AS display_name,
-               MAX(NULLIF(TRIM(payload->'user'->>'username'), '')) AS username,
+               MAX(NULLIF(TRIM($_payload->'user'->>'email'), '')) AS email,
+               MAX(NULLIF(TRIM($_payload->'user'->>'name'), '')) AS display_name,
+               MAX(NULLIF(TRIM($_payload->'user'->>'username'), '')) AS username,
                MIN(occurred_at) AS first_seen,
                MAX(occurred_at) AS last_seen,
                COUNT(*)::int
@@ -1763,9 +1894,9 @@ class AnalyticsStore {
     final recent = await conn.execute(
       Sql.named('''
         SELECT id, type, occurred_at, message, release, platform, environment, app_version,
-               payload->'screen'->>'currentRoute' AS route,
-               COALESCE(payload->'device'->>'deviceName', payload->'device'->>'model') AS device_name,
-               payload->'network'->>'url' AS network_url,
+               COALESCE(route, payload->'screen'->>'currentRoute') AS route,
+               COALESCE($_payload->'device'->>'deviceName', $_payload->'device'->>'model') AS device_name,
+               $_payload->'network'->>'url' AS network_url,
                payload->'network'->>'statusCode' AS status_code,
                payload->>'category' AS category,
                payload->>'level' AS level,
@@ -1848,7 +1979,23 @@ class AnalyticsStore {
     String tz = 'UTC',
     String? endpoint,
   }) async {
-    final conn = await db.connect();
+    final promoted = (await db.ensureSchema()).networkColsReady;
+    return db.timed(
+      '3s',
+      (conn) => rollupReads
+          ? _apiHitsFromRollups(conn, projectId, from: from, to: to, tz: tz, endpoint: endpoint)
+          : _apiHits(conn, projectId, from: from, to: to, tz: tz, endpoint: endpoint, promoted: promoted),
+    );
+  }
+
+  Future<Map<String, dynamic>> _apiHitsFromRollups(
+    Session conn,
+    String projectId, {
+    required DateTime from,
+    required DateTime to,
+    String tz = 'UTC',
+    String? endpoint,
+  }) async {
     String day(DateTime d) => d.toIso8601String().substring(0, 10);
     final hourly = day(from) == day(to);
 
@@ -1869,41 +2016,37 @@ class AnalyticsStore {
     final filter = parseApiEndpointFilter(endpoint);
     final params = {'pid': projectId, 'since': since, 'until': until, 'method': filter?.method, 'path': filter?.path};
     final hits = '''
-      WITH hits AS (
-        SELECT occurred_at, ${sqlIsSuccessEvent()} AS ok, ${sqlIsErrorEvent()} AS err,
-               $sqlApiEndpointMethod AS method, $sqlApiEndpointPath AS path
-        FROM events
-        WHERE project_id = @pid AND type = 'network'
-          AND occurred_at >= @since::timestamptz AND occurred_at < @until::timestamptz
-      ), filtered AS (
-        SELECT * FROM hits
-        WHERE path <> ''
+      WITH filtered AS (
+        SELECT device_hour, method, route AS path, calls, success, errors, expected
+        FROM rollup_route_hour
+        WHERE project_id = @pid
+          AND device_hour >= date_trunc('hour', @since::timestamptz)
+          AND device_hour < @until::timestamptz
+          AND route <> ''
           AND (@method::text IS NULL OR method = @method::text)
-          AND (@path::text IS NULL OR path = @path::text
-               OR (left(@path::text, 1) = '/' AND right(path, length(@path::text)) = @path::text))
+          AND (@path::text IS NULL OR route = @path::text
+               OR (left(@path::text, 1) = '/' AND right(route, length(@path::text)) = @path::text))
       )
     ''';
 
     final endpointRows = await conn.execute(
       Sql.named('''
         $hits
-        SELECT method, path, COUNT(*)::int, COUNT(*) FILTER (WHERE ok)::int, COUNT(*) FILTER (WHERE err)::int
+        SELECT method, path, SUM(calls)::int, SUM(success)::int, SUM(errors)::int, SUM(expected)::int
         FROM filtered GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT 100
       '''),
       parameters: params,
     );
-    // Buckets are local wall-clock slots in the zone; future slots are dropped unless they hold
-    // calls (device clocks up to 5 min ahead), so the series always sums to the exact total.
     final unit = hourly ? 'hour' : 'day';
     final seriesRows = await conn.execute(
       Sql.named('''
         $hits
         SELECT to_char(gs, 'YYYY-MM-DD"T"HH24:MI:SS'), gs AT TIME ZONE @tz,
-               COALESCE(c.hits, 0), COALESCE(c.ok, 0), COALESCE(c.err, 0)
+               COALESCE(c.hits, 0), COALESCE(c.ok, 0), COALESCE(c.err, 0), COALESCE(c.exp, 0)
         FROM generate_series((@from::date)::timestamp, (@to::date + 1)::timestamp - interval '1 $unit', interval '1 $unit') gs
         LEFT JOIN (
-          SELECT date_trunc('$unit', occurred_at AT TIME ZONE @tz) AS b, COUNT(*)::int AS hits,
-                 COUNT(*) FILTER (WHERE ok)::int AS ok, COUNT(*) FILTER (WHERE err)::int AS err
+          SELECT date_trunc('$unit', device_hour AT TIME ZONE @tz) AS b,
+                 SUM(calls)::int AS hits, SUM(success)::int AS ok, SUM(errors)::int AS err, SUM(expected)::int AS exp
           FROM filtered GROUP BY 1
         ) c ON c.b = gs
         WHERE gs AT TIME ZONE @tz <= now() OR c.hits IS NOT NULL
@@ -1919,6 +2062,7 @@ class AnalyticsStore {
           'events': r[2],
           'success': r[3],
           'errors': r[4],
+          'expected': r[5],
         },
     ];
     int sum(String key) => series.fold(0, (s, p) => s + (p[key] as int));
@@ -1945,10 +2089,154 @@ class AnalyticsStore {
         },
       },
       if (filter != null) 'endpoint': '${filter.method ?? ''} ${filter.path}'.trim(),
-      'totals': {'hits': sum('events'), 'success': sum('success'), 'errors': sum('errors')},
+      'totals': {
+        'hits': sum('events'),
+        'success': sum('success'),
+        'errors': sum('errors'),
+        'expected': sum('expected'),
+      },
       'endpoints': [
         for (final r in endpointRows)
-          {'key': '${r[0]} ${r[1]}', 'method': r[0], 'path': r[1], 'hits': r[2], 'success': r[3], 'errors': r[4]},
+          {
+            'key': '${r[0]} ${r[1]}',
+            'method': r[0],
+            'path': r[1],
+            'hits': r[2],
+            'success': r[3],
+            'errors': r[4],
+            'expected': r[5],
+          },
+      ],
+      'series': series,
+    };
+  }
+
+  Future<Map<String, dynamic>> _apiHits(
+    Session conn,
+    String projectId, {
+    required DateTime from,
+    required DateTime to,
+    String tz = 'UTC',
+    String? endpoint,
+    required bool promoted,
+  }) async {
+    String day(DateTime d) => d.toIso8601String().substring(0, 10);
+    final hourly = day(from) == day(to);
+
+    final bounds = await conn.execute(
+      Sql.named('''
+        SELECT z.tz, (@from::date)::timestamp AT TIME ZONE z.tz, (@to::date + 1)::timestamp AT TIME ZONE z.tz, p.settings
+        FROM (SELECT COALESCE((SELECT name FROM pg_timezone_names WHERE name = @tz LIMIT 1), 'UTC') AS tz) z
+        CROSS JOIN (SELECT settings FROM projects WHERE id = @pid) p
+      '''),
+      parameters: {'pid': projectId, 'from': day(from), 'to': day(to), 'tz': tz},
+    );
+    if (bounds.isEmpty) throw ArgumentError('Project not found');
+    final zone = bounds.first[0] as String;
+    final since = (bounds.first[1] as DateTime).toUtc();
+    final until = (bounds.first[2] as DateTime).toUtc();
+    final settings = bounds.first[3] is Map ? Map<String, dynamic>.from(bounds.first[3] as Map) : <String, dynamic>{};
+
+    final filter = parseApiEndpointFilter(endpoint);
+    final params = {'pid': projectId, 'since': since, 'until': until, 'method': filter?.method, 'path': filter?.path};
+    const expectedSql = "COALESCE(payload->'network'->'readable'->>'faultKind', '') = 'expected'";
+    final hits = '''
+      WITH hits AS (
+        SELECT occurred_at, ${sqlIsSuccessEvent()} AS ok, ${sqlIsErrorEvent()} AS err, $expectedSql AS exp,
+               $sqlApiEndpointMethod AS method, ${promoted ? "COALESCE(NULLIF(route, ''), $sqlApiEndpointPath)" : sqlApiEndpointPath} AS path
+        FROM events
+        WHERE project_id = @pid AND type = 'network'
+          AND occurred_at >= @since::timestamptz AND occurred_at < @until::timestamptz
+      ), filtered AS (
+        SELECT * FROM hits
+        WHERE path <> ''
+          AND (@method::text IS NULL OR method = @method::text)
+          AND (@path::text IS NULL OR path = @path::text
+               OR (left(@path::text, 1) = '/' AND right(path, length(@path::text)) = @path::text))
+      )
+    ''';
+
+    final endpointRows = await conn.execute(
+      Sql.named('''
+        $hits
+        SELECT method, path, COUNT(*)::int, COUNT(*) FILTER (WHERE ok)::int, COUNT(*) FILTER (WHERE err)::int,
+               COUNT(*) FILTER (WHERE exp)::int
+        FROM filtered GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT 100
+      '''),
+      parameters: params,
+    );
+    // Buckets are local wall-clock slots in the zone; future slots are dropped unless they hold
+    // calls (device clocks up to 5 min ahead), so the series always sums to the exact total.
+    final unit = hourly ? 'hour' : 'day';
+    final seriesRows = await conn.execute(
+      Sql.named('''
+        $hits
+        SELECT to_char(gs, 'YYYY-MM-DD"T"HH24:MI:SS'), gs AT TIME ZONE @tz,
+               COALESCE(c.hits, 0), COALESCE(c.ok, 0), COALESCE(c.err, 0), COALESCE(c.exp, 0)
+        FROM generate_series((@from::date)::timestamp, (@to::date + 1)::timestamp - interval '1 $unit', interval '1 $unit') gs
+        LEFT JOIN (
+          SELECT date_trunc('$unit', occurred_at AT TIME ZONE @tz) AS b, COUNT(*)::int AS hits,
+                 COUNT(*) FILTER (WHERE ok)::int AS ok, COUNT(*) FILTER (WHERE err)::int AS err,
+                 COUNT(*) FILTER (WHERE exp)::int AS exp
+          FROM filtered GROUP BY 1
+        ) c ON c.b = gs
+        WHERE gs AT TIME ZONE @tz <= now() OR c.hits IS NOT NULL
+        ORDER BY gs
+      '''),
+      parameters: {...params, 'tz': zone, 'from': day(from), 'to': day(to)},
+    );
+    final series = [
+      for (final r in seriesRows)
+        {
+          'date': r[0],
+          'start': (r[1] as DateTime).toUtc().toIso8601String(),
+          'events': r[2],
+          'success': r[3],
+          'errors': r[4],
+          'expected': r[5],
+        },
+    ];
+    int sum(String key) => series.fold(0, (s, p) => s + (p[key] as int));
+
+    final sdk = ProjectRemoteConfig.fromSettings(settings).sdk.resolved();
+    final retention = retentionFromSettings(settings);
+    final routineCutoff = DateTime.now().toUtc().subtract(Duration(days: retention.routineDays));
+
+    return {
+      'range': {
+        'from': day(from),
+        'to': day(to),
+        'tz': zone,
+        'since': since.toIso8601String(),
+        'until': until.toIso8601String(),
+      },
+      'bucket': unit,
+      'coverage': {
+        'networkLogScope': sdk.networkLogScope,
+        'ignoredStatusCodes': sdk.networkIgnoreStatusCodes,
+        if (retention.enabled && since.isBefore(routineCutoff)) ...{
+          'retentionDays': retention.routineDays,
+          'incompleteBefore': routineCutoff.toIso8601String(),
+        },
+      },
+      if (filter != null) 'endpoint': '${filter.method ?? ''} ${filter.path}'.trim(),
+      'totals': {
+        'hits': sum('events'),
+        'success': sum('success'),
+        'errors': sum('errors'),
+        'expected': sum('expected'),
+      },
+      'endpoints': [
+        for (final r in endpointRows)
+          {
+            'key': '${r[0]} ${r[1]}',
+            'method': r[0],
+            'path': r[1],
+            'hits': r[2],
+            'success': r[3],
+            'errors': r[4],
+            'expected': r[5],
+          },
       ],
       'series': series,
     };

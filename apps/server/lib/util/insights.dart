@@ -1,20 +1,58 @@
 // Zero-cost issue heuristics shared by the store (issue detail) and the
 // notification router (alert bodies). Pure functions, no DB or external calls.
 
-/// In-app frames of a Dart/Flutter stack trace (framework `dart:` /
-/// `package:flutter*` frames dropped). [key] is stable across builds: no frame
-/// number, line/column or anonymous closures — fingerprints hash it, the
-/// culprit displays [raw].
-List<({String raw, String key})> stackFrames(String? trace) => [
-      for (final line in (trace ?? '').split('\n').map((l) => l.trim()))
-        if (_isInAppFrame(line.toLowerCase())) (raw: line, key: _frameKey(line)),
-    ];
+/// In-app frames of a Dart/Flutter stack trace. Drops `dart:`, Flutter,
+/// third-party packages (when [inAppPackages] or the dominant package is known),
+/// `<asynchronous suspension>` and obfuscated `abs/virt 0x…` lines.
+/// [key] is stable across builds: no frame number, line/column or closures.
+List<({String raw, String key})> stackFrames(String? trace, {List<String>? inAppPackages}) {
+  final pkgs = {
+    for (final p in (inAppPackages == null || inAppPackages.isEmpty) ? inferInAppPackages(trace) : inAppPackages)
+      p.toLowerCase(),
+  };
+  return [
+    for (final line in (trace ?? '').split('\n').map((l) => l.trim()))
+      if (_isInAppFrame(line, pkgs)) (raw: line, key: _frameKey(line)),
+  ];
+}
 
-bool _isInAppFrame(String lower) =>
-    !lower.contains(_dartSdk) &&
-    !lower.contains('package:flutter/') &&
-    !lower.contains('package:flutter_') &&
-    (lower.startsWith('#') || lower.contains('.dart') || lower.contains('package:'));
+/// Package names that appear most often in [trace], ignoring Flutter.
+List<String> inferInAppPackages(String? trace) {
+  final counts = <String, int>{};
+  for (final line in (trace ?? '').split('\n')) {
+    final pkg = _packageName(line);
+    if (pkg == null || pkg == 'flutter' || pkg.startsWith('flutter_')) continue;
+    counts[pkg] = (counts[pkg] ?? 0) + 1;
+  }
+  if (counts.isEmpty) return const [];
+  final top = counts.values.reduce((a, b) => a > b ? a : b);
+  return [for (final e in counts.entries) if (e.value == top) e.key]..sort();
+}
+
+List<String>? inAppPackagesFromSettings(Map<String, dynamic> settings) {
+  final raw = settings['inAppPackages'] ??
+      (settings['sdk'] is Map ? (settings['sdk'] as Map)['inAppPackages'] : null);
+  if (raw is! List) return null;
+  final out = [for (final e in raw) if (e.toString().trim().isNotEmpty) e.toString().trim()];
+  return out.isEmpty ? null : out;
+}
+
+bool _isInAppFrame(String line, Set<String> pkgs) {
+  final lower = line.toLowerCase();
+  if (lower.contains('<asynchronous suspension>')) return false;
+  if (_obfuscated.hasMatch(lower)) return false;
+  if (lower.contains(_dartSdk) || lower.contains('package:flutter/') || lower.contains('package:flutter_')) {
+    return false;
+  }
+  final pkg = _packageName(line);
+  if (pkg != null) return pkgs.isEmpty || pkgs.contains(pkg);
+  return pkgs.isEmpty && (lower.startsWith('#') || lower.contains('.dart'));
+}
+
+String? _packageName(String line) => _pkg.firstMatch(line)?.group(1)?.toLowerCase();
+
+final _pkg = RegExp(r'package:([\w]+)/');
+final _obfuscated = RegExp(r'\babs\s+0x[0-9a-f]+|\bvirt\s+0x[0-9a-f]+', caseSensitive: false);
 
 /// `dart:async/…` but not the `.dart:12` of an in-app frame's location.
 final _dartSdk = RegExp(r'(^|[\s(])dart:');
@@ -26,15 +64,15 @@ String _frameKey(String line) => line
     .replaceAll(RegExp(r'\s+'), ' ');
 
 /// First in-app frame of a stack trace, for display.
-String? stackCulpritFromTrace(String? trace) {
-  final line = stackFrames(trace).firstOrNull?.raw;
+String? stackCulpritFromTrace(String? trace, {List<String>? inAppPackages}) {
+  final line = stackFrames(trace, inAppPackages: inAppPackages).firstOrNull?.raw;
   if (line == null) return null;
   return line.length > 160 ? '${line.substring(0, 157)}…' : line;
 }
 
 /// File of the top in-app frame (`package:app/src/cart.dart`) — issue rules and similar issues.
-String? culpritPath(String? trace) {
-  final key = stackFrames(trace).firstOrNull?.key;
+String? culpritPath(String? trace, {List<String>? inAppPackages}) {
+  final key = stackFrames(trace, inAppPackages: inAppPackages).firstOrNull?.key;
   return key == null ? null : RegExp(r'(package:)?[\w.\-/]+\.dart').firstMatch(key)?.group(0);
 }
 
@@ -62,8 +100,14 @@ const staleAfter = Duration(days: 14);
   required DateTime lastSeenAt,
   required List<int> hourly,
   required int actors,
+  int? actors24h,
+  int? actors7d,
   required bool simulatorOnly,
   required bool authOnly,
+  bool deviceLoop = false,
+  bool expected = false,
+  String? faultClass,
+  String? issueRelease,
   ({String name, DateTime since})? release,
   required DateTime now,
 }) {
@@ -79,13 +123,16 @@ const staleAfter = Duration(days: 14);
           ? 'simulator_only'
           : authOnly
               ? 'auth_class'
-              : eventCount == 1 && now.difference(firstSeenAt) > const Duration(hours: 24)
+              : deviceLoop
+                  ? 'device_loop'
+                  : eventCount == 1 && now.difference(firstSeenAt) > const Duration(hours: 24)
                   ? 'single_occurrence'
                   : eventCount > 1 && affectedUsers <= 1 && actors == 1
                       ? 'single_user'
                       : null;
 
   if (status == 'ignored') return (priority: 0, reasons: const ['ignored'], spike: false, noise: noise);
+  if (expected) return (priority: 0, reasons: const ['expected'], spike: spike, noise: noise);
   final reasons = <String>[];
   var score = 0;
   void add(int points, String reason) {
@@ -93,7 +140,10 @@ const staleAfter = Duration(days: 14);
     reasons.add(reason);
   }
 
-  if (affectedUsers >= 5) add(affectedUsers >= 100 ? 3 : affectedUsers >= 20 ? 2 : 1, '$affectedUsers users affected');
+  final impact = actors7d ?? affectedUsers;
+  final recentActors = actors24h ?? actors;
+  if (impact >= 5) add(impact >= 100 ? 3 : impact >= 20 ? 2 : 1, '$impact users affected');
+  if (recentActors >= 20) add(recentActors >= 100 ? 2 : 1, '$recentActors actors in 24h');
   final lastDay = sum(0, 24);
   final perHour = lastDay / 24;
   final baseline = sum(24, 192) / 168;
@@ -103,14 +153,22 @@ const staleAfter = Duration(days: 14);
     add(1, 'active in the last 24h');
   }
   if (type == 'crash') add(2, 'crash');
-  if (release != null && !firstSeenAt.isBefore(release.since)) add(2, 'new in ${release.name}');
+  if (release != null && issueRelease != null && issueRelease == release.name) add(2, 'new in ${release.name}');
   if (spike) add(3, 'spike: $lastHour events in the last hour');
   if (noise != null) add(-2, 'noise: $noise');
   if (status == 'resolved') {
     score ~/= 2;
     reasons.add('resolved');
   }
-  return (priority: score < 0 ? 0 : score, reasons: reasons, spike: spike, noise: noise);
+  var priority = score < 0 ? 0 : score;
+  final klass = (faultClass ?? '').toLowerCase();
+  if (klass == 'user' || klass == 'auth' || authOnly) {
+    if (priority > 3) {
+      priority = 3;
+      reasons.add('capped at P3');
+    }
+  }
+  return (priority: priority, reasons: reasons, spike: spike, noise: noise);
 }
 
 /// Severity label + the reasons that drove it, from cheap issue aggregates.
