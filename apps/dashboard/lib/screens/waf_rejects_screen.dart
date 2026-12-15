@@ -5,7 +5,9 @@ import 'package:printing/printing.dart';
 import '../services/api_client.dart';
 import '../services/dashboard_log_service.dart';
 import '../services/facets_cache.dart';
+import '../services/period_state.dart';
 import '../services/screen_cache.dart';
+import '../utils/labels.dart';
 import '../theme/app_theme.dart';
 import '../utils/clipboard.dart';
 import '../utils/date_range.dart';
@@ -23,7 +25,7 @@ class WafRejectsScreen extends StatefulWidget {
   const WafRejectsScreen({
     super.key,
     required this.projectId,
-    this.initialPeriod = const PeriodFilter.days(7),
+    this.initialPeriod = PeriodState.defaultPeriod,
     this.initialQuery,
     this.initialEnvironment,
     this.initialAppVersion,
@@ -61,6 +63,7 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
   String? _appVersion;
   Map<String, dynamic>? _waf;
   bool _exporting = false;
+  bool _ignoreGlobalPeriod = false;
 
   String get _cacheKey => screenCacheKey(
         'waf-rejects',
@@ -81,14 +84,45 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
     _environment = widget.initialEnvironment;
     _appVersion = widget.initialAppVersion;
     _scroll.addListener(_onScroll);
+    PeriodState.instance.addListener(_onGlobalPeriod);
+    if (_period != PeriodState.instance.period) {
+      _ignoreGlobalPeriod = true;
+      PeriodState.instance.setPeriod(_period);
+      _ignoreGlobalPeriod = false;
+    }
     final restored = _restore();
     _load(silent: restored);
   }
 
   @override
   void dispose() {
+    PeriodState.instance.removeListener(_onGlobalPeriod);
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onGlobalPeriod() {
+    if (!mounted || _ignoreGlobalPeriod) return;
+    final next = PeriodState.instance.period;
+    if (next == _period) return;
+    setState(() {
+      _period = next;
+      _offset = 0;
+      _cursor = null;
+    });
+    _syncUrl();
+    final restored = _restore();
+    _load(silent: restored);
+  }
+
+  void _syncUrl() {
+    final q = <String, String>{
+      ..._period.toQuery(),
+      if (_search.isNotEmpty) 'q': _search,
+      if (_environment != null) 'environment': _environment!,
+      if (_appVersion != null) 'appVersion': _appVersion!,
+    };
+    context.go(Uri(path: '/p/${widget.projectId}/waf', queryParameters: q).toString());
   }
 
   bool _restore() {
@@ -215,7 +249,6 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
   }
 
   void _apply({
-    PeriodFilter? period,
     String? search,
     String? environment,
     bool setEnvironment = false,
@@ -223,25 +256,18 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
     bool setAppVersion = false,
   }) {
     setState(() {
-      if (period != null) _period = period;
       if (search != null) _search = search;
       if (setEnvironment) _environment = environment;
       if (setAppVersion) _appVersion = appVersion;
     });
-    final q = <String, String>{
-      ..._period.toQuery(),
-      if (_search.isNotEmpty) 'q': _search,
-      if (_environment != null) 'environment': _environment!,
-      if (_appVersion != null) 'appVersion': _appVersion!,
-    };
-    context.go(Uri(path: '/p/${widget.projectId}/waf', queryParameters: q).toString());
+    _syncUrl();
     _load();
   }
 
   String get _subtitle {
     final codes = (_waf?['statusCodes'] as List?)?.join(', ') ?? '—';
     final types = (_waf?['contentTypes'] as List?)?.join(', ') ?? '—';
-    return '$_total rejects · status $codes · $types';
+    return '${_period.displayLabel()} · $_total rejects · status $codes · $types';
   }
 
   Future<void> _exportPdf() async {
@@ -294,8 +320,9 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
           padding: pageInsets(context, top: pagePad(context), bottom: pagePad(context)),
           children: [
             PageHeader(
-              title: 'WAF rejects',
+              title: Labels.blockedRequestsWaf.label,
               subtitle: _subtitle,
+              period: _period,
               actions: [
                 OutlinedButton.icon(
                   onPressed: () => copyShareLink(
@@ -326,8 +353,6 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            PeriodFilterBar(value: _period, onChanged: (p) => _apply(period: p)),
             const SizedBox(height: 12),
             SearchField(
               hint: 'Search URL, message…',

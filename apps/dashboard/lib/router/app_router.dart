@@ -33,12 +33,29 @@ import '../screens/device_detail_screen.dart';
 import '../screens/devices_screen.dart';
 import '../screens/user_detail_screen.dart';
 import '../screens/users_screen.dart';
+import '../screens/hubs/activity_hub_screen.dart';
+import '../screens/hubs/insights_hub_screen.dart';
+import '../screens/hubs/issues_hub_screen.dart';
+import '../screens/hubs/uptime_hub_screen.dart';
 import '../services/auth_service.dart';
+import '../services/period_state.dart';
 import '../services/project_access_service.dart';
 import '../utils/date_range.dart';
 import '../utils/issue_view.dart';
 import '../widgets/shell.dart';
 import 'scout_page.dart';
+
+
+String _projectHubRedirect(
+  GoRouterState state,
+  String hub, {
+  String? tab,
+}) {
+  final q = Map<String, String>.from(state.uri.queryParameters);
+  if (tab != null) q['tab'] = tab;
+  final id = state.pathParameters['projectId'];
+  return Uri(path: '/p/$id/$hub', queryParameters: q.isEmpty ? null : q).toString();
+}
 
 GoRouter createRouter() {
   final auth = AuthService.instance;
@@ -146,7 +163,7 @@ GoRouter createRouter() {
               s,
               OverviewScreen(
                 projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters, defaultDays: 1),
+                initialPeriod: PeriodState.instance.resolve(s.uri.queryParameters),
               ),
             ),
           ),
@@ -159,110 +176,93 @@ GoRouter createRouter() {
             },
           ),
           GoRoute(
-            path: '/p/:projectId/users',
+            path: '/p/:projectId/users/:userId',
             pageBuilder: (c, s) => scoutPage(
               s,
-              UsersScreen(
+              UserDetailScreen(
                 projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters, defaultDays: 7),
-                initialQuery: s.uri.queryParameters['q'],
+                userId: Uri.decodeComponent(s.pathParameters['userId']!),
               ),
             ),
-            routes: [
-              GoRoute(
-                path: ':userId',
-                pageBuilder: (c, s) => scoutPage(
-                  s,
-                  UserDetailScreen(
-                    projectId: s.pathParameters['projectId']!,
-                    userId: Uri.decodeComponent(s.pathParameters['userId']!),
-                  ),
-                ),
+          ),
+          GoRoute(
+            path: '/p/:projectId/users',
+            redirect: (c, s) => _projectHubRedirect(s, 'activity', tab: 'users'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/devices/:installId',
+            pageBuilder: (c, s) => scoutPage(
+              s,
+              DeviceDetailScreen(
+                projectId: s.pathParameters['projectId']!,
+                installId: Uri.decodeComponent(s.pathParameters['installId']!),
               ),
-            ],
+            ),
           ),
           GoRoute(
             path: '/p/:projectId/devices',
-            pageBuilder: (c, s) => scoutPage(
-              s,
-              DevicesScreen(
-                projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters, defaultDays: 7),
-                initialQuery: s.uri.queryParameters['q'],
-              ),
-            ),
-            routes: [
-              GoRoute(
-                path: ':installId',
-                pageBuilder: (c, s) => scoutPage(
-                  s,
-                  DeviceDetailScreen(
-                    projectId: s.pathParameters['projectId']!,
-                    installId: Uri.decodeComponent(s.pathParameters['installId']!),
-                  ),
-                ),
-              ),
-            ],
+            redirect: (c, s) => _projectHubRedirect(s, 'activity', tab: 'devices'),
           ),
           GoRoute(
             path: '/p/:projectId/friction',
+            redirect: (c, s) => _projectHubRedirect(s, 'issues', tab: 'friction'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/sessions/:sessionId',
             pageBuilder: (c, s) => scoutPage(
               s,
-              FrictionScreen(
+              SessionDetailScreen(
                 projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters),
+                sessionId: s.pathParameters['sessionId']!,
               ),
             ),
           ),
           GoRoute(
             path: '/p/:projectId/sessions',
-            pageBuilder: (c, s) => scoutPage(
-              s,
-              SessionsScreen(
-                projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters),
-                frictionOnly: s.uri.queryParameters['friction'] == '1',
-              ),
-            ),
-            routes: [
-              GoRoute(
-                path: ':sessionId',
-                pageBuilder: (c, s) => scoutPage(
-                  s,
-                  SessionDetailScreen(
-                    projectId: s.pathParameters['projectId']!,
-                    sessionId: s.pathParameters['sessionId']!,
-                  ),
+            redirect: (c, s) => _projectHubRedirect(s, 'activity', tab: 'sessions'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/activity',
+            pageBuilder: (c, s) {
+              final q = s.uri.queryParameters;
+              return scoutPage(
+                s,
+                ActivityHubScreen(
+                  projectId: s.pathParameters['projectId']!,
+                  initialTab: q['tab'] == 'search' ? 'events' : q['tab'],
+                  initialPeriod: PeriodState.instance.resolve(q),
+                  eventsQuery: q,
+                  openAdvanced: q['tab'] == 'search' || q['advanced'] == '1',
                 ),
-              ),
-            ],
+              );
+            },
+          ),
+          GoRoute(
+            path: '/p/:projectId/insights',
+            pageBuilder: (c, s) {
+              final q = s.uri.queryParameters;
+              return scoutPage(
+                s,
+                InsightsHubScreen(
+                  projectId: s.pathParameters['projectId']!,
+                  initialTab: q['tab'],
+                  initialPeriod: PeriodState.instance.resolve(q),
+                ),
+              );
+            },
+          ),
+          GoRoute(
+            path: '/p/:projectId/uptime',
+            pageBuilder: (c, s) =>
+                scoutPage(s, UptimeHubScreen(projectId: s.pathParameters['projectId']!)),
           ),
           GoRoute(
             path: '/p/:projectId/analytics',
-            pageBuilder: (c, s) => scoutPage(
-              s,
-              AnalyticsScreen(
-                projectId: s.pathParameters['projectId']!,
-                initialTab: s.uri.queryParameters['tab'],
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters, defaultDays: 30),
-              ),
-            ),
-            routes: [
-              GoRoute(
-                path: 'sessions/:sessionId',
-                pageBuilder: (c, s) => scoutPage(
-                  s,
-                  SessionDetailScreen(
-                    projectId: s.pathParameters['projectId']!,
-                    sessionId: s.pathParameters['sessionId']!,
-                  ),
-                ),
-              ),
-            ],
+            redirect: (c, s) => _projectHubRedirect(s, 'insights', tab: 'usage'),
           ),
           GoRoute(
             path: '/p/:projectId/triage',
-            pageBuilder: (c, s) => scoutPage(s, TriageScreen(projectId: s.pathParameters['projectId']!)),
+            redirect: (c, s) => _projectHubRedirect(s, 'issues', tab: 'attention'),
           ),
           GoRoute(
             path: '/p/:projectId/issues',
@@ -270,18 +270,11 @@ GoRouter createRouter() {
               final q = s.uri.queryParameters;
               return scoutPage(
                 s,
-                IssuesScreen(
+                IssuesHubScreen(
                   projectId: s.pathParameters['projectId']!,
-                  initialType: q['type'],
-                  initialStatus: q['status'],
-                  initialPeriod: PeriodFilter.parseOptional(q) ?? const PeriodFilter.days(30),
-                  initialQuery: q['q'],
-                  initialEnvironment: q['environment'],
-                  initialAppVersion: q['appVersion'],
-                  initialDeviceName: q['device'] ?? q['deviceName'],
-                  initialHideNoise: issuesHideNoiseFromQuery(q),
-                  initialByPriority: q['sort'] == 'priority',
-                  initialFirstRelease: q['firstRelease'],
+                  initialTab: q['tab'],
+                  initialPeriod: PeriodState.instance.resolve(q),
+                  issuesQuery: q,
                 ),
               );
             },
@@ -299,126 +292,96 @@ GoRouter createRouter() {
             ],
           ),
           GoRoute(
-            path: '/p/:projectId/events',
-            pageBuilder: (c, s) {
-              final q = s.uri.queryParameters;
-              return scoutPage(
-                s,
-                EventsScreen(
-                  projectId: s.pathParameters['projectId']!,
-                  initialType: q['type'],
-                  initialLevel: q['level'],
-                  initialCategory: q['category'],
-                  initialPeriod: PeriodFilter.parseOptional(q) ?? const PeriodFilter.days(30),
-                  initialQuery: q['q'],
-                  initialCountry: q['country'],
-                  initialEnvironment: q['environment'],
-                  initialAppVersion: q['appVersion'],
-                  initialDeviceName: q['device'] ?? q['deviceName'],
-                  initialOffset: int.tryParse(q['offset'] ?? '') ?? 0,
-                  initialView: q['view'] ?? 'focus',
-                  initialGroupKey: q['group'] ?? q['groupKey'],
-                ),
-              );
-            },
-            routes: [
-              GoRoute(
-                path: ':eventId',
-                pageBuilder: (c, s) => scoutPage(
-                  s,
-                  EventDetailScreen(
-                    projectId: s.pathParameters['projectId']!,
-                    eventId: s.pathParameters['eventId']!,
-                  ),
-                ),
+            path: '/p/:projectId/events/:eventId',
+            pageBuilder: (c, s) => scoutPage(
+              s,
+              EventDetailScreen(
+                projectId: s.pathParameters['projectId']!,
+                eventId: s.pathParameters['eventId']!,
               ),
-            ],
+            ),
+          ),
+          GoRoute(
+            path: '/p/:projectId/events',
+            redirect: (c, s) => _projectHubRedirect(s, 'activity', tab: 'events'),
           ),
           GoRoute(
             path: '/p/:projectId/geo',
-            pageBuilder: (c, s) => scoutPage(
-              s,
-              GeoScreen(
-                projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters),
-              ),
-            ),
+            redirect: (c, s) => _projectHubRedirect(s, 'insights', tab: 'where'),
           ),
           GoRoute(
             path: '/p/:projectId/waf',
-            pageBuilder: (c, s) {
-              final q = s.uri.queryParameters;
-              return scoutPage(
-                s,
-                WafRejectsScreen(
-                  projectId: s.pathParameters['projectId']!,
-                  initialPeriod: PeriodFilter.parseOptional(q) ?? const PeriodFilter.days(7),
-                  initialQuery: q['q'],
-                  initialEnvironment: q['environment'],
-                  initialAppVersion: q['appVersion'],
-                ),
-              );
-            },
+            redirect: (c, s) => _projectHubRedirect(s, 'insights', tab: 'api'),
           ),
           GoRoute(
             path: '/p/:projectId/api-hits',
-            pageBuilder: (c, s) => scoutPage(
-              s,
-              ApiHitsScreen(
-                projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parseOptional(s.uri.queryParameters),
-                initialEndpoint: s.uri.queryParameters['endpoint'],
-              ),
-            ),
+            redirect: (c, s) => _projectHubRedirect(s, 'insights', tab: 'api'),
           ),
           GoRoute(
             path: '/p/:projectId/search',
-            pageBuilder: (c, s) {
-              final q = s.uri.queryParameters;
-              return scoutPage(
-                s,
-                AdvancedSearchScreen(
-                  projectId: s.pathParameters['projectId']!,
-                  initialPeriod: PeriodFilter.parseOptional(q) ?? const PeriodFilter.days(7),
-                  initialQuery: q['q'],
-                ),
-              );
+            redirect: (c, s) {
+              final q = Map<String, String>.from(s.uri.queryParameters);
+              q['tab'] = 'events';
+              q['advanced'] = '1';
+              return Uri(
+                path: '/p/${s.pathParameters['projectId']}/activity',
+                queryParameters: q,
+              ).toString();
             },
           ),
           GoRoute(
             path: '/p/:projectId/logs',
-            pageBuilder: (c, s) => scoutPage(s, DashboardLogsScreen(projectId: s.pathParameters['projectId']!)),
+            redirect: (c, s) => _projectHubRedirect(s, 'settings', tab: 'labs'),
           ),
           GoRoute(
             path: '/p/:projectId/problems',
-            pageBuilder: (c, s) => scoutPage(s, ProblemsScreen(projectId: s.pathParameters['projectId']!)),
+            redirect: (c, s) => _projectHubRedirect(s, 'settings', tab: 'labs'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/labs',
+            redirect: (c, s) => _projectHubRedirect(s, 'settings', tab: 'labs'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/labs/logs',
+            pageBuilder: (c, s) =>
+                scoutPage(s, DashboardLogsScreen(projectId: s.pathParameters['projectId']!)),
+          ),
+          GoRoute(
+            path: '/p/:projectId/labs/problems',
+            pageBuilder: (c, s) =>
+                scoutPage(s, ProblemsScreen(projectId: s.pathParameters['projectId']!)),
           ),
           GoRoute(
             path: '/p/:projectId/reports',
+            redirect: (c, s) => _projectHubRedirect(s, 'insights', tab: 'reports'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/health-check',
+            redirect: (c, s) => _projectHubRedirect(s, 'uptime'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/health',
+            redirect: (c, s) => _projectHubRedirect(s, 'uptime'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/settings',
             pageBuilder: (c, s) => scoutPage(
               s,
-              ReportsScreen(
+              ProjectSettingsScreen(
                 projectId: s.pathParameters['projectId']!,
-                initialPeriod: PeriodFilter.parse(s.uri.queryParameters, defaultDays: 30),
+                initialTab: s.uri.queryParameters['tab'],
               ),
             ),
           ),
           GoRoute(
-            path: '/p/:projectId/health-check',
-            pageBuilder: (c, s) => scoutPage(s, HealthCheckScreen(projectId: s.pathParameters['projectId']!)),
-          ),
-          // Alias for older Slack / email links that used /health.
-          GoRoute(
-            path: '/p/:projectId/health',
-            redirect: (c, s) => '/p/${s.pathParameters['projectId']}/health-check',
-          ),
-          GoRoute(
-            path: '/p/:projectId/settings',
-            pageBuilder: (c, s) => scoutPage(s, ProjectSettingsScreen(projectId: s.pathParameters['projectId']!)),
-          ),
-          GoRoute(
             path: '/p/:projectId/notifications',
-            pageBuilder: (c, s) => scoutPage(s, ProjectNotificationsScreen(projectId: s.pathParameters['projectId']!)),
+            redirect: (c, s) => _projectHubRedirect(s, 'settings', tab: 'notifications'),
+          ),
+          // Keep direct notifications screen reachable after settings tab lands (T-11 chips use push).
+          GoRoute(
+            path: '/p/:projectId/notifications/manage',
+            pageBuilder: (c, s) =>
+                scoutPage(s, ProjectNotificationsScreen(projectId: s.pathParameters['projectId']!)),
           ),
         ],
       ),

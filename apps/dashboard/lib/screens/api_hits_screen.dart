@@ -7,11 +7,14 @@ import 'package:intl/intl.dart';
 
 import '../services/api_client.dart';
 import '../services/dashboard_log_service.dart';
+import '../services/period_state.dart';
+import '../utils/labels.dart';
 import '../theme/app_theme.dart';
 import '../utils/api_hits_report.dart';
 import '../utils/clipboard.dart';
 import '../utils/date_range.dart';
 import '../utils/download_file.dart';
+import '../utils/kpi_context.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
 import '../utils/time_zone.dart';
@@ -19,7 +22,6 @@ import '../widgets/analytics_charts.dart';
 import '../widgets/filter_bar.dart';
 import '../widgets/page_header.dart';
 import '../widgets/panel.dart';
-import '../widgets/period_picker.dart';
 import '../widgets/stat_card.dart';
 import '../widgets/trend_chart.dart';
 
@@ -48,13 +50,60 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
   Object? _error;
   late PeriodFilter _period;
   late String _endpoint;
+  bool _ignoreGlobalPeriod = false;
+
+  /// `/api-hits` only accepts calendar `from`/`to` (midnight–midnight). Presets map onto local calendar days.
+  PeriodFilter get _calendarPeriod {
+    final p = _period;
+    if (p.isCustom) return p;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    if (p.isHours) {
+      final startAt = now.subtract(Duration(hours: p.hours!));
+      final start = DateTime(startAt.year, startAt.month, startAt.day);
+      return PeriodFilter.range(start, today);
+    }
+    final span = (p.days ?? 1).clamp(1, PeriodFilter.maxCustomDays);
+    return PeriodFilter.range(today.subtract(Duration(days: span - 1)), today);
+  }
+
+  String get _rangeSubtitle {
+    final cal = _calendarPeriod;
+    final window = cal == _period
+        ? _period.displayLabel()
+        : '${_period.displayLabel()} · calendar ${cal.label()} (midnight–midnight, local)';
+    return '$window · calls per endpoint · query parameters ignored · ids grouped as :id';
+  }
 
   @override
   void initState() {
     super.initState();
-    final p = widget.initialPeriod;
-    _period = p != null && p.isCustom ? p : PeriodFilter.today();
+    _period = widget.initialPeriod ?? PeriodState.instance.period;
     _endpoint = widget.initialEndpoint?.trim() ?? '';
+    PeriodState.instance.addListener(_onGlobalPeriod);
+    if (_period != PeriodState.instance.period) {
+      _ignoreGlobalPeriod = true;
+      PeriodState.instance.setPeriod(_period);
+      _ignoreGlobalPeriod = false;
+    }
+    _load();
+  }
+
+  @override
+  void dispose() {
+    PeriodState.instance.removeListener(_onGlobalPeriod);
+    super.dispose();
+  }
+
+  void _onGlobalPeriod() {
+    if (!mounted || _ignoreGlobalPeriod) return;
+    final next = PeriodState.instance.period;
+    if (next == _period) return;
+    setState(() => _period = next);
+    context.go(Uri(
+      path: '/p/${widget.projectId}/api-hits',
+      queryParameters: _period.mergeQuery({if (_endpoint.isNotEmpty) 'endpoint': _endpoint}),
+    ).toString());
     _load();
   }
 
@@ -68,7 +117,7 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
           },
         ));
     try {
-      final data = await _api.fetchApiHits(widget.projectId, period: _period, timeZone: _timeZone, endpoint: _endpoint);
+      final data = await _api.fetchApiHits(widget.projectId, period: _calendarPeriod, timeZone: _timeZone, endpoint: _endpoint);
       if (!mounted) return;
       setState(() {
         _data = data;
@@ -96,7 +145,7 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
     } catch (_) {}
     final md = buildApiHitsMarkdown(projectName: name, data: _data);
     final slug = name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-');
-    final q = _period.toQuery();
+    final q = _calendarPeriod.toQuery();
     final file = 'api-calls-$slug-${q['from']}${q['to'] == q['from'] ? '' : '_${q['to']}'}.md';
     final saved = await downloadTextFile(file, md, mimeType: 'text/markdown');
     if (!mounted) return;
@@ -107,9 +156,8 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
     }
   }
 
-  void _apply({PeriodFilter? period, String? endpoint}) {
+  void _apply({String? endpoint}) {
     setState(() {
-      if (period != null) _period = period;
       if (endpoint != null) _endpoint = endpoint.trim();
     });
     context.go(Uri(
@@ -150,8 +198,9 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
           padding: pageInsets(context, top: pagePad(context), bottom: pagePad(context)),
           children: [
             PageHeader(
-              title: 'API hits',
-              subtitle: 'Calls per endpoint · query parameters ignored · ids grouped as :id',
+              title: Labels.apiTraffic.label,
+              subtitle: _rangeSubtitle,
+              period: _period,
               actions: [
                 FilledButton.icon(
                   onPressed: _hasData ? _exportMarkdown : null,
@@ -166,22 +215,7 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
               ],
             ),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 10,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                PeriodChip(
-                  period: _period,
-                  onTap: () => showPeriodPicker(
-                    context,
-                    current: _period,
-                    localTime: true,
-                    onSelected: (p) => _apply(period: p.isCustom ? p : PeriodFilter.today()),
-                  ),
-                ),
-                Text('12 AM – 12 AM · $zone', style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
-              ],
-            ),
+            Text('12 AM – 12 AM · $zone', style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
             if (warnings.isNotEmpty) ...[
               const SizedBox(height: 12),
               Container(
@@ -232,17 +266,19 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
                   color: AppTheme.warning,
                 ),
                 StatCard(
-                  label: 'Error rate',
+                  label: Labels.apiTrafficErrorRate.label,
                   value: hits == 0 ? '0%' : '${(errors / hits * 100).toStringAsFixed(1)}%',
                   hint: '${fmt.format(errors)} failed',
                   icon: Icons.error_outline,
                   color: AppTheme.error,
+                  tooltip: Labels.apiTrafficErrorRate.tooltip,
                 ),
                 StatCard(
-                  label: 'Expected outcomes',
+                  label: Labels.expectedResponses.label,
                   value: fmt.format(expected),
                   hint: 'Business results excluded from errors',
                   icon: Icons.check_circle_outline,
+                  tooltip: Labels.expectedResponses.tooltip,
                 ),
               ],
             ),
@@ -263,7 +299,7 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
             if (endpoints.any((e) => (e['expected'] as int? ?? 0) > 0)) ...[
               const SizedBox(height: 16),
               DashboardPanel(
-                title: 'Expected outcomes',
+                title: Labels.expectedResponses.label,
                 subtitle: 'Per route · not counted as errors',
                 child: RankList(
                   items: [
@@ -279,7 +315,7 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
             const SizedBox(height: 16),
             DashboardPanel(
               title: 'Endpoints',
-              subtitle: '${endpoints.length} endpoints · tap one to see only its hits',
+              subtitle: '${endpoints.length} endpoints · sorted by errors · tap → issues · usual error rate ≤ 2%',
               child: hits == 0
                   ? const Padding(
                       padding: EdgeInsets.symmetric(vertical: 32),
@@ -287,12 +323,109 @@ class _ApiHitsScreenState extends State<ApiHitsScreen> {
                         child: Text('No API calls in this range.', style: TextStyle(color: AppTheme.muted)),
                       ),
                     )
-                  : RankList(
-                      items: endpoints,
-                      labelOf: (e) => '${e['key']}',
-                      countOf: (e) => e['hits'] as int? ?? 0,
-                      onTap: (e) => _apply(endpoint: '${e['key']}'),
+                  : _EndpointsTable(
+                      endpoints: endpoints,
+                      onOpenIssues: (e) {
+                        final path = '${e['path'] ?? e['key']}'.trim();
+                        context.go(Uri(
+                          path: '/p/${widget.projectId}/issues',
+                          queryParameters: _period.mergeQuery({if (path.isNotEmpty) 'q': path}),
+                        ).toString());
+                      },
+                      onFilterHits: (e) => _apply(endpoint: '${e['key']}'),
                     ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EndpointsTable extends StatelessWidget {
+  const _EndpointsTable({
+    required this.endpoints,
+    required this.onOpenIssues,
+    required this.onFilterHits,
+  });
+
+  final List<Map<String, dynamic>> endpoints;
+  final void Function(Map<String, dynamic>) onOpenIssues;
+  final void Function(Map<String, dynamic>) onFilterHits;
+
+  @override
+  Widget build(BuildContext context) {
+    final fmt = NumberFormat.decimalPattern();
+    final mobile = isMobile(context);
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            children: [
+              const Expanded(flex: 4, child: Text('Endpoint', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.muted))),
+              SizedBox(width: mobile ? 48 : 64, child: const Text('Errors', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.muted))),
+              SizedBox(width: mobile ? 72 : 96, child: const Text('Error rate', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.muted))),
+              if (!mobile) const SizedBox(width: 56, child: Text('p95', textAlign: TextAlign.right, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AppTheme.muted))),
+              const SizedBox(width: 36),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        for (var i = 0; i < endpoints.length; i++) ...[
+          if (i > 0) const Divider(height: 1),
+          _row(context, endpoints[i], fmt, mobile),
+        ],
+      ],
+    );
+  }
+
+  Widget _row(BuildContext context, Map<String, dynamic> e, NumberFormat fmt, bool mobile) {
+    final hits = e['hits'] as int? ?? 0;
+    final errors = e['errors'] as int? ?? 0;
+    final rate = hits == 0 ? 0.0 : errors / hits * 100;
+    final meaning = kpiMeaning(id: 'errorRate', value: rate);
+    final p95 = e['p95Ms'] as int? ?? 0;
+    final label = '${e['key']}';
+    return InkWell(
+      onTap: () => onOpenIssues(e),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          children: [
+            Expanded(
+              flex: 4,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text('${fmt.format(hits)} hits · ${meaning.usual}', style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
+                ],
+              ),
+            ),
+            SizedBox(
+              width: mobile ? 48 : 64,
+              child: Text(fmt.format(errors), textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: meaning.color)),
+            ),
+            SizedBox(
+              width: mobile ? 72 : 96,
+              child: Text(
+                '${rate.toStringAsFixed(rate < 10 ? 1 : 0)}%',
+                textAlign: TextAlign.right,
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: meaning.color),
+              ),
+            ),
+            if (!mobile)
+              SizedBox(
+                width: 56,
+                child: Text(p95 <= 0 ? '—' : '${fmt.format(p95)}ms', textAlign: TextAlign.right, style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+              ),
+            IconButton(
+              tooltip: 'Filter hits for this endpoint',
+              visualDensity: VisualDensity.compact,
+              onPressed: () => onFilterHits(e),
+              icon: const Icon(Icons.filter_alt_outlined, size: 18, color: AppTheme.muted),
             ),
           ],
         ),

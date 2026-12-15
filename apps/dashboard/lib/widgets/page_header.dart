@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import '../utils/date_range.dart';
 import '../utils/responsive.dart';
+import '../utils/screen_load.dart';
 import 'page_placeholder.dart';
 export 'page_placeholder.dart' show PlaceholderLayout, ScoutAnimatedPlaceholder, ScoutRefreshShimmer, ScoutBootstrapView;
 import 'period_picker.dart';
@@ -51,8 +54,35 @@ class PageHeader extends StatelessWidget {
   }
 }
 
-/// Strip `Exception:` prefix from API / load failures.
-String formatLoadError(Object error) => error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+/// Short reason for the failed-load panel (status / timeout — not vague "Transport failure").
+String formatLoadError(Object error) {
+  if (error is ScreenLoadTimeout) return error.toString();
+  if (error is TimeoutException) return 'Timed out after ${screenLoadTimeout.inSeconds}s';
+  if (error is ApiException) return error.toString();
+  final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+  final status = RegExp(r'(?:API|HTTP)\s+(\d{3})').firstMatch(raw);
+  if (status != null) {
+    final code = status.group(1)!;
+    final detail = raw.replaceFirst(RegExp(r'^(?:API|HTTP)\s+\d{3}\s*[:·]?\s*'), '').trim();
+    if (detail.isEmpty || detail.toLowerCase().contains('transport')) {
+      return 'HTTP $code';
+    }
+    return 'HTTP $code · $detail';
+  }
+  if (raw.toLowerCase().contains('timeout') || raw.toLowerCase().contains('timed out')) {
+    return 'Timed out after ${screenLoadTimeout.inSeconds}s';
+  }
+  if (raw.toLowerCase().contains('socket') ||
+      raw.toLowerCase().contains('connection') ||
+      raw.toLowerCase().contains('failed host') ||
+      raw.toLowerCase().contains('network is unreachable')) {
+    return 'Network error';
+  }
+  if (raw.toLowerCase().contains('transport failure')) {
+    return 'Network error';
+  }
+  return raw.isEmpty ? 'Unknown error' : raw;
+}
 
 /// Standard loading / error / content switch for scrollable screens.
 class AsyncScreenBody extends StatelessWidget {
@@ -133,13 +163,22 @@ class ErrorPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Icon(Icons.error_outline, color: AppTheme.error, size: 40),
-        const SizedBox(height: 12),
-        Text(message, textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.muted)),
-        const SizedBox(height: 16),
-        FilledButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh), label: const Text('Retry')),
-      ]),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.error_outline, color: AppTheme.error, size: 40),
+          const SizedBox(height: 12),
+          const Text(
+            "Couldn't load this page",
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Text(message, textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.muted)),
+          const SizedBox(height: 16),
+          FilledButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh), label: const Text('Retry')),
+        ]),
+      ),
     );
   }
 }

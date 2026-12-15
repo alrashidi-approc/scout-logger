@@ -111,7 +111,7 @@ class PeriodChip extends StatelessWidget {
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           const Icon(Icons.calendar_today, size: 12, color: AppTheme.primary),
           const SizedBox(width: 6),
-          Text(period.label(), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.primary)),
+          Text(period.displayLabel(), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.primary)),
           if (onTap != null) ...[const SizedBox(width: 4), Icon(Icons.expand_more, size: 14, color: AppTheme.primary.withValues(alpha: 0.8))],
         ]),
       ),

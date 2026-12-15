@@ -46,4 +46,16 @@ void main() {
     expect(issueSinceVisit(issue('d', regressed: old), visit), isFalse);
     expect(issueSinceVisit(issue('e', first: recent), null), isFalse);
   });
+
+  test('needsAttentionGroups maps triage buckets and sorts by impact', () {
+    final g = needsAttentionGroups([
+      {...issue('wait'), 'affectedUsers': 1, 'eventCount': 1},
+      {...issue('spike', spike: true), 'affectedUsers': 50, 'eventCount': 100},
+      {...issue('new', first: recent), 'affectedUsers': 2, 'eventCount': 3},
+      {...issue('reg', regressed: recent), 'affectedUsers': 10, 'eventCount': 10},
+    ], since: since);
+    expect(g.newSinceRelease.map((i) => i['id']), ['new']);
+    expect(g.gettingWorse.map((i) => i['id']), ['spike', 'reg']);
+    expect(g.alsoOpen.map((i) => i['id']), ['wait']);
+  });
 }

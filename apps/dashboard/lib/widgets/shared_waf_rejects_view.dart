@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../utils/labels.dart';
 import '../theme/app_theme.dart';
 import '../utils/responsive.dart';
 import 'event_card.dart';
@@ -44,7 +45,7 @@ class SharedWafRejectsView extends StatelessWidget {
     return ListView(
       padding: pageInsets(context, top: pagePad(context), bottom: pagePad(context)),
       children: [
-        PageHeader(title: 'WAF rejects', subtitle: _subtitle),
+        PageHeader(title: Labels.blockedRequestsWaf.label, subtitle: _subtitle),
         Text(projectName, style: const TextStyle(fontSize: 13, color: AppTheme.muted)),
         const SizedBox(height: 16),
         if (events.isEmpty)

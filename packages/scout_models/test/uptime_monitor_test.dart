@@ -123,6 +123,45 @@ void main() {
     expect(cfg.targets[1].expectedReachability, kUptimeReachabilityPublic);
   });
 
+  test('learnUptimeGeoRestricted marks public targets after probe_unreachable', () {
+    const target = UptimeTarget(url: 'https://mobileserver.epa.gov.kw');
+    final learned = learnUptimeGeoRestricted(target, status: kUptimeStatusProbeUnreachable);
+    expect(learned.expectedReachability, kUptimeReachabilityGeoRestricted);
+    expect(learned.note, contains('Learned'));
+    expect(learnUptimeGeoRestricted(target, status: 'down').expectedReachability, kUptimeReachabilityPublic);
+  });
+
+  test('uptimeHomeBadge maps last status to All up / Down / Expected', () {
+    expect(
+      uptimeHomeBadge(const UptimeMonitorConfig(enabled: false, targets: [
+        UptimeTarget(url: 'https://a.example.com', lastStatus: 'ok'),
+      ])),
+      isNull,
+    );
+    expect(
+      uptimeHomeBadge(const UptimeMonitorConfig(enabled: true, targets: [
+        UptimeTarget(url: 'https://a.example.com', lastStatus: 'ok'),
+      ]))?.label,
+      kUptimeHomeBadgeAllUp,
+    );
+    expect(
+      uptimeHomeBadge(const UptimeMonitorConfig(enabled: true, targets: [
+        UptimeTarget(url: 'https://a.example.com', lastStatus: 'down'),
+      ]))?.label,
+      kUptimeHomeBadgeDown,
+    );
+    expect(
+      uptimeHomeBadge(const UptimeMonitorConfig(enabled: true, targets: [
+        UptimeTarget(
+          url: 'https://mobileserver.epa.gov.kw',
+          lastStatus: kUptimeStatusProbeUnreachable,
+          expectedReachability: kUptimeReachabilityGeoRestricted,
+        ),
+      ]))?.label,
+      kUptimeHomeBadgeExpected,
+    );
+  });
+
   test('probe_unreachable is not an alert and is not an outage', () {
     expect(uptimeShouldAlert(previousStatus: 'confirming', newStatus: kUptimeStatusProbeUnreachable), isFalse);
     expect(uptimeShouldAlert(previousStatus: 'ok', newStatus: kUptimeStatusProbeUnreachable), isFalse);
@@ -142,7 +181,7 @@ void main() {
       ),
     ];
     expect(collapseUptimeOutages(samples), isEmpty);
-    expect(uptimeStatusLabel(kUptimeStatusProbeUnreachable), contains('Unreachable from probe region'));
+    expect(uptimeStatusLabel(kUptimeStatusProbeUnreachable), 'Expected (region)');
   });
 
   test('timeout + device successes stay probe-unreachable; no successes go down', () {

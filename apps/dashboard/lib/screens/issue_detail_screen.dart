@@ -8,7 +8,9 @@ import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
 import '../widgets/event_card.dart';
 import '../widgets/level_badge.dart';
+import '../utils/id_mask.dart';
 import '../utils/issue_view.dart';
+import '../utils/labels.dart';
 import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/share_link.dart';
@@ -17,6 +19,8 @@ import '../widgets/similar_issues_panel.dart';
 import '../widgets/smart_summary_card.dart';
 import '../utils/screen_load.dart';
 import '../utils/smart_issue_summary.dart';
+import '../utils/user_identity.dart';
+import '../widgets/affected_users_panel.dart';
 import '../widgets/page_header.dart';
 
 class IssueDetailScreen extends StatefulWidget {
@@ -268,6 +272,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
   Widget _buildContent(BuildContext context) {
     final issue = _issue!;
     final events = jsonListMaps(issue['events']);
+    final affected = affectedUsersFromEvents(events);
     final geo = jsonListMaps(issue['geoBreakdown']);
     final devices = jsonListMaps(issue['deviceBreakdown']);
     final status = issue['status'] as String? ?? 'open';
@@ -289,7 +294,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(issue['title'] as String? ?? 'Issue', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+              Text(maskUrlOrPath(issue['title'] as String? ?? 'Issue'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
               const SizedBox(height: 8),
               Text(
                 '${issue['eventCount']} events · ${issue['affectedUsers'] ?? 0} logged-in · ${issue['status']}',
@@ -302,28 +307,50 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
                 ),
             ]),
           ),
+          if (!shared)
+            PopupMenuButton<String>(
+              tooltip: 'More',
+              icon: const Icon(Icons.more_horiz),
+              onSelected: (value) {
+                switch (value) {
+                  case 'share':
+                    _share();
+                  case 'notify':
+                    showNotifyTeamSheet(
+                      context,
+                      projectId: widget.projectId,
+                      resourceType: 'issue',
+                      resourceId: widget.issueId,
+                    );
+                }
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: 'share',
+                  enabled: !_sharing,
+                  child: Row(children: [
+                    _sharing
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.link, size: 18),
+                    const SizedBox(width: 12),
+                    Text(_sharing ? 'Sharing…' : 'Share link'),
+                  ]),
+                ),
+                const PopupMenuItem(
+                  value: 'notify',
+                  child: Row(children: [
+                    Icon(Icons.campaign_outlined, size: 18),
+                    SizedBox(width: 12),
+                    Text('Notify team'),
+                  ]),
+                ),
+              ],
+            ),
           IconButton(onPressed: shared ? null : _load, icon: const Icon(Icons.refresh)),
         ]),
         if (!shared) ...[
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
-            OutlinedButton.icon(
-              onPressed: _sharing ? null : _share,
-              icon: _sharing
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.link, size: 18),
-              label: const Text('Share link'),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => showNotifyTeamSheet(
-                context,
-                projectId: widget.projectId,
-                resourceType: 'issue',
-                resourceId: widget.issueId,
-              ),
-              icon: const Icon(Icons.campaign_outlined, size: 18),
-              label: const Text('Notify team'),
-            ),
             if (status == 'open') ...[
               FilledButton.icon(
                 onPressed: _updating ? null : () => _setStatus('resolved'),
@@ -357,109 +384,190 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
           ]),
         ],
         const SizedBox(height: 24),
-        Wrap(
-          spacing: 14,
-          runSpacing: 14,
-          children: [
-            _statTile('Events', '${issue['eventCount']}', Icons.repeat),
-            _statTile('Logged-in', '${issue['affectedUsers'] ?? 0}', Icons.people_outline),
-            _statTile('Country', issue['topCountry'] as String? ?? '—', Icons.public),
-            _statTile('Status', issue['status'] as String? ?? 'open', Icons.flag_outlined),
-          ],
-        ),
-        if (issue['routeHealth'] is Map) ...[
-          const SizedBox(height: 20),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.health_and_safety_outlined),
-              title: Text('Route health: ${(issue['routeHealth'] as Map)['verdict'] ?? 'isolated'}'),
-              subtitle: Text(
-                '${(issue['routeHealth'] as Map)['installs'] ?? 0} installs · ${(issue['routeHealth'] as Map)['failures'] ?? 0} failures',
-              ),
-            ),
-          ),
-        ],
-        if (issue['networkBreakdown'] is Map) ...[
+        _whatHappened(issue, events),
+        if (issue['networkBreakdown'] is Map &&
+            _breakdownHasRows(Map<String, dynamic>.from(issue['networkBreakdown'] as Map))) ...[
           const SizedBox(height: 20),
           _networkBreakdownCard(Map<String, dynamic>.from(issue['networkBreakdown'] as Map)),
         ],
-        if (_signalsCard(issue) case final card?) ...[
+        if (affected.isNotEmpty) ...[
           const SizedBox(height: 20),
-          card,
+          AffectedUsersPanel(
+            projectId: widget.projectId,
+            users: affected,
+            totalCount: (issue['affectedUsers'] as num?)?.toInt(),
+            shared: shared,
+          ),
         ],
-        const SizedBox(height: 20),
-        SmartSummaryCard(summary: SmartIssueSummary.fromIssue(issue, events)),
-        if (issue['insights'] is Map) ...[
+        if (events.isNotEmpty) ...[
           const SizedBox(height: 20),
-          if (_insightsReady)
-            _insightsCard(Map<String, dynamic>.from(issue['insights'] as Map))
-          else
-            const SizedBox(height: 72, child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
+          const Text('Latest event', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          const SizedBox(height: 12),
+          EventCard(
+            event: events.first,
+            onTap: shared ? null : () => context.push('/p/${widget.projectId}/events/${events.first['id']}'),
+          ),
+        ],
+        if (events.length > 1) ...[
+          const SizedBox(height: 20),
+          const Text('Events', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          const SizedBox(height: 12),
+          ...events.skip(1).map((e) => EventCard(
+                event: e,
+                onTap: shared ? null : () => context.push('/p/${widget.projectId}/events/${e['id']}'),
+              )),
         ],
         if (!shared) ...[
           const SizedBox(height: 20),
-          _assigneeCard(issue),
-          const SizedBox(height: 20),
-          _notesCard(issue),
+          Card(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _assigneeCard(issue, embedded: true),
+              const Divider(height: 1),
+              _notesCard(issue, embedded: true),
+            ]),
+          ),
           const SizedBox(height: 20),
           SimilarIssuesPanel(
             load: () => _api.fetchSimilarIssues(widget.projectId, widget.issueId),
             onOpen: (i) => context.push('/p/${widget.projectId}/issues/${i['id']}'),
           ),
         ],
+        if (issue['insights'] is Map) ...[
+          const SizedBox(height: 20),
+          _collapsedCard(
+            title: 'Insights',
+            child: _insightsReady
+                ? _insightsCard(Map<String, dynamic>.from(issue['insights'] as Map))
+                : const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                  ),
+          ),
+        ],
         if (devices.isNotEmpty) ...[
           const SizedBox(height: 20),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Affected devices', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                const SizedBox(height: 4),
-                const Text('Tap a device to see its error events', style: TextStyle(fontSize: 12, color: AppTheme.muted)),
-                const SizedBox(height: 12),
-                Wrap(spacing: 8, runSpacing: 8, children: devices.map((d) {
-                  final installs = d['installs'] as int? ?? 0;
-                  final label = installs > 0 ? '${d['device']} · $installs devices · ${d['count']} ev' : '${d['device']} · ${d['count']} ev';
-                  return ActionChip(
-                    avatar: const Icon(Icons.phone_android_outlined, size: 16),
-                    label: Text(label, style: const TextStyle(fontSize: 12)),
-                    onPressed: shared
-                        ? null
-                        : () => context.go(Uri(
-                              path: '/p/${widget.projectId}/events',
-                              queryParameters: {'device': '${d['device']}', 'type': 'errors'},
-                            ).toString()),
-                  );
-                }).toList()),
-              ]),
-            ),
+          _collapsedCard(
+            title: 'Affected devices',
+            subtitle: 'Tap a device to see its error events',
+            child: Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final d in devices)
+                ActionChip(
+                  avatar: const Icon(Icons.phone_android_outlined, size: 16),
+                  label: Text(
+                    (d['installs'] as int? ?? 0) > 0
+                        ? '${d['device']} · ${d['installs']} devices · ${d['count']} ev'
+                        : '${d['device']} · ${d['count']} ev',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  onPressed: shared
+                      ? null
+                      : () => context.go(Uri(
+                            path: '/p/${widget.projectId}/events',
+                            queryParameters: {'device': '${d['device']}', 'type': 'errors'},
+                          ).toString()),
+                ),
+            ]),
           ),
         ],
         if (geo.isNotEmpty) ...[
           const SizedBox(height: 20),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Affected countries', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                const SizedBox(height: 12),
-                Wrap(spacing: 8, runSpacing: 8, children: geo.map((g) => Chip(
-                      avatar: CircleAvatar(child: Text('${g['country']}', style: const TextStyle(fontSize: 10))),
-                      label: Text('${g['count']} events'),
-                    )).toList()),
-              ]),
-            ),
+          _collapsedCard(
+            title: 'Affected countries',
+            child: Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final g in geo)
+                Chip(
+                  avatar: CircleAvatar(child: Text('${g['country']}', style: const TextStyle(fontSize: 10))),
+                  label: Text('${g['count']} events'),
+                ),
+            ]),
           ),
         ],
-        const SizedBox(height: 20),
-        const Text('Recent events', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-        const SizedBox(height: 12),
-        ...events.map((e) => EventCard(
-              event: e,
-              onTap: shared ? null : () => context.push('/p/${widget.projectId}/events/${e['id']}'),
-            )),
       ],
     );
+  }
+
+  Widget _whatHappened(Map<String, dynamic> issue, List<Map<String, dynamic>> events) {
+    final summary = SmartIssueSummary.fromIssue(issue, events);
+    final triage = _triageSection(issue);
+    final route = issue['routeHealth'] is Map ? Map<String, dynamic>.from(issue['routeHealth'] as Map) : null;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('What happened', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            _statChip('Events', '${issue['eventCount']}', Icons.repeat),
+            _statChip(Labels.usersAffected.label, '${issue['affectedUsers'] ?? 0}', Icons.people_outline),
+            _statChip('Country', issue['topCountry'] as String? ?? '—', Icons.public),
+            _statChip('Status', issue['status'] as String? ?? 'open', Icons.flag_outlined),
+          ]),
+          if (route != null) ...[
+            const SizedBox(height: 16),
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Icon(Icons.health_and_safety_outlined, size: 18, color: AppTheme.muted),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(Labels.routeHealthTitle(route), style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                  Text(
+                    '${route['installs'] ?? 0} installs · ${route['failures'] ?? 0} failures',
+                    style: const TextStyle(fontSize: 12, color: AppTheme.muted),
+                  ),
+                ]),
+              ),
+            ]),
+          ],
+          if (triage != null) ...[
+            const SizedBox(height: 16),
+            const Divider(height: 1),
+            const SizedBox(height: 12),
+            triage,
+          ],
+          if (summary.isRuleSpecific) ...[
+            const SizedBox(height: 16),
+            const Divider(height: 1),
+            const SizedBox(height: 12),
+            SmartSummaryCard(summary: summary, embedded: true),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  Widget _collapsedCard({required String title, String? subtitle, required Widget child}) => Card(
+        clipBehavior: Clip.antiAlias,
+        child: ExpansionTile(
+          title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          subtitle: subtitle == null ? null : Text(subtitle, style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+          childrenPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          children: [child],
+        ),
+      );
+
+  Widget _statChip(String label, String value, IconData icon) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: AppTheme.panelElevated,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: AppTheme.border),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 16, color: AppTheme.muted),
+          const SizedBox(width: 8),
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(label, style: const TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w600)),
+            Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+          ]),
+        ]),
+      );
+
+  bool _breakdownHasRows(Map<String, dynamic> breakdown) {
+    for (final key in ['kinds', 'statuses', 'connectivity', 'countries']) {
+      final rows = breakdown[key];
+      if (rows is List && rows.isNotEmpty) return true;
+    }
+    return false;
   }
 
   String _memberLabel(Map<String, dynamic> m) {
@@ -492,7 +600,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Network breakdown', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          const Text('Network details', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
           const SizedBox(height: 12),
           group('Failure kinds', breakdown['kinds']),
           group('Status codes', breakdown['statuses']),
@@ -503,7 +611,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     );
   }
 
-  Widget _assigneeCard(Map<String, dynamic> issue) {
+  Widget _assigneeCard(Map<String, dynamic> issue, {bool embedded = false}) {
     final current = issue['assigneeUserId'] as String?;
     final hasCurrent = current != null && _members.any((m) => m['userId'] == current);
     final suggested = issue['suggestedAssignee'] as String?;
@@ -512,8 +620,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
         : _members
             .where((m) => m['userId'] == suggested || '${m['email']}'.toLowerCase() == suggested.toLowerCase())
             .firstOrNull?['userId'] as String?;
-    return Card(
-      child: Padding(
+    final body = Padding(
         padding: const EdgeInsets.all(20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
@@ -544,14 +651,14 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
                 TextButton(onPressed: _updating ? null : () => _assign(suggestedId), child: const Text('Assign')),
             ]),
         ]),
-      ),
-    );
+      );
+    if (embedded) return body;
+    return Card(child: body);
   }
 
-  Widget _notesCard(Map<String, dynamic> issue) {
+  Widget _notesCard(Map<String, dynamic> issue, {bool embedded = false}) {
     final notes = (issue['notes'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
-    return Card(
-      child: Padding(
+    final body = Padding(
         padding: const EdgeInsets.all(20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Notes', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
@@ -586,8 +693,9 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
             ),
           ]),
         ]),
-      ),
     );
+    if (embedded) return body;
+    return Card(child: body);
   }
 
   String _noteTime(String? iso) {
@@ -607,10 +715,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     final culprit = insights['culprit'] as String?;
     final correlations = (insights['correlations'] as List?)?.cast<Map>() ?? const [];
     final color = _sevColor(severity);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             const Icon(Icons.auto_awesome, size: 18, color: AppTheme.muted),
             const SizedBox(width: 8),
@@ -635,7 +740,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
               width: double.infinity,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(color: AppTheme.muted.withValues(alpha: 0.08), borderRadius: BorderRadius.circular(8)),
-              child: Text(culprit, style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+              child: Text(maskUrlOrPath(culprit), style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
             ),
           ],
           if (correlations.isNotEmpty) ...[
@@ -651,13 +756,11 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
                 ),
             ]),
           ],
-        ]),
-      ),
-    );
+    ]);
   }
 
   /// Server triage signals (priority, spike, noise, first release, diagnosis brief); null when none are set.
-  Widget? _signalsCard(Map<String, dynamic> issue) {
+  Widget? _triageSection(Map<String, dynamic> issue) {
     final priority = issue['priority'] as int?;
     final reasons = (issue['priorityReasons'] as List?)?.cast<String>() ?? const [];
     final spikeAt = DateTime.tryParse(issue['spikeAt'] as String? ?? '');
@@ -671,7 +774,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     final rows = <(String, String)>[
       if (autoReason != null)
         ('Auto status', [autoReason, if (autoAt != null) DateFormat.yMMMd().add_jm().format(autoAt.toLocal())].join(' · ')),
-      if (culprit != null) ('Culprit', culprit),
+      if (culprit != null) (Labels.whereItHappens.label, maskUrlOrPath(culprit)),
       if (spikeAt != null) ('Spike', DateFormat.yMMMd().add_jm().format(spikeAt.toLocal())),
       if (noise != null) ('Noise', noise.replaceAll('_', ' ')),
       if (release != null) ('First release', release),
@@ -679,10 +782,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
       if (cause != null) ('Likely cause', cause),
     ];
     if (priority == null && rows.isEmpty) return null;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             const Icon(Icons.low_priority, size: 18, color: AppTheme.muted),
             const SizedBox(width: 8),
@@ -701,22 +801,6 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
             Text(label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
             SelectableText(value, style: const TextStyle(fontSize: 13)),
           ],
-        ]),
-      ),
-    );
+    ]);
   }
-
-  Widget _statTile(String label, String value, IconData icon) => Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, size: 18, color: AppTheme.muted),
-            const SizedBox(width: 10),
-            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(label, style: const TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w600)),
-              Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-            ]),
-          ]),
-        ),
-      );
 }

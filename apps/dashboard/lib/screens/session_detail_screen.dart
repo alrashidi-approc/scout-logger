@@ -12,6 +12,8 @@ import '../utils/friction_view.dart';
 import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
+import '../utils/user_identity.dart';
+import '../widgets/affected_users_panel.dart';
 import '../widgets/page_header.dart';
 
 class SessionDetailScreen extends StatefulWidget {
@@ -109,6 +111,19 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     final lastSeen = DateTime.tryParse(s['lastSeenAt'] as String? ?? '');
     final pid = widget.projectId;
     final isActive = s['isActive'] == true || s['endedAt'] == null;
+    final sessionUserId = s['userId']?.toString();
+    var affected = affectedUsersFromEvents(events);
+    if (affected.isEmpty && sessionUserId != null && sessionUserId.isNotEmpty && sessionUserId != 'anonymous') {
+      affected = [
+        {
+          'userId': sessionUserId,
+          'displayName': s['displayName']?.toString(),
+          'email': s['email']?.toString(),
+          'username': s['username']?.toString(),
+          'phone': s['phone']?.toString(),
+        },
+      ];
+    }
 
     return RefreshIndicator(
       onRefresh: _load,
@@ -133,7 +148,12 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                 runSpacing: 12,
                 children: [
                   _meta('Duration', _fmtDur(s['durationMs'])),
-                  _meta('User', s['userId']?.toString() ?? 'anonymous'),
+                  _meta(
+                    'User',
+                    sessionUserId == null || sessionUserId.isEmpty
+                        ? 'anonymous'
+                        : maskUserLabel(userId: sessionUserId),
+                  ),
                   _meta('Started', started != null ? DateFormat.Hms().format(started.toLocal()) : '—'),
                   _meta('Ended', ended != null ? DateFormat.Hms().format(ended.toLocal()) : 'still open'),
                   if (isActive && lastSeen != null)
@@ -144,6 +164,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
               ),
             ),
           ),
+          if (affected.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            AffectedUsersPanel(projectId: pid, users: affected),
+          ],
           if (friction.isNotEmpty) ...[
             const SizedBox(height: 16),
             Card(

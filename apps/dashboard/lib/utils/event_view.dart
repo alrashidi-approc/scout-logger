@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:scout_models/scout_models.dart';
 
 import 'geo_source.dart';
+import 'id_mask.dart';
 import 'product_readable.dart';
 
 Map<String, dynamic> asMap(dynamic v) => v is Map ? Map<String, dynamic>.from(v) : {};
@@ -25,9 +26,16 @@ class EventView {
   }
   Map<String, dynamic> get screen => asMap(payload['screen']);
   Map<String, dynamic> get network => asMap(payload['network']);
-  Map<String, dynamic> get networkReadable => network.isEmpty ? {} : networkReadableFrom(network);
+  /// Unmasked network-readable (owner "Show raw" / diagnostics).
+  Map<String, dynamic> get networkReadableRaw =>
+      network.isEmpty ? {} : networkReadableFrom(network);
+
+  /// Display-safe network-readable (identifiers masked).
+  Map<String, dynamic> get networkReadable =>
+      network.isEmpty ? {} : maskNetworkReadable(networkReadableRaw);
+
   String get networkOutcome => str(networkReadable['faultLabel']) ?? str(networkReadable['outcomeLabel']) ?? '—';
-  NetworkFaultInfo? get networkFault => NetworkFaultInfo.fromJson(networkReadable['fault']);
+  NetworkFaultInfo? get networkFault => NetworkFaultInfo.fromJson(networkReadableRaw['fault']);
   Map<String, dynamic> get custom => asMap(payload['custom']);
   Map<String, dynamic> get diagnosis => asMap(payload['diagnosis']);
   bool get hasDiagnosis {
@@ -134,6 +142,7 @@ class EventView {
   String get installId => str(event['installId']) ?? installIdFromPayload(payload) ?? '—';
   bool get isGuestUser => isGuestAppUser(userId: userId == '—' ? null : userId, installId: installId == '—' ? null : installId);
   String get sessionId => str(user['sessionId']) ?? str(event['sessionId']) ?? '—';
+  String get deviceName => str(device['deviceName']) ?? str(device['name']) ?? '—';
   String get route => str(screen['currentRoute']) ?? str(payload['route']) ?? str(payload['screen']) ?? '—';
   String get country {
     final name = str(geo['countryName']);
@@ -263,7 +272,7 @@ class EventView {
       payload['summary'] is Map ? Map<String, dynamic>.from(payload['summary'] as Map) : {};
 
   List<DetailField> screenFields() => [
-        DetailField('Current screen', route, highlight: true),
+        DetailField('Current screen', route == '—' ? route : maskIdentifiers(route), highlight: true),
         if (screen['currentScreenMs'] != null) DetailField('Time on screen', '${screen['currentScreenMs']} ms'),
         DetailField('Level', level.toUpperCase(), highlight: true),
         if (category.isNotEmpty) DetailField('Category', category, highlight: true),
@@ -298,7 +307,7 @@ class EventView {
     final responseText = _networkResponseText();
     return [
       if (method.isNotEmpty) DetailField('Method', method, highlight: true),
-      if (url.isNotEmpty) DetailField('URL / path', url, mono: true, highlight: true),
+      if (url.isNotEmpty) DetailField('URL / path', maskIdentifiers(url), mono: true, highlight: true),
       if (statusCode.isNotEmpty) DetailField('Status code', statusCode, highlight: true),
       if (!hasResponse && type == 'network') DetailField('Response', 'No response received', highlight: true),
       if (network['errorType'] != null) DetailField('Error type', str(network['errorType'])!, highlight: true),
@@ -308,7 +317,7 @@ class EventView {
       if (network['slow'] == true)
         DetailField('Slow request', 'Yes (≥ ${network['slowThresholdMs'] ?? '—'} ms)', highlight: true),
       if (network['traceId'] != null) DetailField('Trace ID', str(network['traceId'])!, mono: true),
-      if (network['curl'] != null) DetailField('cURL', str(network['curl'])!, mono: true),
+      if (network['curl'] != null) DetailField('cURL', maskIdentifiers(str(network['curl'])!), mono: true),
     ];
   }
 
@@ -384,7 +393,7 @@ class EventView {
         if (hasDiagnosis && diagnosisSummary.isNotEmpty) 'Diagnosis: $diagnosisSummary',
         'Level: ${level.toUpperCase()}${category.isNotEmpty ? ' · $category' : ''}',
         if (environment != '—') 'Environment: $environment',
-        if (route != '—') 'User was on screen: $route',
+        if (route != '—') 'User was on screen: ${maskIdentifiers(route)}',
         if (breadcrumbs.isNotEmpty) 'Screen trail: ${breadcrumbs.length} steps',
         if (breadcrumbsMissingNavType)
           'Note: navigation type (push/pop/…) not recorded — update scout_logger_plus screenTrail',
@@ -463,6 +472,6 @@ String bugReport(EventView v, String projectId) {
     buf.writeln();
   }
   buf.writeln('## Payload');
-  buf.writeln(prettyJson(v.payload));
+  buf.writeln(maskIdentifiers(prettyJson(v.payload)));
   return buf.toString();
 }

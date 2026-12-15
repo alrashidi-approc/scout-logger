@@ -936,6 +936,9 @@ class _NetworkProbePanel extends StatelessWidget {
               final status = p['status'] as String? ?? 'fail';
               final mapped = status == 'ok' || status == 'timeout' || status == 'probe_unreachable' ? status : 'fail';
               final color = HealthCheckReportCard.statusColor(mapped);
+              final detail = status == 'probe_unreachable'
+                  ? kUptimeProbeUnreachableLabel
+                  : (p['detail'] as String? ?? '');
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
@@ -950,7 +953,7 @@ class _NetworkProbePanel extends StatelessWidget {
                           Text(p['host'] as String? ?? '—', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
                           if (p['resolvedIps'] != null)
                             Text('DNS: ${p['resolvedIps']}', style: const TextStyle(fontSize: 10, color: AppTheme.muted, fontFamily: 'monospace')),
-                          Text(p['detail'] as String? ?? '', style: const TextStyle(fontSize: 11)),
+                          Text(detail, style: const TextStyle(fontSize: 11)),
                           if (p['sampleUrl'] != null)
                             SelectableText(p['sampleUrl'] as String, style: const TextStyle(fontSize: 10, color: AppTheme.muted)),
                         ],

@@ -2017,7 +2017,8 @@ class AnalyticsStore {
     final params = {'pid': projectId, 'since': since, 'until': until, 'method': filter?.method, 'path': filter?.path};
     final hits = '''
       WITH filtered AS (
-        SELECT device_hour, method, route AS path, calls, success, errors, expected
+        SELECT device_hour, method, route AS path, calls, success, errors, expected,
+               lat_lt100, lat_lt300, lat_lt1000, lat_lt3000, lat_gte3000
         FROM rollup_route_hour
         WHERE project_id = @pid
           AND device_hour >= date_trunc('hour', @since::timestamptz)
@@ -2032,8 +2033,10 @@ class AnalyticsStore {
     final endpointRows = await conn.execute(
       Sql.named('''
         $hits
-        SELECT method, path, SUM(calls)::int, SUM(success)::int, SUM(errors)::int, SUM(expected)::int
-        FROM filtered GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT 100
+        SELECT method, path, SUM(calls)::int, SUM(success)::int, SUM(errors)::int, SUM(expected)::int,
+               SUM(lat_lt100)::int, SUM(lat_lt300)::int, SUM(lat_lt1000)::int,
+               SUM(lat_lt3000)::int, SUM(lat_gte3000)::int
+        FROM filtered GROUP BY 1, 2 ORDER BY 5 DESC, 3 DESC, 2 LIMIT 100
       '''),
       parameters: params,
     );
@@ -2105,6 +2108,13 @@ class AnalyticsStore {
             'success': r[3],
             'errors': r[4],
             'expected': r[5],
+            'p95Ms': _routeHistogramP95(
+              lt100: r[6] as int? ?? 0,
+              lt300: r[7] as int? ?? 0,
+              lt1000: r[8] as int? ?? 0,
+              lt3000: r[9] as int? ?? 0,
+              gte3000: r[10] as int? ?? 0,
+            ),
           },
       ],
       'series': series,
@@ -2143,7 +2153,8 @@ class AnalyticsStore {
     final hits = '''
       WITH hits AS (
         SELECT occurred_at, ${sqlIsSuccessEvent()} AS ok, ${sqlIsErrorEvent()} AS err, $expectedSql AS exp,
-               $sqlApiEndpointMethod AS method, ${promoted ? "COALESCE(NULLIF(route, ''), $sqlApiEndpointPath)" : sqlApiEndpointPath} AS path
+               $sqlApiEndpointMethod AS method, ${promoted ? "COALESCE(NULLIF(route, ''), $sqlApiEndpointPath)" : sqlApiEndpointPath} AS path,
+               NULLIF((payload->'network'->>'durationMs')::int, 0) AS duration_ms
         FROM events
         WHERE project_id = @pid AND type = 'network'
           AND occurred_at >= @since::timestamptz AND occurred_at < @until::timestamptz
@@ -2160,8 +2171,9 @@ class AnalyticsStore {
       Sql.named('''
         $hits
         SELECT method, path, COUNT(*)::int, COUNT(*) FILTER (WHERE ok)::int, COUNT(*) FILTER (WHERE err)::int,
-               COUNT(*) FILTER (WHERE exp)::int
-        FROM filtered GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT 100
+               COUNT(*) FILTER (WHERE exp)::int,
+               COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL), 0)::int
+        FROM filtered GROUP BY 1, 2 ORDER BY 5 DESC, 3 DESC, 2 LIMIT 100
       '''),
       parameters: params,
     );
@@ -2236,9 +2248,28 @@ class AnalyticsStore {
             'success': r[3],
             'errors': r[4],
             'expected': r[5],
+            'p95Ms': r[6] as int? ?? 0,
           },
       ],
       'series': series,
     };
   }
+}
+
+int _routeHistogramP95({
+  required int lt100,
+  required int lt300,
+  required int lt1000,
+  required int lt3000,
+  required int gte3000,
+}) {
+  final total = lt100 + lt300 + lt1000 + lt3000 + gte3000;
+  if (total <= 0) return 0;
+  final need = (total * 0.95).ceil();
+  var seen = 0;
+  for (final bucket in [(lt100, 100), (lt300, 300), (lt1000, 1000), (lt3000, 3000), (gte3000, 5000)]) {
+    seen += bucket.$1;
+    if (seen >= need) return bucket.$2;
+  }
+  return 5000;
 }

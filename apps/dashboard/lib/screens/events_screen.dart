@@ -8,11 +8,13 @@ import '../widgets/event_group_card.dart';
 import '../widgets/route_link.dart';
 import '../widgets/filter_bar.dart';
 import '../theme/app_theme.dart';
+import '../services/period_state.dart';
 import '../utils/project_list_filters.dart';
+import '../utils/ui_visibility.dart';
 import '../widgets/page_header.dart';
 import '../utils/date_range.dart';
+import '../utils/labels.dart';
 import '../utils/responsive.dart';
-import '../widgets/period_picker.dart';
 
 class EventsScreen extends StatefulWidget {
   const EventsScreen({
@@ -21,7 +23,7 @@ class EventsScreen extends StatefulWidget {
     this.initialType,
     this.initialLevel,
     this.initialCategory,
-    this.initialPeriod = const PeriodFilter.days(30),
+    this.initialPeriod = PeriodState.defaultPeriod,
     this.initialQuery,
     this.initialCountry,
     this.initialEnvironment,
@@ -92,8 +94,10 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       );
 
   static const _levelOptions = [null, 'error', 'info', 'warning', 'success'];
-  static const _kindOptions = [null, 'errors', 'error', 'crash', 'network', 'session', 'log', 'span'];
+  static const _kindOptions = [null, 'errors', 'crash', 'network', 'session', 'log', 'span'];
   static const _categoryOptions = [null, 'network', 'system', 'crashing', 'logic', 'ui'];
+
+  bool _ignoreGlobalPeriod = false;
 
   @override
   void initState() {
@@ -114,7 +118,37 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     };
     _groupKey = widget.initialGroupKey;
     _scroll.addListener(_onScroll);
+    PeriodState.instance.addListener(_onGlobalPeriod);
+    if (period != PeriodState.instance.period) {
+      _ignoreGlobalPeriod = true;
+      PeriodState.instance.setPeriod(period);
+      _ignoreGlobalPeriod = false;
+    }
     if (!_restore()) _load();
+  }
+
+  @override
+  void dispose() {
+    PeriodState.instance.removeListener(_onGlobalPeriod);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onGlobalPeriod() {
+    if (!mounted || _ignoreGlobalPeriod) return;
+    final next = PeriodState.instance.period;
+    if (next == period) return;
+    setState(() {
+      period = next;
+      _offset = 0;
+      _cursor = null;
+    });
+    _syncUrl();
+    if (_restore()) {
+      setState(() {});
+    } else {
+      _load();
+    }
   }
 
   void _onScroll() {
@@ -147,12 +181,6 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       'hasMore': _hasMore,
       ...facetCache,
     });
-  }
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
   }
 
   void _syncUrl() {
@@ -250,7 +278,6 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     bool setLevel = false,
     String? category,
     bool setCategory = false,
-    PeriodFilter? period,
     String? search,
     String? country,
     bool clearCountry = false,
@@ -271,7 +298,6 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       if (setKind) _kindFilter = kind;
       if (setLevel) _levelFilter = level;
       if (setCategory) _categoryFilter = category;
-      if (period != null) this.period = period;
       if (search != null) this.search = search;
       if (country != null) _country = country;
       if (clearCountry) _country = null;
@@ -302,7 +328,7 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
   }
 
   String _filterSummary() {
-    final parts = <String>[period.label()];
+    final parts = <String>[period.displayLabel()];
     parts.add(switch (_groupKey != null ? 'members' : _view) {
       'all' => 'all',
       'grouped' => 'grouped',
@@ -319,8 +345,6 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     if (_total == 0) return '${parts.join(' · ')} · 0 ${_isGrouped ? 'groups' : 'events'}';
     return '${parts.join(' · ')} · showing $shown of $_total';
   }
-
-  void _openPeriodPicker() => showPeriodPicker(context, current: period, onSelected: (p) => _apply(period: p));
 
   void _openGroup(Map<String, dynamic> group) {
     final key = group['key']?.toString();
@@ -362,7 +386,6 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                     title: 'Events',
                     subtitle: _filterSummary(),
                     period: period,
-                    onPeriodTap: _openPeriodPicker,
                     actions: [IconButton(onPressed: () => _load(resetOffset: true), icon: const Icon(Icons.refresh))],
                   ),
                 ),
@@ -374,21 +397,21 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       SegmentedButton<String>(
-                        segments: const [
+                        segments: [
                           ButtonSegment(
                             value: 'focus',
-                            label: Text('Focus'),
-                            icon: Icon(Icons.center_focus_strong, size: 16),
+                            label: Text(Labels.errorsOnly.label),
+                            icon: const Icon(Icons.center_focus_strong, size: 16),
                           ),
                           ButtonSegment(
                             value: 'all',
-                            label: Text('All'),
-                            icon: Icon(Icons.list, size: 16),
+                            label: Text(Labels.allEvents.label),
+                            icon: const Icon(Icons.list, size: 16),
                           ),
                           ButtonSegment(
                             value: 'grouped',
-                            label: Text('Grouped'),
-                            icon: Icon(Icons.layers_outlined, size: 16),
+                            label: Text(Labels.grouped.label),
+                            icon: const Icon(Icons.layers_outlined, size: 16),
                           ),
                         ],
                         selected: {_groupKey != null ? 'all' : _view},
@@ -413,9 +436,6 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                       ],
                       const SizedBox(height: 12),
                       FilterBar(
-                        period: period,
-                        onPeriodChanged: (p) => _apply(period: p),
-                        includeHourPresets: true,
                         searchHint: 'Message, URL, device, trace ID, user, session…',
                         searchValue: search,
                         onSearch: (q) => _apply(search: q),
@@ -425,7 +445,9 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                         typeOptions: _kindOptions,
                         typeSelected: _kindFilter,
                         onTypeSelected: (t) => _apply(kind: t, setKind: true),
-                        categoryOptions: _categoryOptions,
+                        categoryOptions: UiVisibilityStore.instance.isShown(UiVisibilityKeys.uiErrors)
+                            ? _categoryOptions
+                            : [for (final c in _categoryOptions) if (c != 'ui') c],
                         categorySelected: _categoryFilter,
                         onCategorySelected: (c) => _apply(category: c, setCategory: true),
                         environmentOptions: environments,

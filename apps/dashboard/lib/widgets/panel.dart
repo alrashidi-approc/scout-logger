@@ -3,6 +3,13 @@ import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../utils/responsive.dart';
 
+/// Hide empty or single-value breakdown panels by default.
+bool shouldAutoHidePanel(int itemCount, {bool hideSingleValue = true}) {
+  if (itemCount <= 0) return true;
+  if (hideSingleValue && itemCount == 1) return true;
+  return false;
+}
+
 class DashboardPanel extends StatelessWidget {
   const DashboardPanel({
     super.key,
@@ -12,6 +19,7 @@ class DashboardPanel extends StatelessWidget {
     this.trailing,
     this.padding,
     this.margin,
+    this.hide = false,
   });
 
   final String? title;
@@ -21,8 +29,12 @@ class DashboardPanel extends StatelessWidget {
   final EdgeInsets? padding;
   final EdgeInsets? margin;
 
+  /// When true, renders nothing (used for auto-hide empty/single-value panels).
+  final bool hide;
+
   @override
   Widget build(BuildContext context) {
+    if (hide) return const SizedBox.shrink();
     final compact = MediaQuery.sizeOf(context).width < Breakpoints.mobile;
     final pad = padding ?? EdgeInsets.all(compact ? 14 : 18);
 
@@ -59,6 +71,32 @@ class DashboardPanel extends StatelessWidget {
           ],
           child,
         ]),
+      ),
+    );
+  }
+}
+
+/// Small control: "N hidden empty widgets" with optional reveal.
+class HiddenWidgetsHint extends StatelessWidget {
+  const HiddenWidgetsHint({
+    super.key,
+    required this.count,
+    required this.revealed,
+    required this.onToggle,
+  });
+
+  final int count;
+  final bool revealed;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    if (count <= 0) return const SizedBox.shrink();
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton(
+        onPressed: onToggle,
+        child: Text(revealed ? 'Hide empty widgets again' : '$count hidden empty widgets'),
       ),
     );
   }

@@ -203,11 +203,14 @@ class UptimeMonitorScheduler {
     Map<String, dynamic> probe, {
     required String status,
   }) {
-    return target.copyWith(
-      lastStatus: status,
-      lastCheckedAt: DateTime.now().toUtc(),
-      lastLatencyMs: (probe['latencyMs'] as num?)?.toInt(),
-      lastDetail: probe['detail']?.toString() ?? probe['status']?.toString(),
+    return learnUptimeGeoRestricted(
+      target.copyWith(
+        lastStatus: status,
+        lastCheckedAt: DateTime.now().toUtc(),
+        lastLatencyMs: (probe['latencyMs'] as num?)?.toInt(),
+        lastDetail: probe['detail']?.toString() ?? probe['status']?.toString(),
+      ),
+      status: status,
     );
   }
 

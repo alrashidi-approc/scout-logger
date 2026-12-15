@@ -5,6 +5,7 @@ import 'package:scout_models/scout_models.dart';
 
 import '../theme/app_theme.dart';
 import '../utils/event_view.dart';
+import '../utils/id_mask.dart';
 import '../utils/issue_view.dart';
 import '../utils/user_identity.dart';
 import 'level_badge.dart';
@@ -27,8 +28,9 @@ class EventCard extends StatelessWidget {
     final release = event['release']?.toString() ?? '—';
     final appVer = EventView(event).appVersionLabel;
     final device = event['deviceName']?.toString() ?? event['platform']?.toString() ?? '—';
-    final route = event['route']?.toString() ?? '—';
-    final url = event['networkUrl']?.toString() ?? '';
+    final routeRaw = event['route']?.toString() ?? '—';
+    final route = routeRaw == '—' ? routeRaw : maskIdentifiers(routeRaw);
+    final url = maskIdentifiers(event['networkUrl']?.toString() ?? '');
     final status = event['statusCode']?.toString() ?? '';
     final networkFault = type == 'network' && status.isNotEmpty
         ? classifyNetworkFault({'statusCode': int.tryParse(status)})
@@ -178,13 +180,22 @@ class EventCard extends StatelessWidget {
 }
 
 class IssueCard extends StatelessWidget {
-  const IssueCard({super.key, required this.issue, required this.onTap, this.sinceLastVisit = false});
+  const IssueCard({
+    super.key,
+    required this.issue,
+    required this.onTap,
+    this.sinceLastVisit = false,
+    this.attentionReason,
+    this.plainLanguage = false,
+  });
 
   final Map<String, dynamic> issue;
   final VoidCallback onTap;
 
   /// Triage inbox: first seen / regressed / spiking after the user's previous visit.
   final bool sinceLastVisit;
+  final String? attentionReason;
+  final bool plainLanguage;
 
   @override
   Widget build(BuildContext context) {
@@ -208,6 +219,8 @@ class IssueCard extends StatelessWidget {
             : level == 'success'
                 ? AppTheme.success
                 : null;
+    final users = (issue['affectedUsers'] as num?)?.toInt() ?? 0;
+    final events = (issue['eventCount'] as num?)?.toInt() ?? 0;
 
     return Container(
       margin: EdgeInsets.only(bottom: compact ? 8 : 10),
@@ -237,16 +250,19 @@ class IssueCard extends StatelessWidget {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    LevelBadge(level: level, type: type, compact: compact),
-                    if (type == 'network') LevelBadge(type: type, compact: compact, transportOnly: true),
-                    if (!resolved && (issue['severity'] == 'high' || issue['severity'] == 'medium'))
-                      _severityBadge(issue['severity'] as String),
-                    if (priority != null && priority > 0)
+                    if (plainLanguage)
+                      _badge(issueTypeTag(issue), accent ?? AppTheme.primary)
+                    else ...[
+                      LevelBadge(level: level, type: type, compact: compact),
+                      if (type == 'network') LevelBadge(type: type, compact: compact, transportOnly: true),
+                    ],
+                    _badge(issueSeverityLabel(issue), issueSeverityLabel(issue) == 'High' ? AppTheme.error : issueSeverityLabel(issue) == 'Medium' ? AppTheme.warning : AppTheme.muted),
+                    if (!plainLanguage && priority != null && priority > 0)
                       Tooltip(
                         message: reasons.isEmpty ? 'Priority $priority' : reasons.join('\n'),
                         child: _badge('P$priority', priorityColor(priority)),
                       ),
-                    if (issue['spike'] == true) _badge('SPIKE', AppTheme.error),
+                    if (!plainLanguage && issue['spike'] == true) _badge('SPIKE', AppTheme.error),
                     if (sinceLastVisit) _badge('SINCE LAST VISIT', AppTheme.primary),
                   ],
                 ),
@@ -254,7 +270,7 @@ class IssueCard extends StatelessWidget {
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(
-                      issue['title'] as String? ?? 'Unknown',
+                      maskUrlOrPath(issue['title'] as String? ?? 'Unknown'),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -263,23 +279,35 @@ class IssueCard extends StatelessWidget {
                         color: errorFocus ? AppTheme.error : AppTheme.text,
                       ),
                     ),
-                    if (subtitle != null && subtitle.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+                    if (plainLanguage) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '$users users affected · $events events',
+                        style: const TextStyle(fontSize: 12, color: AppTheme.muted, fontWeight: FontWeight.w600),
+                      ),
+                      if (attentionReason != null) ...[
+                        const SizedBox(height: 2),
+                        Text(attentionReason!, style: const TextStyle(fontSize: 12, color: AppTheme.text)),
+                      ],
+                      const SizedBox(height: 4),
+                      Text('Last $lastLabel', style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
+                    ] else ...[
+                      if (subtitle != null && subtitle.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(maskUrlOrPath(subtitle), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+                      ],
+                      SizedBox(height: compact ? 6 : 8),
+                      Wrap(spacing: 12, runSpacing: 4, children: [
+                        _meta(Icons.repeat, _eventCountLabel(issue)),
+                        if (users > 0) _meta(Icons.people_outline, '$users users affected'),
+                        if (issue['topDevice'] != null) _meta(Icons.devices, '${issue['topDevice']}'),
+                        _meta(Icons.public, issue['topCountry'] as String? ?? '—'),
+                        _meta(Icons.schedule, lastLabel),
+                        _meta(Icons.flag_outlined, status, color: resolved ? AppTheme.success : AppTheme.muted),
+                        if (noise != null) _badge('noise · ${noise.replaceAll('_', ' ')}', AppTheme.muted),
+                        for (final s in suspectLabels(issue)) _badge(s, AppTheme.muted),
+                      ]),
                     ],
-                    SizedBox(height: compact ? 6 : 8),
-                    Wrap(spacing: 12, runSpacing: 4, children: [
-                      _meta(Icons.repeat, _eventCountLabel(issue)),
-                      if ((issue['affectedUsers'] as int? ?? 0) > 0)
-                        _meta(Icons.people_outline, '${issue['affectedUsers']} logged-in'),
-                      if (issue['topDevice'] != null)
-                        _meta(Icons.devices, '${issue['topDevice']}'),
-                      _meta(Icons.public, issue['topCountry'] as String? ?? '—'),
-                      _meta(Icons.schedule, lastLabel),
-                      _meta(Icons.flag_outlined, status, color: resolved ? AppTheme.success : AppTheme.muted),
-                      if (noise != null) _badge('noise · ${noise.replaceAll('_', ' ')}', AppTheme.muted),
-                      for (final s in suspectLabels(issue)) _badge(s, AppTheme.muted),
-                    ]),
                   ]),
                 ),
                 const Icon(Icons.chevron_right, color: AppTheme.muted),
@@ -301,9 +329,6 @@ class IssueCard extends StatelessWidget {
     if (total != null && total != count) return '$count events · $total total';
     return '$count events';
   }
-
-  Widget _severityBadge(String severity) =>
-      _badge(severity.toUpperCase(), severity == 'high' ? AppTheme.error : AppTheme.warning);
 
   Widget _badge(String label, Color color) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

@@ -11,6 +11,7 @@ class StatCard extends StatelessWidget {
     this.color,
     this.onTap,
     this.hint,
+    this.tooltip,
     this.delta,
     this.deltaGoodWhenDown = false,
   });
@@ -21,6 +22,7 @@ class StatCard extends StatelessWidget {
   final Color? color;
   final VoidCallback? onTap;
   final String? hint;
+  final String? tooltip;
   final double? delta;
   final bool deltaGoodWhenDown;
 
@@ -28,7 +30,7 @@ class StatCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = color ?? AppTheme.primary;
 
-    final card = Container(
+    Widget card = Container(
       decoration: BoxDecoration(
         color: AppTheme.panel,
         borderRadius: BorderRadius.circular(10),
@@ -88,11 +90,15 @@ class StatCard extends StatelessWidget {
       ),
     );
 
-    if (onTap == null) return card;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(10), hoverColor: accent.withValues(alpha: 0.06), child: card),
-    );
+    if (onTap != null) {
+      card = Material(
+        color: Colors.transparent,
+        child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(10), hoverColor: accent.withValues(alpha: 0.06), child: card),
+      );
+    }
+    final tip = tooltip;
+    if (tip == null || tip.isEmpty) return card;
+    return Tooltip(message: tip, child: card);
   }
 }
 

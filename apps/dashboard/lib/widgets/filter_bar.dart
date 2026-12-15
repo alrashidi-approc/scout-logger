@@ -12,9 +12,10 @@ class PeriodFilterBar extends StatelessWidget {
   final bool includeHours;
 
   static const presets = [1, 7, 14, 30, 90];
-  static const hourPresets = [1, 6, 12, 24];
+  // No 24h here — day preset `1` already labels as 24h.
+  static const hourPresets = [1, 6, 12];
   static const labels = {1: '24h', 7: '7d', 14: '14d', 30: '30d', 90: '90d'};
-  static const hourLabels = {1: '1h', 6: '6h', 12: '12h', 24: '24h'};
+  static const hourLabels = {1: '1h', 6: '6h', 12: '12h'};
 
   void _openPicker(BuildContext context) => showPeriodPicker(context, current: value, onSelected: onChanged);
 
@@ -30,7 +31,7 @@ class PeriodFilterBar extends StatelessWidget {
             Expanded(
               child: DropdownButtonFormField<String>(
                 value: value.isHours
-                    ? 'h:${value.hours}'
+                    ? (hourPresets.contains(value.hours) ? 'h:${value.hours}' : null)
                     : value.isPreset
                         ? 'd:${value.days}'
                         : null,
@@ -65,9 +66,13 @@ class PeriodFilterBar extends StatelessWidget {
           children: [
             if (includeHours) ...[
               SegmentedButton<int>(
+                emptySelectionAllowed: true,
                 segments: [for (final h in hourPresets) ButtonSegment(value: h, label: Text(hourLabels[h]!))],
-                selected: value.isHours ? {value.hours!} : {},
-                onSelectionChanged: (s) => onChanged(PeriodFilter.hours(s.first)),
+                selected: value.isHours && hourPresets.contains(value.hours) ? {value.hours!} : {},
+                onSelectionChanged: (s) {
+                  if (s.isEmpty) return;
+                  onChanged(PeriodFilter.hours(s.first));
+                },
                 style: ButtonStyle(
                   visualDensity: VisualDensity.compact,
                   textStyle: WidgetStateProperty.all(const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
@@ -264,6 +269,9 @@ class FilterBar extends StatelessWidget {
     this.onDeviceNameSelected,
     this.includeHourPresets = false,
     this.extra,
+    this.collapseAdvanced = false,
+    this.advancedFilters,
+    this.advancedActiveCount = 0,
   });
 
   final PeriodFilter? period;
@@ -292,26 +300,79 @@ class FilterBar extends StatelessWidget {
   final bool includeHourPresets;
   final List<Widget>? extra;
 
+  /// Moves kind/level/category and facet dropdowns behind a Filters button.
+  final bool collapseAdvanced;
+  final List<Widget>? advancedFilters;
+
+  /// Active filters that are not one of the built-in facet selections (for example a release field).
+  final int advancedActiveCount;
+
+  List<Widget> _facetWidgets() {
+    final levels = levelOptions;
+    final onLevel = onLevelSelected;
+    final types = typeOptions;
+    final onType = onTypeSelected;
+    final categories = categoryOptions;
+    final onCategory = onCategorySelected;
+    final environments = environmentOptions;
+    final onEnvironment = onEnvironmentSelected;
+    final versions = appVersionOptions;
+    final onVersion = onAppVersionSelected;
+    final devices = deviceNameOptions;
+    final onDevice = onDeviceNameSelected;
+    return [
+      if (levels != null && onLevel != null)
+        TypeFilterRow(label: 'Level', options: levels, selected: levelSelected, onSelected: onLevel),
+      if (types != null && onType != null)
+        TypeFilterRow(label: 'Kind', options: types, selected: typeSelected, onSelected: onType),
+      if (categories != null && onCategory != null)
+        TypeFilterRow(label: 'Category', options: categories, selected: categorySelected, onSelected: onCategory),
+      if (environments != null && onEnvironment != null)
+        FacetDropdown(label: 'Environment', options: environments, selected: environmentSelected, onSelected: onEnvironment),
+      if (versions != null && onVersion != null)
+        FacetDropdown(label: 'App version', options: versions, selected: appVersionSelected, onSelected: onVersion),
+      if (devices != null && onDevice != null)
+        FacetDropdown(label: 'Device', options: devices, selected: deviceNameSelected, onSelected: onDevice),
+    ];
+  }
+
+  int _advancedCount() {
+    var n = advancedActiveCount;
+    if (typeOptions != null && onTypeSelected != null && typeSelected != null) n++;
+    if (levelOptions != null && onLevelSelected != null && levelSelected != null) n++;
+    if (categoryOptions != null && onCategorySelected != null && categorySelected != null) n++;
+    if (environmentOptions != null && onEnvironmentSelected != null && environmentSelected != null) n++;
+    if (appVersionOptions != null && onAppVersionSelected != null && appVersionSelected != null) n++;
+    if (deviceNameOptions != null && onDeviceNameSelected != null && deviceNameSelected != null) n++;
+    return n;
+  }
+
   @override
   Widget build(BuildContext context) {
     final narrow = MediaQuery.sizeOf(context).width < 600;
+    final periodValue = period;
+    final onPeriod = onPeriodChanged;
+    final hint = searchHint;
+    final onSearchChanged = onSearch;
+    final facets = _facetWidgets();
+    final more = advancedFilters;
+    final tail = extra;
     final children = <Widget>[
-      if (period != null && onPeriodChanged != null)
-        PeriodFilterBar(value: period!, onChanged: onPeriodChanged!, includeHours: includeHourPresets),
-      if (searchHint != null && onSearch != null) SearchField(hint: searchHint!, initialValue: searchValue, onSubmitted: onSearch!),
-      if (levelOptions != null && onLevelSelected != null)
-        TypeFilterRow(label: 'Level', options: levelOptions!, selected: levelSelected, onSelected: onLevelSelected!),
-      if (typeOptions != null && onTypeSelected != null)
-        TypeFilterRow(label: 'Kind', options: typeOptions!, selected: typeSelected, onSelected: onTypeSelected!),
-      if (categoryOptions != null && onCategorySelected != null)
-        TypeFilterRow(label: 'Category', options: categoryOptions!, selected: categorySelected, onSelected: onCategorySelected!),
-      if (environmentOptions != null && onEnvironmentSelected != null)
-        FacetDropdown(label: 'Environment', options: environmentOptions!, selected: environmentSelected, onSelected: onEnvironmentSelected!),
-      if (appVersionOptions != null && onAppVersionSelected != null)
-        FacetDropdown(label: 'App version', options: appVersionOptions!, selected: appVersionSelected, onSelected: onAppVersionSelected!),
-      if (deviceNameOptions != null && onDeviceNameSelected != null)
-        FacetDropdown(label: 'Device', options: deviceNameOptions!, selected: deviceNameSelected, onSelected: onDeviceNameSelected!),
-      if (extra != null) ...extra!,
+      if (periodValue != null && onPeriod != null)
+        PeriodFilterBar(value: periodValue, onChanged: onPeriod, includeHours: includeHourPresets),
+      if (hint != null && onSearchChanged != null) SearchField(hint: hint, initialValue: searchValue, onSubmitted: onSearchChanged),
+      if (!collapseAdvanced) ...facets,
+      if (tail != null) ...tail,
+      if (collapseAdvanced)
+        _AdvancedFiltersButton(
+          count: _advancedCount(),
+          children: [
+            ...facets,
+            if (more != null) ...more,
+          ],
+        )
+      else if (more != null)
+        ...more,
     ];
 
     return Container(
@@ -324,6 +385,44 @@ class FilterBar extends StatelessWidget {
       child: narrow
           ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (var i = 0; i < children.length; i++) ...[if (i > 0) const SizedBox(height: 10), children[i]]])
           : Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: children),
+    );
+  }
+}
+
+class _AdvancedFiltersButton extends StatefulWidget {
+  const _AdvancedFiltersButton({required this.count, required this.children});
+
+  final int count;
+  final List<Widget> children;
+
+  @override
+  State<_AdvancedFiltersButton> createState() => _AdvancedFiltersButtonState();
+}
+
+class _AdvancedFiltersButtonState extends State<_AdvancedFiltersButton> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = widget.count > 0 ? 'Filters (${widget.count})' : 'Filters';
+    final button = OutlinedButton.icon(
+      onPressed: () => setState(() => _open = !_open),
+      icon: Icon(_open ? Icons.filter_alt : Icons.filter_alt_outlined, size: 18),
+      label: Text(label),
+    );
+    if (!_open) return button;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        button,
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: widget.children,
+        ),
+      ],
     );
   }
 }

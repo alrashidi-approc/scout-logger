@@ -51,6 +51,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   bool _hasData = false;
   bool _sharing = false;
   Object? _error;
+  int _tab = 0;
 
   String? get _cacheKey => widget.shared
       ? null
@@ -168,7 +169,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     final shared = widget.shared;
     final countryCode = v.event['country'] as String?;
     final pad = pagePad(context);
-    final compact = MediaQuery.sizeOf(context).width < 720;
+    final summary = SmartIssueSummary.fromEvent(v);
 
     return Material(
       color: AppTheme.bg,
@@ -186,57 +187,36 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                   icon: const Icon(Icons.arrow_back, size: 18),
                   label: const Text('Back'),
                 ),
-              if (!compact) ...[
-                if (!shared)
-                  OutlinedButton.icon(
-                    onPressed: _sharing ? null : _share,
-                    icon: _sharing
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.link, size: 16),
-                    label: const Text('Share link'),
-                  ),
-                if (!shared)
-                  OutlinedButton.icon(
-                    onPressed: () => showNotifyTeamSheet(
-                      context,
-                      projectId: pid,
-                      resourceType: 'event',
-                      resourceId: widget.eventId,
-                    ),
-                    icon: const Icon(Icons.campaign_outlined, size: 16),
-                    label: const Text('Notify team'),
-                  ),
-                OutlinedButton.icon(
-                    onPressed: () => _copyTicket(v),
-                    icon: const Icon(Icons.assignment_outlined, size: 16),
-                    label: const Text('Copy ticket')),
-                OutlinedButton.icon(
-                    onPressed: () => _copyJson(v),
-                    icon: const Icon(Icons.copy, size: 16),
-                    label: const Text('Copy JSON')),
-              ],
-              IconButton(
-                  onPressed: shared ? null : _load,
-                  icon: const Icon(Icons.refresh)),
-              if (compact) ...[
-                OutlinedButton(
-                    onPressed: () => showNotifyTeamSheet(
+              if (!shared)
+                PopupMenuButton<String>(
+                  tooltip: 'More',
+                  icon: const Icon(Icons.more_horiz),
+                  onSelected: (value) {
+                    switch (value) {
+                      case 'share':
+                        _share();
+                      case 'notify':
+                        showNotifyTeamSheet(
                           context,
                           projectId: pid,
                           resourceType: 'event',
                           resourceId: widget.eventId,
-                        ),
-                    child: const Icon(Icons.campaign_outlined, size: 16)),
-                OutlinedButton(
-                    onPressed: () => _copyTicket(v),
-                    child: const Icon(Icons.assignment_outlined, size: 16)),
-                OutlinedButton(
-                    onPressed: () => _copyJson(v),
-                    child: const Icon(Icons.copy, size: 16)),
-              ],
+                        );
+                      case 'ticket':
+                        _copyTicket(v);
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    PopupMenuItem(
+                      value: 'share',
+                      enabled: !_sharing,
+                      child: Text(_sharing ? 'Sharing…' : 'Share link'),
+                    ),
+                    const PopupMenuItem(value: 'notify', child: Text('Notify team')),
+                    const PopupMenuItem(value: 'ticket', child: Text('Copy ticket')),
+                  ],
+                ),
+              IconButton(onPressed: shared ? null : _load, icon: const Icon(Icons.refresh)),
             ],
           ),
           const SizedBox(height: 8),
@@ -250,204 +230,190 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                 ? () => context.push('/p/$pid/sessions/${v.sessionId}')
                 : null,
             onUserTap: !shared && v.userId != '—'
-                ? () => context.go(
-                    '/p/$pid/events?days=30&q=${Uri.encodeComponent(v.userId)}')
+                ? () => context.go('/p/$pid/events?days=30&q=${Uri.encodeComponent(v.userId)}')
                 : null,
-            onCountryTap: !shared && countryCode != null
-                ? () => context.go('/p/$pid/geo')
-                : null,
+            onCountryTap: !shared && countryCode != null ? () => context.go('/p/$pid/geo') : null,
           ),
           const SizedBox(height: 16),
-          SmartSummaryCard(summary: SmartIssueSummary.fromEvent(v)),
+          SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(value: 0, label: Text('Details'), icon: Icon(Icons.list_alt_outlined, size: 16)),
+              ButtonSegment(value: 1, label: Text('Context'), icon: Icon(Icons.account_tree_outlined, size: 16)),
+              ButtonSegment(value: 2, label: Text('Raw JSON'), icon: Icon(Icons.data_object, size: 16)),
+            ],
+            selected: {_tab},
+            onSelectionChanged: (s) => setState(() => _tab = s.first),
+          ),
           const SizedBox(height: 16),
-          EventDetailGroup(
-            title: 'Overview',
-            icon: Icons.dashboard_outlined,
-            initiallyExpanded: true,
-            children: [
-              EventFlowDiagram(view: v),
-              if (v.issue != null) ...[
-                const SizedBox(height: 12),
-                _IssueLink(projectId: pid, issue: v.issue!, shared: shared),
-              ],
-              if (v.hasDiagnosis) ...[
-                InfoSection(
-                  title: 'Diagnosis',
-                  icon: Icons.troubleshoot_outlined,
-                  subtitle: 'What likely went wrong',
-                  child: DiagnosisPanel(view: v),
-                ),
-              ],
-              InfoSection(
-                  title: 'What happened',
-                  icon: Icons.info_outline,
-                  child: SummaryList(lines: v.summaryLines())),
-              if (!shared && related.isNotEmpty)
-                InfoSection(
-                  title: 'Same issue',
-                  icon: Icons.link,
-                  subtitle: '${related.length} other occurrences of this error',
-                  child: SimpleTimeline(
-                    entries: related
-                        .map((e) => eventTimelineEntry(
-                              e,
-                              onTap: () =>
-                                  context.push('/p/$pid/events/${e['id']}'),
-                            ))
-                        .toList(),
-                  ),
-                ),
-            ],
-          ),
-          EventDetailGroup(
-            title: 'Timeline',
-            icon: Icons.timeline,
-            subtitle: () {
-              if (sessionEvents.isNotEmpty) {
-                final screens = sessionEvents
-                    .map((e) => str(e['route']) ?? '')
-                    .where((r) => r.isNotEmpty && r != '—')
-                    .toSet()
-                    .length;
-                return '${sessionEvents.length} events · $screens screens';
-              }
-              if (v.breadcrumbs.isNotEmpty)
-                return '${v.breadcrumbs.length} screens';
-              return v.route != '—' ? v.route : null;
-            }(),
-            children: [
-              if (sessionEvents.isNotEmpty) ...[
-                SessionTimeline(
-                  events: sessionEvents,
-                  onEventTap: shared
-                      ? null
-                      : (e) => context.push('/p/$pid/events/${e['id']}'),
-                ),
-              ] else if (v.breadcrumbs.isNotEmpty) ...[
-                const Text('Screens',
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.muted)),
-                const SizedBox(height: 8),
-                BreadcrumbTrail(items: v.breadcrumbs),
-              ] else if (v.route != '—')
-                SimpleTimeline(entries: [
-                  SimpleTimelineEntry(title: v.route, meta: 'Current screen')
-                ]),
-            ],
-          ),
-          EventDetailGroup(
-            title: 'Technical',
-            icon: Icons.memory_outlined,
-            subtitle: 'Stack, device, network',
-            initiallyExpanded: true,
-            children: [
-              if (v.stack.isNotEmpty)
-                InfoSection(
-                    title: 'Stack trace',
-                    icon: Icons.code,
-                    subtitle: 'Where the error occurred in code',
-                    child: StackTracePanel(stack: v.stack)),
-              if (v.issueFields().isNotEmpty)
-                InfoSection(
-                    title: 'Issue grouping',
-                    icon: Icons.fingerprint,
-                    child: FieldGrid(fields: v.issueFields())),
-              InfoSection(
-                  title: 'Release & application',
-                  icon: Icons.rocket_launch_outlined,
-                  subtitle: v.environment,
-                  child: FieldGrid(fields: v.releaseFields())),
-              InfoSection(
-                  title: 'Device & connectivity',
-                  icon: Icons.phone_android_outlined,
-                  child: FieldGrid(fields: v.deviceFields())),
-              InfoSection(
-                  title: 'User & session',
-                  icon: Icons.person_outline,
-                  child: FieldGrid(fields: v.userFields())),
-              InfoSection(
-                title: 'Network',
-                icon: Icons.lan_outlined,
-                subtitle: v.network.isEmpty ? null : v.networkOutcome,
-                child: v.network.isEmpty
-                    ? Text(
-                        v.type == 'network'
-                            ? v.message
-                            : 'No network data captured',
-                        style: const TextStyle(color: AppTheme.muted))
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          NetworkReadablePanel(view: v),
-                          if (v.networkFields().isNotEmpty) ...[
-                            const SizedBox(height: 16),
-                            const Text('Technical details',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppTheme.muted)),
-                            const SizedBox(height: 8),
-                            FieldGrid(fields: v.networkFields()),
-                          ],
-                        ],
-                      ),
-              ),
-              InfoSection(
-                title: 'Product context',
-                icon: Icons.business_outlined,
-                child: () {
-                  final fields = v.customFields();
-                  if (fields.isEmpty) {
-                    return const Text('No extra context',
-                        style: TextStyle(color: AppTheme.muted));
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      ProductReadablePanel(view: v),
-                      const SizedBox(height: 16),
-                      const Text('Technical details',
-                          style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.muted)),
-                      const SizedBox(height: 8),
-                      FieldGrid(fields: fields),
-                    ],
-                  );
-                }(),
-              ),
-            ],
-          ),
-          EventDetailGroup(
-            title: 'Raw data',
-            icon: Icons.data_object,
-            subtitle: 'JSON payloads',
-            children: [
-              if (v.network.isNotEmpty)
-                InfoSection(
-                    title: 'Network payload',
-                    icon: Icons.http,
-                    child: JsonPanel(data: v.network)),
-              InfoSection(
-                  title: 'Server enrichment',
-                  icon: Icons.cloud_outlined,
-                  child: JsonPanel(data: v.enrichment)),
-              InfoSection(
-                  title: 'Full event',
-                  icon: Icons.data_object,
-                  child: JsonPanel(data: v.event)),
-              InfoSection(
-                  title: 'Payload only',
-                  icon: Icons.inventory_2_outlined,
-                  child: JsonPanel(data: v.payload)),
-            ],
-          ),
+          if (_tab == 0) ..._detailsTab(context, v, summary, pid, shared),
+          if (_tab == 1) ..._contextTab(context, v, related, sessionEvents, pid, shared),
+          if (_tab == 2) ..._rawTab(v),
         ],
       ),
     );
+  }
+
+  List<Widget> _detailsTab(
+    BuildContext context,
+    EventView v,
+    SmartSummary summary,
+    String pid,
+    bool shared,
+  ) {
+    return [
+      if (summary.isRuleSpecific) ...[
+        SmartSummaryCard(summary: summary),
+        const SizedBox(height: 16),
+      ],
+      EventFlowDiagram(view: v),
+      if (v.issue != null) ...[
+        const SizedBox(height: 12),
+        _IssueLink(projectId: pid, issue: v.issue!, shared: shared),
+      ],
+      if (v.hasDiagnosis) ...[
+        const SizedBox(height: 12),
+        InfoSection(
+          title: 'Diagnosis',
+          icon: Icons.troubleshoot_outlined,
+          subtitle: 'What likely went wrong',
+          child: DiagnosisPanel(view: v),
+        ),
+      ],
+      const SizedBox(height: 12),
+      InfoSection(
+        title: 'What happened',
+        icon: Icons.info_outline,
+        child: SummaryList(lines: v.summaryLines()),
+      ),
+      if (v.stack.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        InfoSection(
+          title: 'Stack trace',
+          icon: Icons.code,
+          subtitle: 'Where the error occurred in code',
+          child: StackTracePanel(stack: v.stack),
+        ),
+      ],
+      const SizedBox(height: 12),
+      InfoSection(
+        title: 'Network',
+        icon: Icons.lan_outlined,
+        subtitle: v.network.isEmpty ? null : v.networkOutcome,
+        child: v.network.isEmpty
+            ? Text(
+                v.type == 'network' ? v.message : 'No network data captured',
+                style: const TextStyle(color: AppTheme.muted),
+              )
+            : NetworkReadablePanel(view: v, projectId: shared ? null : pid),
+      ),
+    ];
+  }
+
+  List<Widget> _contextTab(
+    BuildContext context,
+    EventView v,
+    List<Map<String, dynamic>> related,
+    List<Map<String, dynamic>> sessionEvents,
+    String pid,
+    bool shared,
+  ) {
+    final custom = v.customFields();
+    return [
+      if (sessionEvents.isNotEmpty)
+        InfoSection(
+          title: 'Session timeline',
+          icon: Icons.timeline,
+          subtitle: '${sessionEvents.length} events',
+          child: SessionTimeline(
+            events: sessionEvents,
+            onEventTap: shared ? null : (e) => context.push('/p/$pid/events/${e['id']}'),
+          ),
+        )
+      else if (v.breadcrumbs.isNotEmpty)
+        InfoSection(
+          title: 'Screens',
+          icon: Icons.timeline,
+          subtitle: '${v.breadcrumbs.length} breadcrumbs',
+          child: BreadcrumbTrail(items: v.breadcrumbs),
+        ),
+      if (!shared && related.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        InfoSection(
+          title: 'Same issue',
+          icon: Icons.link,
+          subtitle: '${related.length} other occurrences',
+          child: SimpleTimeline(
+            entries: related
+                .map((e) => eventTimelineEntry(
+                      e,
+                      onTap: () => context.push('/p/$pid/events/${e['id']}'),
+                    ))
+                .toList(),
+          ),
+        ),
+      ],
+      if (v.issueFields().isNotEmpty) ...[
+        const SizedBox(height: 12),
+        InfoSection(
+          title: 'Issue grouping',
+          icon: Icons.fingerprint,
+          child: FieldGrid(fields: v.issueFields()),
+        ),
+      ],
+      const SizedBox(height: 12),
+      InfoSection(
+        title: 'Release & application',
+        icon: Icons.rocket_launch_outlined,
+        subtitle: v.environment,
+        child: FieldGrid(fields: v.releaseFields()),
+      ),
+      const SizedBox(height: 12),
+      InfoSection(
+        title: 'Device & connectivity',
+        icon: Icons.phone_android_outlined,
+        child: FieldGrid(fields: v.deviceFields()),
+      ),
+      const SizedBox(height: 12),
+      InfoSection(
+        title: 'User & session',
+        icon: Icons.person_outline,
+        child: FieldGrid(fields: v.userFields()),
+      ),
+      const SizedBox(height: 12),
+      InfoSection(
+        title: 'Product context',
+        icon: Icons.business_outlined,
+        child: custom.isEmpty
+            ? const Text('No extra context', style: TextStyle(color: AppTheme.muted))
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ProductReadablePanel(view: v),
+                  const SizedBox(height: 16),
+                  FieldGrid(fields: custom),
+                ],
+              ),
+      ),
+    ];
+  }
+
+  List<Widget> _rawTab(EventView v) {
+    return [
+      Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton.icon(
+          onPressed: () => _copyJson(v),
+          icon: const Icon(Icons.copy, size: 16),
+          label: const Text('Copy'),
+        ),
+      ),
+      const SizedBox(height: 12),
+      InfoSection(
+        title: 'Full event',
+        icon: Icons.data_object,
+        child: JsonPanel(data: v.event),
+      ),
+    ];
   }
 }
 

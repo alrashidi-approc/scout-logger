@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../services/api_client.dart';
+import '../services/period_state.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
+import '../utils/date_range.dart';
 import '../utils/notification_deliveries.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
@@ -28,22 +30,88 @@ class _AlertsScreenState extends State<AlertsScreen> {
   bool _refreshing = false;
   bool _hasData = false;
   Object? _error;
+  List<Map<String, dynamic>> _raw = [];
   List<Map<String, dynamic>> _deliveries = [];
   Map<String, dynamic> _summary = {};
+  late PeriodFilter _period = PeriodState.instance.period;
+  bool _summaryFromServer = false;
 
-  String get _cacheKey => screenCacheKey('alerts');
+  String get _cacheKey => screenCacheKey('alerts', period: _period);
+
+  /// Summary API is a rolling hour window (max 720). Presets within that map exactly; other ranges are counted from loaded rows.
+  int? get _summaryHours {
+    final p = _period;
+    if (p.isHours) return p.hours!.clamp(1, 720);
+    if (p.isPreset) {
+      final hours = p.days! * 24;
+      if (hours >= 1 && hours <= 720) return hours;
+    }
+    return null;
+  }
+
+  String get _countsLabel => _summaryFromServer ? _period.displayLabel() : '${_period.displayLabel()} · loaded deliveries';
 
   @override
   void initState() {
     super.initState();
+    PeriodState.instance.addListener(_onGlobalPeriod);
     if (!_restore()) _load();
+  }
+
+  @override
+  void dispose() {
+    PeriodState.instance.removeListener(_onGlobalPeriod);
+    super.dispose();
+  }
+
+  void _onGlobalPeriod() {
+    if (!mounted) return;
+    final next = PeriodState.instance.period;
+    if (next == _period) return;
+    setState(() => _period = next);
+    if (_restore()) {
+      setState(() {});
+    } else {
+      _load();
+    }
+  }
+
+  bool _inRange(Map<String, dynamic> d) {
+    final at = DateTime.tryParse('${d['createdAt']}')?.toUtc();
+    if (at == null) return false;
+    final p = _period;
+    final now = DateTime.now().toUtc();
+    if (p.isHours) return !at.isBefore(now.subtract(Duration(hours: p.hours!)));
+    if (p.isPreset) return !at.isBefore(now.subtract(Duration(days: p.days!)));
+    final start = DateTime(p.from!.year, p.from!.month, p.from!.day);
+    final endDay = p.to ?? p.from!;
+    final until = DateTime(endDay.year, endDay.month, endDay.day).add(const Duration(days: 1));
+    final local = at.toLocal();
+    return !local.isBefore(start) && local.isBefore(until);
+  }
+
+  void _applyRange({required Map<String, dynamic> serverSummary}) {
+    final visible = _raw.where(_inRange).toList();
+    final hours = _summaryHours;
+    _summaryFromServer = hours != null;
+    _deliveries = visible;
+    if (hours != null) {
+      _summary = serverSummary;
+    } else {
+      final counts = <String, int>{};
+      for (final d in visible) {
+        final status = '${d['status']}';
+        counts[status] = (counts[status] ?? 0) + 1;
+      }
+      _summary = counts;
+    }
   }
 
   bool _restore() {
     final cached = ScreenCache.instance.read<_AlertsCache>(_cacheKey);
     if (cached == null) return false;
-    _deliveries = cached.deliveries;
-    _summary = cached.summary;
+    _raw = cached.deliveries;
+    _applyRange(serverSummary: cached.summary);
     _hasData = true;
     _loading = false;
     _refreshing = false;
@@ -63,14 +131,15 @@ class _AlertsScreenState extends State<AlertsScreen> {
       );
     });
     try {
-      final data = await _api.fetchAllNotificationDeliveries();
+      final hours = _summaryHours ?? 24;
+      final data = await _api.fetchAllNotificationDeliveries(hours: hours);
       final deliveries = (data['deliveries'] as List).cast<Map<String, dynamic>>();
       final summary = Map<String, dynamic>.from(data['summary'] as Map? ?? {});
       ScreenCache.instance.write(_cacheKey, _AlertsCache(deliveries: deliveries, summary: summary));
       if (!mounted) return;
       setState(() {
-        _deliveries = deliveries;
-        _summary = summary;
+        _raw = deliveries;
+        _applyRange(serverSummary: summary);
         _hasData = true;
         _loading = false;
         _refreshing = false;
@@ -100,7 +169,8 @@ class _AlertsScreenState extends State<AlertsScreen> {
         children: [
           PageHeader(
             title: 'Alerts',
-            subtitle: 'Deliveries across your projects — emergencies are crashes, health-check failures, and spikes',
+            subtitle: '$_countsLabel · deliveries across your projects — emergencies are crashes, health-check failures, and spikes',
+            period: _period,
             actions: [
               IconButton(onPressed: _load, icon: const Icon(Icons.refresh), tooltip: 'Refresh'),
             ],

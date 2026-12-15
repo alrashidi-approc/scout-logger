@@ -88,6 +88,70 @@ DateTime? _issueTime(Map<String, dynamic> issue, String key) => DateTime.tryPars
   return (spikes: spikes, fresh: fresh, regressions: regressions, waiting: waiting);
 }
 
+int issueImpactScore(Map<String, dynamic> issue) {
+  final users = (issue['affectedUsers'] as num?)?.toInt() ?? 0;
+  final events = (issue['eventCount'] as num?)?.toInt() ?? 0;
+  final priority = (issue['priority'] as num?)?.toInt() ?? 0;
+  final sev = switch ((issue['severity'] as String?)?.toLowerCase()) {
+    'high' => 3,
+    'medium' => 2,
+    'low' => 1,
+    _ => 0,
+  };
+  return users * 10 + events + priority * 5 + sev * 20;
+}
+
+void sortIssuesByImpact(List<Map<String, dynamic>> issues) {
+  issues.sort((a, b) => issueImpactScore(b).compareTo(issueImpactScore(a)));
+}
+
+/// Plain-language tag for Needs attention rows.
+String issueTypeTag(Map<String, dynamic> issue) {
+  final type = (issue['type'] as String?)?.toLowerCase() ?? '';
+  if (type == 'crash') return 'Crash';
+  if (type == 'network') {
+    final title = (issue['title'] as String? ?? '').toLowerCase();
+    if (title.contains('slow')) return 'Slow';
+    return 'Network';
+  }
+  return 'Error';
+}
+
+String issueSeverityLabel(Map<String, dynamic> issue) {
+  final s = (issue['severity'] as String?)?.toLowerCase();
+  if (s == 'high' || s == 'medium' || s == 'low') {
+    return '${s![0].toUpperCase()}${s.substring(1)}';
+  }
+  final p = (issue['priority'] as num?)?.toInt() ?? 0;
+  if (p >= 6) return 'High';
+  if (p >= 3) return 'Medium';
+  return 'Low';
+}
+
+/// Needs attention groups (same triage membership, plain labels). Empty groups omitted by caller.
+({
+  List<Map<String, dynamic>> newSinceRelease,
+  List<Map<String, dynamic>> gettingWorse,
+  List<Map<String, dynamic>> alsoOpen,
+}) needsAttentionGroups(List<Map<String, dynamic>> issues, {required DateTime since}) {
+  final s = triageSections(issues, since: since);
+  final newSinceRelease = [...s.fresh]..sort((a, b) => issueImpactScore(b).compareTo(issueImpactScore(a)));
+  final gettingWorse = [...s.spikes, ...s.regressions]
+    ..sort((a, b) => issueImpactScore(b).compareTo(issueImpactScore(a)));
+  final alsoOpen = [...s.waiting]..sort((a, b) => issueImpactScore(b).compareTo(issueImpactScore(a)));
+  return (newSinceRelease: newSinceRelease, gettingWorse: gettingWorse, alsoOpen: alsoOpen);
+}
+
+String attentionReasonFor(Map<String, dynamic> issue, {required DateTime since}) {
+  if (issue['spike'] == true) return 'Spiking vs its baseline';
+  if (!(_issueTime(issue, 'regressedAt')?.isBefore(since) ?? true)) return 'Came back after resolve';
+  if (!(_issueTime(issue, 'firstSeenAt')?.isBefore(since) ?? true)) {
+    final rel = issue['firstRelease']?.toString();
+    return rel != null && rel.isNotEmpty ? 'New since release $rel' : 'First seen in this period';
+  }
+  return 'Still open';
+}
+
 /// First seen, regressed or spiking after [lastVisit].
 bool issueSinceVisit(Map<String, dynamic> issue, DateTime? lastVisit) =>
     lastVisit != null &&

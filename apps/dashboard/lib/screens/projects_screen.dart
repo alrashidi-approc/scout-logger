@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../services/screen_cache.dart';
+import '../utils/labels.dart';
 import '../theme/app_theme.dart';
 import '../utils/clipboard.dart';
 import '../utils/responsive.dart';
@@ -217,7 +218,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 _credentialRow('Ingest key', _newKey!, () => _copy(_newKey!, 'Ingest key')),
                 if (_newDsn != null) ...[
                   const SizedBox(height: 12),
-                  _credentialRow('DSN', _newDsn!, () => _copy(_newDsn!, 'DSN')),
+                  _credentialRow(Labels.projectKey.label, _newDsn!, () => _copy(_newDsn!, Labels.projectKey.label)),
                 ],
               ]),
             ),
@@ -271,7 +272,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                         TextButton.icon(
                           onPressed: () => _toggleCreds(id),
                           icon: Icon(expanded ? Icons.expand_less : Icons.key_outlined, size: 18),
-                          label: Text(expanded ? 'Hide DSN' : 'DSN'),
+                          label: Text(expanded ? 'Hide ${Labels.projectKey.label}' : Labels.projectKey.label),
                         ),
                       const Icon(Icons.chevron_right, color: AppTheme.muted),
                     ]),
@@ -290,7 +291,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                                 : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                     _credentialRow('Ingest key', creds['ingestKey'] as String, () => _copy(creds['ingestKey'] as String, 'Ingest key')),
                                     const SizedBox(height: 10),
-                                    _credentialRow('DSN', creds['dsn'] as String, () => _copy(creds['dsn'] as String, 'DSN')),
+                                    _credentialRow(Labels.projectKey.label, creds['dsn'] as String, () => _copy(creds['dsn'] as String, Labels.projectKey.label)),
                                   ]),
                   ),
                 ],

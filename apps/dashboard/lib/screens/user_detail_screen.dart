@@ -9,6 +9,7 @@ import '../theme/app_theme.dart';
 import '../utils/clipboard.dart';
 import '../utils/nav.dart';
 import '../utils/responsive.dart';
+import '../utils/user_identity.dart';
 import '../widgets/detail_panel.dart';
 import '../widgets/event_card.dart';
 import '../utils/screen_load.dart';
@@ -31,6 +32,8 @@ class _UserDetailScreenState extends State<UserDetailScreen> {
   bool _refreshing = false;
   bool _hasData = false;
   Object? _error;
+  String? _identityMode;
+  bool _revealed = false;
 
   String get _cacheKey => screenCacheKey(
         'user-detail',
@@ -41,7 +44,31 @@ class _UserDetailScreenState extends State<UserDetailScreen> {
   @override
   void initState() {
     super.initState();
+    _loadIdentity();
     if (!_restore()) _load();
+  }
+
+  Future<void> _loadIdentity() async {
+    try {
+      final settings = await _api.fetchProjectSettings(widget.projectId);
+      final mode = settings['identityMode']?.toString();
+      if (!mounted) return;
+      setState(() {
+        _identityMode = mode == 'off' || mode == 'full' || mode == 'hashed' ? mode : 'hashed';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _identityMode = 'hashed');
+    }
+  }
+
+  bool get _canReveal => canRevealUserIdentity(widget.projectId, _identityMode);
+
+  Future<void> _reveal() async {
+    if (!_canReveal || _revealed) return;
+    await logIdentityReveal(projectId: widget.projectId, userId: widget.userId);
+    if (!mounted) return;
+    setState(() => _revealed = true);
   }
 
   bool _restore() {
@@ -105,19 +132,29 @@ class _UserDetailScreenState extends State<UserDetailScreen> {
     final last = DateTime.tryParse(u['lastSeenAt'] as String? ?? '');
     final name = u['displayName'] as String?;
     final email = u['email'] as String?;
-    final title = name ?? email ?? widget.userId;
+    final phone = u['phone'] as String?;
+    final username = u['username'] as String?;
+    final title = _revealed
+        ? revealUserLabel(displayName: name, email: email, username: username, phone: phone, userId: widget.userId)
+        : maskUserLabel(displayName: name, email: email, username: username, phone: phone, userId: widget.userId);
     void copy(String v) => copyWithFeedback(context, v);
 
     return ListView(
       padding: pageInsets(context, top: 16, bottom: pagePad(context)),
       children: [
-        TextButton.icon(onPressed: () => popOrGo(context, '/p/${widget.projectId}/users'), icon: const Icon(Icons.arrow_back, size: 18), label: const Text('Logged-in users')),
+        TextButton.icon(onPressed: () => popOrGo(context, '/p/${widget.projectId}/users'), icon: const Icon(Icons.arrow_back, size: 18), label: const Text('Users')),
         PageHeader(
           title: title,
-          subtitle: [
-            if (name != null && email != null) email,
-            if (name != null || email != null) widget.userId else 'Logged-in user · merged with pre-login activity on same device',
-          ].join(' · '),
+          subtitle: _revealed
+              ? [
+                  if (name != null && email != null) email,
+                  if (name != null || email != null) widget.userId else 'Logged-in user · merged with pre-login activity on same device',
+                ].join(' · ')
+              : 'Masked identity · ${shortUserId(widget.userId)}',
+          actions: [
+            if (_canReveal && !_revealed)
+              TextButton.icon(onPressed: _reveal, icon: const Icon(Icons.visibility_outlined, size: 18), label: const Text('Reveal')),
+          ],
         ),
         if (u['includesGuestActivity'] == true) ...[
           const SizedBox(height: 12),
@@ -138,11 +175,22 @@ class _UserDetailScreenState extends State<UserDetailScreen> {
         DetailSection(
           title: 'Profile',
           child: Column(children: [
-            DetailRow(label: 'User ID', value: widget.userId, mono: true, onCopy: () => copy(widget.userId)),
-            if (name != null) DetailRow(label: 'Name', value: name),
-            if (email != null) DetailRow(label: 'Email', value: email),
-            DetailRow(label: 'Phone', value: '${u['phone'] ?? ''}'),
-            DetailRow(label: 'Username', value: '${u['username'] ?? ''}'),
+            DetailRow(
+              label: 'User ID',
+              value: _revealed ? widget.userId : shortUserId(widget.userId),
+              mono: true,
+              onCopy: _revealed ? () => copy(widget.userId) : null,
+            ),
+            if (_revealed) ...[
+              if (name != null) DetailRow(label: 'Name', value: name),
+              if (email != null) DetailRow(label: 'Email', value: email),
+              if (phone != null && phone.isNotEmpty) DetailRow(label: 'Phone', value: phone),
+              if (username != null && username.isNotEmpty) DetailRow(label: 'Username', value: username),
+            ] else
+              DetailRow(
+                label: 'Identity',
+                value: _canReveal ? 'Hidden — Reveal (owner + Identity = Full)' : 'Hidden',
+              ),
             if (first != null && last != null)
               DetailRow(label: 'Active', value: '${DateFormat.yMMMd().format(first.toLocal())} – ${DateFormat.yMMMd().add_jm().format(last.toLocal())}'),
           ]),

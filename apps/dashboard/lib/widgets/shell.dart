@@ -6,11 +6,15 @@ import 'package:url_launcher/link.dart';
 import '../services/dashboard_scope.dart';
 import '../services/api_client.dart';
 import '../services/auth_service.dart';
+import '../services/period_state.dart';
 import '../theme/app_theme.dart';
 import '../utils/date_range.dart';
 import '../utils/project_nav.dart';
 import '../utils/responsive.dart';
+import '../utils/ui_visibility.dart';
 import 'dashboard_footer.dart';
+import 'filter_bar.dart';
+import 'period_picker.dart';
 import 'scout_logo.dart';
 
 class DashboardShell extends StatefulWidget {
@@ -32,7 +36,6 @@ class _DashboardShellState extends State<DashboardShell> {
   bool _wafVisible = true;
   bool _apiHitsVisible = false;
   String? _lastPath;
-  bool? _advancedOpenOverride;
 
   List<ProjectNavItem> _navItems() => projectNavItems(
         wafVisible: _wafVisible,
@@ -98,6 +101,8 @@ class _DashboardShellState extends State<DashboardShell> {
         settings[key] is Map ? Map<String, dynamic>.from(settings[key] as Map) : null;
     _wafVisible = WafRejectConfig.fromJson(section('waf')).visible ?? WafRejectConfig.defaultVisible;
     _apiHitsVisible = ApiHitsConfig.fromJson(section('apiHits')).visible ?? ApiHitsConfig.defaultVisible;
+    final id = widget.projectId;
+    if (id != null) UiVisibilityStore.instance.applySettings(id, settings);
   }
 
   Future<void> _refreshNavVisibility() async {
@@ -117,7 +122,8 @@ class _DashboardShellState extends State<DashboardShell> {
 
   String _locationFor(int i, BuildContext context) {
     final id = widget.projectId;
-    final periodQ = PeriodFilter.queryFromUri(GoRouterState.of(context).uri.queryParameters);
+    final uriQ = GoRouterState.of(context).uri.queryParameters;
+    final periodQ = PeriodFilter.queryFromUri(uriQ) ?? PeriodState.instance.period.toQuery();
     if (id == null) return '/projects';
     final items = _navItems();
     if (i < 0 || i >= items.length) return '/projects';
@@ -164,31 +170,20 @@ class _DashboardShellState extends State<DashboardShell> {
     }
 
     final items = _navItems();
-    final advancedOpen =
-        _advancedOpenOverride ?? projectNavIsAdvanced(items, selected);
-    Widget tile(int i) => _NavTile(
-          icon: items[i].icon,
-          activeIcon: items[i].activeIcon,
-          label: items[i].label,
-          selected: selected == i,
-          extended: extended,
-          location: _locationFor(i, context),
-          onTap: () => _onNav(i, context),
-        );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (var i = 0; i < items.length; i++)
-          if (items[i].group == ProjectNavGroup.primary) tile(i),
-        _AdvancedToggle(
-          extended: extended,
-          expanded: advancedOpen,
-          selected: !advancedOpen && projectNavIsAdvanced(items, selected),
-          onTap: () => setState(() => _advancedOpenOverride = !advancedOpen),
-        ),
-        if (advancedOpen)
-          for (var i = 0; i < items.length; i++)
-            if (items[i].group == ProjectNavGroup.advanced) tile(i),
+          if (items[i].group == ProjectNavGroup.primary)
+            _NavTile(
+              icon: items[i].icon,
+              activeIcon: items[i].activeIcon,
+              label: items[i].label,
+              selected: selected == i,
+              extended: extended,
+              location: _locationFor(i, context),
+              onTap: () => _onNav(i, context),
+            ),
       ],
     );
   }
@@ -282,9 +277,6 @@ class _DashboardShellState extends State<DashboardShell> {
     DashboardScope.projectId = widget.projectId;
     final path = GoRouterState.of(context).uri.path;
     DashboardScope.route = path;
-    if (_lastPath != null && _lastPath != path) {
-      _advancedOpenOverride = null;
-    }
     if (_lastPath != null && _lastPath!.contains('/settings') && !path.contains('/settings')) {
       _refreshNavVisibility();
     }
@@ -297,12 +289,23 @@ class _DashboardShellState extends State<DashboardShell> {
     final selected = _selectedIndex(context);
     final compact = isMobile(context);
 
-    final topBar = _TopBar(
-      compact: compact,
-      drawerMode: drawerMode,
-      projectName: _projectName,
-      onMenu: () => _scaffoldKey.currentState?.openDrawer(),
-      onProjects: () => context.go('/projects'),
+    final topBar = ListenableBuilder(
+      listenable: PeriodState.instance,
+      builder: (context, _) => _TopBar(
+        compact: compact,
+        drawerMode: drawerMode,
+        projectName: _projectName,
+        period: PeriodState.instance.period,
+        onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+        onProjects: () => context.go('/projects'),
+        onPeriodChanged: (p) async {
+          await PeriodState.instance.setPeriod(p);
+          if (!context.mounted) return;
+          final uri = GoRouterState.of(context).uri;
+          if (!uri.path.startsWith('/p/')) return;
+          context.go(uri.replace(queryParameters: PeriodFilter.replaceInQuery(uri.queryParameters, p)).toString());
+        },
+      ),
     );
 
     final content = DecoratedBox(
@@ -442,18 +445,23 @@ class _DashboardShellState extends State<DashboardShell> {
 }
 
 class _TopBar extends StatelessWidget {
-  const _TopBar(
-      {required this.compact,
-      required this.drawerMode,
-      required this.projectName,
-      required this.onMenu,
-      required this.onProjects});
+  const _TopBar({
+    required this.compact,
+    required this.drawerMode,
+    required this.projectName,
+    required this.period,
+    required this.onMenu,
+    required this.onProjects,
+    required this.onPeriodChanged,
+  });
 
   final bool compact;
   final bool drawerMode;
   final String? projectName;
+  final PeriodFilter period;
   final VoidCallback onMenu;
   final VoidCallback onProjects;
+  final ValueChanged<PeriodFilter> onPeriodChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -504,6 +512,17 @@ class _TopBar extends StatelessWidget {
                       color: AppTheme.text),
                 ),
               ),
+              if (compact)
+                IconButton(
+                  tooltip: 'Time range · ${period.label()}',
+                  onPressed: () => showPeriodPicker(context, current: period, onSelected: onPeriodChanged),
+                  icon: const Icon(Icons.date_range, size: 20),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: PeriodFilterBar(value: period, onChanged: onPeriodChanged),
+                ),
             ] else ...[
               if (!drawerMode) ...[
                 ScoutLogo(

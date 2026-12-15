@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:intl/intl.dart';
 
 import '../services/dashboard_log_service.dart';
 import '../services/api_client.dart';
@@ -12,71 +11,58 @@ import '../widgets/filter_bar.dart';
 import '../utils/screen_load.dart';
 import '../widgets/page_header.dart';
 import '../widgets/period_picker.dart';
+import '../widgets/stat_card.dart';
 
+/// Users tab: aggregates only (total / new / returning). No name list or PII search.
 class UsersScreen extends StatefulWidget {
   const UsersScreen({super.key, required this.projectId, this.initialPeriod = const PeriodFilter.days(7), this.initialQuery});
 
   final String projectId;
   final PeriodFilter initialPeriod;
+  /// Ignored — name/phone search removed from the public Users tab.
   final String? initialQuery;
 
   @override
   State<UsersScreen> createState() => _UsersScreenState();
 }
 
+class _UsersAgg {
+  const _UsersAgg({required this.total, required this.newUsers, required this.returning, required this.truncated});
+  final int total;
+  final int newUsers;
+  final int returning;
+  final bool truncated;
+}
+
 class _UsersScreenState extends State<UsersScreen> {
-  static const _pageSize = 50;
+  static const _pageSize = 100;
+  static const _maxPages = 50;
+
   final _api = ScoutApi();
-  final _scroll = ScrollController();
-  List<Map<String, dynamic>> _users = [];
+  _UsersAgg? _agg;
   bool _loading = true;
   bool _refreshing = false;
-  bool _loadingMore = false;
-  bool _hasMore = false;
-  String? _cursor;
   bool _hasData = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
-  late String _search = widget.initialQuery ?? '';
 
-  String get _cacheKey => screenCacheKey(
-        'users',
-        projectId: widget.projectId,
-        period: _period,
-        extra: _search.isNotEmpty ? {'q': _search} : null,
-      );
+  String get _cacheKey => screenCacheKey('users-agg', projectId: widget.projectId, period: _period);
 
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_onScroll);
     if (!_restore()) _load();
   }
 
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  void _onScroll() {
-    if (!_scroll.hasClients || !_hasMore || _loadingMore || _loading) return;
-    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) _loadMore();
-  }
-
   bool _restore() {
-    final cached = ScreenCache.instance.read<Object>(_cacheKey);
-    if (cached is List) {
-      _users = cached.cast<Map<String, dynamic>>();
-    } else if (cached is Map) {
-      final users = cached['users'];
-      if (users is! List) return false;
-      _users = users.cast<Map<String, dynamic>>();
-      _cursor = cached['cursor'] as String?;
-      _hasMore = cached['hasMore'] == true;
-    } else {
-      return false;
-    }
+    final cached = ScreenCache.instance.read<Map<String, dynamic>>(_cacheKey);
+    if (cached == null) return false;
+    _agg = _UsersAgg(
+      total: cached['total'] as int? ?? 0,
+      newUsers: cached['newUsers'] as int? ?? 0,
+      returning: cached['returning'] as int? ?? 0,
+      truncated: cached['truncated'] == true,
+    );
     _hasData = true;
     _loading = false;
     _refreshing = false;
@@ -85,9 +71,48 @@ class _UsersScreenState extends State<UsersScreen> {
   }
 
   void _syncUrl() {
-    final q = <String, String>{..._period.toQuery()};
-    if (_search.isNotEmpty) q['q'] = _search;
-    context.go(Uri(path: '/p/${widget.projectId}/users', queryParameters: q).toString());
+    context.go(Uri(path: '/p/${widget.projectId}/users', queryParameters: _period.toQuery()).toString());
+  }
+
+  DateTime _periodStartUtc() {
+    final now = DateTime.now().toUtc();
+    if (_period.isHours) return now.subtract(Duration(hours: _period.hours!));
+    if (_period.isPreset) return now.subtract(Duration(days: _period.days!));
+    return (_period.from ?? now).toUtc();
+  }
+
+  Future<_UsersAgg> _fetchAgg() async {
+    final since = _periodStartUtc();
+    var total = 0;
+    var newUsers = 0;
+    var returning = 0;
+    String? cursor;
+    var truncated = false;
+
+    for (var page = 0; page < _maxPages; page++) {
+      final res = await _api.fetchUsersPage(
+        widget.projectId,
+        period: _period,
+        limit: _pageSize,
+        cursor: cursor,
+      );
+      final users = (res['users'] as List).cast<Map<String, dynamic>>();
+      for (final u in users) {
+        total++;
+        final first = DateTime.tryParse(u['firstSeenAt'] as String? ?? '')?.toUtc();
+        if (first != null && !first.isBefore(since)) {
+          newUsers++;
+        } else {
+          returning++;
+        }
+      }
+      final hasMore = res['hasMore'] == true;
+      cursor = res['nextCursor'] as String?;
+      if (!hasMore || cursor == null) break;
+      if (page == _maxPages - 1) truncated = true;
+    }
+
+    return _UsersAgg(total: total, newUsers: newUsers, returning: returning, truncated: truncated);
   }
 
   Future<void> _load() async {
@@ -103,29 +128,30 @@ class _UsersScreenState extends State<UsersScreen> {
       );
     });
     try {
-      final page = await _api.fetchUsersPage(
-        widget.projectId,
-        period: _period,
-        limit: _pageSize,
-        q: _search.isEmpty ? null : _search,
-      );
-      final users = (page['users'] as List).cast<Map<String, dynamic>>();
-      _cursor = page['nextCursor'] as String?;
-      _hasMore = page['hasMore'] == true;
-      ScreenCache.instance.write(_cacheKey, {'users': users, 'cursor': _cursor, 'hasMore': _hasMore});
-      if (mounted) setState(() {
-        _users = users;
-        _hasData = true;
-        _loading = false;
-        _refreshing = false;
+      final agg = await _fetchAgg();
+      ScreenCache.instance.write(_cacheKey, {
+        'total': agg.total,
+        'newUsers': agg.newUsers,
+        'returning': agg.returning,
+        'truncated': agg.truncated,
       });
+      if (mounted) {
+        setState(() {
+          _agg = agg;
+          _hasData = true;
+          _loading = false;
+          _refreshing = false;
+        });
+      }
     } catch (e) {
       DashboardLogService.record(projectId: widget.projectId, message: formatLoadError(e));
-      if (mounted) setState(() {
-        _error = e;
-        _loading = false;
-        _refreshing = false;
-      });
+      if (mounted) {
+        setState(() {
+          _error = e;
+          _loading = false;
+          _refreshing = false;
+        });
+      }
     }
   }
 
@@ -139,52 +165,19 @@ class _UsersScreenState extends State<UsersScreen> {
     }
   }
 
-  void _setSearch(String q) {
-    _search = q.trim();
-    _syncUrl();
-    if (_restore()) {
-      setState(() {});
-    } else {
-      _load();
-    }
-  }
-
-  Future<void> _loadMore() async {
-    if (_loadingMore || !_hasMore || _cursor == null) return;
-    setState(() => _loadingMore = true);
-    try {
-      final page = await _api.fetchUsersPage(
-        widget.projectId,
-        period: _period,
-        limit: _pageSize,
-        q: _search.isEmpty ? null : _search,
-        cursor: _cursor,
-      );
-      if (!mounted) return;
-      setState(() {
-        _users = [..._users, ...(page['users'] as List).cast<Map<String, dynamic>>()];
-        _hasMore = page['hasMore'] == true;
-        _cursor = page['nextCursor'] as String?;
-        _loadingMore = false;
-      });
-      ScreenCache.instance.write(_cacheKey, {'users': _users, 'cursor': _cursor, 'hasMore': _hasMore});
-    } catch (_) {
-      if (mounted) setState(() => _loadingMore = false);
-    }
-  }
-
   void _openPeriodPicker() => showPeriodPicker(context, current: _period, onSelected: _setPeriod);
 
   @override
   Widget build(BuildContext context) {
+    final agg = _agg;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
         padding: pageInsets(context, top: pagePad(context)),
         child: PageHeader(
-          title: 'Logged-in users',
-          subtitle: _search.isNotEmpty
-              ? '${_users.length} matches for “$_search”'
-              : '${_users.length} identified accounts · guest devices stay in Events & Sessions',
+          title: 'Users',
+          subtitle: agg == null
+              ? 'Identified accounts in this period (counts only)'
+              : '${agg.total}${agg.truncated ? '+' : ''} identified · names stay on issue/session detail',
           period: _period,
           onPeriodTap: _openPeriodPicker,
           actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
@@ -192,13 +185,7 @@ class _UsersScreenState extends State<UsersScreen> {
       ),
       Padding(
         padding: pageInsets(context, top: 12),
-        child: FilterBar(
-          period: _period,
-          onPeriodChanged: _setPeriod,
-          searchHint: 'User, email, phone, install id, device name…',
-          searchValue: _search,
-          onSearch: _setSearch,
-        ),
+        child: FilterBar(period: _period, onPeriodChanged: _setPeriod),
       ),
       Expanded(
         child: AsyncScreenBody(
@@ -206,115 +193,76 @@ class _UsersScreenState extends State<UsersScreen> {
           refreshing: _refreshing,
           error: _error,
           onRetry: _load,
-          placeholderLayout: PlaceholderLayout.list,
-          empty: !_loading && _users.isEmpty
-              ? EmptyState(
-                  icon: _search.isNotEmpty ? Icons.search_off : Icons.people_outline,
-                  title: _search.isNotEmpty ? 'No users match your search' : 'No logged-in users yet',
-                  subtitle: _search.isNotEmpty
-                      ? 'Try a different name, email, or user id'
-                      : 'When the SDK sends a real user id (not the install UUID), they appear here with profile and device context from the client.',
+          placeholderLayout: PlaceholderLayout.dashboard,
+          empty: !_loading && agg != null && agg.total == 0
+              ? const EmptyState(
+                  icon: Icons.people_outline,
+                  title: 'No identified users yet',
+                  subtitle: 'When the SDK sends a real user id, counts appear here. Open an issue to see affected users.',
                 )
               : null,
-          builder: (context) => RefreshIndicator(
-            onRefresh: _load,
-            child: ListView.builder(
-              key: PageStorageKey('users-${widget.projectId}'),
-              controller: _scroll,
-              padding: pageInsets(context, top: 12, bottom: pagePad(context)),
-              itemCount: _users.length + (_hasMore ? 1 : 0),
-              itemBuilder: (_, i) {
-                if (i >= _users.length) {
-                  return Center(
-                    child: TextButton(
-                      onPressed: _loadingMore ? null : _loadMore,
-                      child: Text(_loadingMore ? 'Loading…' : 'Load more'),
+          builder: (context) {
+            final a = agg!;
+            return RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                key: PageStorageKey('users-agg-${widget.projectId}'),
+                padding: pageInsets(context, top: 12, bottom: pagePad(context)),
+                children: [
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      SizedBox(
+                        width: 160,
+                        child: StatCard(
+                          label: 'Identified users',
+                          value: '${a.total}${a.truncated ? '+' : ''}',
+                          icon: Icons.people_outline,
+                          color: AppTheme.primary,
+                          hint: _period.displayLabel(),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 160,
+                        child: StatCard(
+                          label: 'New',
+                          value: '${a.newUsers}',
+                          icon: Icons.person_add_alt_1_outlined,
+                          color: AppTheme.success,
+                          hint: 'First seen in period',
+                        ),
+                      ),
+                      SizedBox(
+                        width: 160,
+                        child: StatCard(
+                          label: 'Returning',
+                          value: '${a.returning}',
+                          icon: Icons.history,
+                          color: AppTheme.info,
+                          hint: 'Seen before this period',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Name, email, and phone stay hidden on this tab. Open an issue or session and use Reveal (owner + Identity = Full) when you need identity.',
+                    style: const TextStyle(fontSize: 12, color: AppTheme.muted, height: 1.4),
+                  ),
+                  if (a.truncated) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Counts capped after ${_pageSize * _maxPages} users — totals may be higher.',
+                      style: const TextStyle(fontSize: 12, color: AppTheme.warning),
                     ),
-                  );
-                }
-                return _UserCard(user: _users[i], onTap: () => context.push('/p/${widget.projectId}/users/${Uri.encodeComponent(_users[i]['userId'] as String)}'));
-              },
-            ),
-          ),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
       ),
     ]);
-  }
-}
-
-class _UserCard extends StatelessWidget {
-  const _UserCard({required this.user, required this.onTap});
-
-  final Map<String, dynamic> user;
-  final VoidCallback onTap;
-
-  static String _shortId(String id) => id.length > 16 ? '${id.substring(0, 10)}…${id.substring(id.length - 4)}' : id;
-
-  @override
-  Widget build(BuildContext context) {
-    final email = user['email'] as String?;
-    final name = user['displayName'] as String?;
-    final username = user['username'] as String?;
-    final userId = user['userId'] as String;
-    final title = name ?? email ?? username ?? 'User ${_shortId(userId)}';
-    final subtitle = name != null
-        ? (email ?? username)
-        : (email != null && username != null ? username : null);
-    final last = DateTime.tryParse(user['lastSeenAt'] as String? ?? '');
-    final errors = user['errorCount'] as int? ?? 0;
-    final events = user['eventCount'] as int? ?? 0;
-    final contextLine = [
-      if (user['platform'] != null) '${user['platform']}',
-      if (user['appVersion'] != null) 'v${user['appVersion']}',
-      if (user['country'] != null) '${user['country']}',
-      if (user['deviceName'] != null) '${user['deviceName']}',
-    ].join(' · ');
-    final activity = [
-      if (last != null) TextSpan(text: 'Last ${DateFormat.MMMd().add_jm().format(last.toLocal())} · ', style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
-      TextSpan(text: '$events events', style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
-      if (errors > 0) TextSpan(text: ' · $errors errors', style: const TextStyle(fontSize: 11, color: AppTheme.error, fontWeight: FontWeight.w600)),
-    ];
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        color: AppTheme.panel,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: errors > 0 ? AppTheme.error.withValues(alpha: 0.35) : AppTheme.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              CircleAvatar(
-                radius: 18,
-                backgroundColor: AppTheme.primary.withValues(alpha: 0.12),
-                child: Text((title.isNotEmpty ? title[0] : '?').toUpperCase(), style: const TextStyle(color: AppTheme.primary, fontWeight: FontWeight.w800, fontSize: 14)),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(title, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
-                  if (subtitle != null) Text(subtitle, style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
-                  if (name != null || email != null || username != null)
-                    Text(_shortId(userId), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: AppTheme.muted, fontFamily: 'monospace')),
-                  if (contextLine.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(contextLine, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
-                  ],
-                  const SizedBox(height: 2),
-                  Text.rich(TextSpan(children: activity)),
-                ]),
-              ),
-              const Padding(padding: EdgeInsets.only(top: 2), child: Icon(Icons.chevron_right, size: 18, color: AppTheme.muted)),
-            ]),
-          ),
-        ),
-      ),
-    );
   }
 }

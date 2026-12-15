@@ -5,19 +5,18 @@ import 'package:scout_models/scout_models.dart';
 
 import '../services/api_client.dart';
 import '../services/dashboard_log_service.dart';
+import '../services/period_state.dart';
 import '../services/screen_cache.dart';
 import '../utils/clipboard.dart';
 import '../utils/date_range.dart';
 import '../utils/report_pdf.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
-import '../widgets/filter_bar.dart';
 import '../widgets/page_header.dart';
-import '../widgets/period_picker.dart';
 import '../widgets/shared_report_view.dart';
 
 class ReportsScreen extends StatefulWidget {
-  const ReportsScreen({super.key, required this.projectId, this.initialPeriod = const PeriodFilter.days(30)});
+  const ReportsScreen({super.key, required this.projectId, this.initialPeriod = PeriodState.defaultPeriod});
 
   final String projectId;
   final PeriodFilter initialPeriod;
@@ -37,6 +36,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   bool _exporting = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
+  bool _ignoreGlobalPeriod = false;
 
   String get _cacheKey => screenCacheKey(
         'reports',
@@ -48,7 +48,32 @@ class _ReportsScreenState extends State<ReportsScreen> {
   @override
   void initState() {
     super.initState();
+    PeriodState.instance.addListener(_onGlobalPeriod);
+    if (_period != PeriodState.instance.period) {
+      _ignoreGlobalPeriod = true;
+      PeriodState.instance.setPeriod(_period);
+      _ignoreGlobalPeriod = false;
+    }
     if (!_restore()) _load();
+  }
+
+  @override
+  void dispose() {
+    PeriodState.instance.removeListener(_onGlobalPeriod);
+    super.dispose();
+  }
+
+  void _onGlobalPeriod() {
+    if (!mounted || _ignoreGlobalPeriod) return;
+    final next = PeriodState.instance.period;
+    if (next == _period) return;
+    _period = next;
+    context.go(Uri(path: '/p/${widget.projectId}/reports', queryParameters: next.toQuery()).toString());
+    if (_restore()) {
+      setState(() {});
+    } else {
+      _load();
+    }
   }
 
   bool _restore() {
@@ -97,15 +122,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
-  void _setPeriod(PeriodFilter p) {
-    _period = p;
-    if (_restore()) {
-      setState(() {});
-    } else {
-      _load();
-    }
-  }
-
   void _selectType(ReportType t) {
     if (t == _type) return;
     setState(() => _type = t);
@@ -145,8 +161,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
-  void _openPeriodPicker() => showPeriodPicker(context, current: _period, onSelected: _setPeriod);
-
   @override
   Widget build(BuildContext context) {
     return AsyncScreenBody(
@@ -165,9 +179,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
       children: [
         PageHeader(
           title: 'Reports',
-          subtitle: 'Audience-tailored briefs · ${_period.comparisonLabel()}',
+          subtitle: '${_period.displayLabel()} · audience-tailored briefs · ${_period.comparisonLabel()}',
           period: _period,
-          onPeriodTap: _openPeriodPicker,
           actions: [
             IconButton(onPressed: _load, icon: const Icon(Icons.refresh), tooltip: 'Refresh'),
             if (report != null && _type == ReportType.improvement)
@@ -191,8 +204,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
               ChoiceChip(label: Text(t.label), selected: _type == t, onSelected: (_) => _selectType(t)),
           ],
         ),
-        const SizedBox(height: 12),
-        FilterBar(period: _period, onPeriodChanged: _setPeriod),
         const SizedBox(height: 20),
         if (report != null)
           SharedReportView(

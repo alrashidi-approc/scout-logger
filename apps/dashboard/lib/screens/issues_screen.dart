@@ -6,25 +6,46 @@ import '../widgets/event_card.dart';
 import '../widgets/route_link.dart';
 import '../widgets/filter_bar.dart';
 import '../theme/app_theme.dart';
+import '../services/period_state.dart';
 import '../utils/project_list_filters.dart';
 import '../widgets/page_header.dart';
 import '../utils/date_range.dart';
+import '../utils/labels.dart';
 import '../utils/responsive.dart';
-import '../widgets/period_picker.dart';
+
+/// Server `sort=priority` and omitted `sort` both mean priority.
+/// `newest` is `last_seen_at DESC`. `users` / `events` sort the loaded page.
+enum _IssueSort {
+  priority('priority', 'Priority'),
+  newest('newest', 'Newest'),
+  users('users', 'Most users'),
+  events('events', 'Most events');
+
+  const _IssueSort(this.query, this.label);
+  final String query;
+  final String label;
+
+  static _IssueSort fromQuery(String? raw) => switch (raw) {
+        'newest' => newest,
+        'users' => users,
+        'events' => events,
+        _ => priority,
+      };
+}
 
 class IssuesScreen extends StatefulWidget {
   const IssuesScreen({
     super.key,
     required this.projectId,
     this.initialType,
-    this.initialStatus,
-    this.initialPeriod = const PeriodFilter.days(30),
+    this.initialStatus = 'open',
+    this.initialPeriod = PeriodState.defaultPeriod,
     this.initialQuery,
     this.initialEnvironment,
     this.initialAppVersion,
     this.initialDeviceName,
     this.initialHideNoise = true,
-    this.initialByPriority = false,
+    this.initialSort,
     this.initialFirstRelease,
   });
 
@@ -37,7 +58,7 @@ class IssuesScreen extends StatefulWidget {
   final String? initialAppVersion;
   final String? initialDeviceName;
   final bool initialHideNoise;
-  final bool initialByPriority;
+  final String? initialSort;
   final String? initialFirstRelease;
 
   @override
@@ -51,21 +72,34 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
   String? _cursor;
   bool _hasMore = false;
   bool _loadingMore = false;
-  bool _sortBySeverity = false;
-
-  static const _sevRank = {'high': 0, 'medium': 1, 'low': 2};
+  late _IssueSort _sort = _IssueSort.fromQuery(widget.initialSort);
 
   List<Map<String, dynamic>> get _displayIssues {
-    if (!_sortBySeverity) return _issues;
-    final sorted = [..._issues];
-    sorted.sort((a, b) =>
-        (_sevRank[a['severity']] ?? 3).compareTo(_sevRank[b['severity']] ?? 3));
-    return sorted;
+    final key = switch (_sort) {
+      _IssueSort.users => 'affectedUsers',
+      _IssueSort.events => 'eventCount',
+      _ => null,
+    };
+    if (key == null) return _issues;
+    final indexed = _issues.indexed.toList();
+    indexed.sort((a, b) {
+      final byCount = _metric(b.$2, key).compareTo(_metric(a.$2, key));
+      if (byCount != 0) return byCount;
+      return a.$1.compareTo(b.$1);
+    });
+    return [for (final row in indexed) row.$2];
   }
+
+  int _metric(Map<String, dynamic> issue, String key) {
+    final value = issue[key];
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return 0;
+  }
+
   late String? _typeFilter;
   late String? _statusFilter;
   late bool _hideNoise = widget.initialHideNoise;
-  late bool _byPriority = widget.initialByPriority;
   late String? _firstRelease = widget.initialFirstRelease;
 
   @override
@@ -83,29 +117,51 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
           'appVersion': appVersion,
           'device': deviceName,
           'noise': _hideNoise ? 'hide' : null,
-          'sort': _byPriority ? 'priority' : null,
+          'sort': _sort.query,
           'firstRelease': _firstRelease,
         },
       );
+
+  bool _ignoreGlobalPeriod = false;
 
   @override
   void initState() {
     super.initState();
     _typeFilter = widget.initialType;
-    _statusFilter = widget.initialStatus;
+    _statusFilter = widget.initialStatus ?? 'open';
     period = widget.initialPeriod;
     search = widget.initialQuery ?? '';
     environment = widget.initialEnvironment;
     appVersion = widget.initialAppVersion;
     deviceName = widget.initialDeviceName;
     _scroll.addListener(_onScroll);
+    PeriodState.instance.addListener(_onGlobalPeriod);
+    if (period != PeriodState.instance.period) {
+      _ignoreGlobalPeriod = true;
+      PeriodState.instance.setPeriod(period);
+      _ignoreGlobalPeriod = false;
+    }
     if (!_restore()) _load();
   }
 
   @override
   void dispose() {
+    PeriodState.instance.removeListener(_onGlobalPeriod);
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onGlobalPeriod() {
+    if (!mounted || _ignoreGlobalPeriod) return;
+    final next = PeriodState.instance.period;
+    if (next == period) return;
+    setState(() => period = next);
+    _syncUrl();
+    if (_restore()) {
+      setState(() {});
+    } else {
+      _load();
+    }
   }
 
   void _onScroll() {
@@ -141,7 +197,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     if (search.isNotEmpty) q['q'] = search;
     q.addAll(facetQuery);
     q['noise'] = _hideNoise ? 'hide' : 'all';
-    if (_byPriority) q['sort'] = 'priority';
+    q['sort'] = _sort.query;
     if (_firstRelease case final r?) q['firstRelease'] = r;
     context.go(Uri(path: '/p/${widget.projectId}/issues', queryParameters: q.isEmpty ? null : q).toString());
   }
@@ -157,7 +213,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
           appVersion: appVersion,
           deviceName: deviceName,
           hideNoise: _hideNoise,
-          byPriority: _byPriority,
+          byPriority: _sort == _IssueSort.priority,
           firstRelease: _firstRelease,
           limit: _pageSize,
         ),
@@ -182,7 +238,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
         appVersion: appVersion,
         deviceName: deviceName,
         hideNoise: _hideNoise,
-        byPriority: _byPriority,
+        byPriority: _sort == _IssueSort.priority,
         firstRelease: _firstRelease,
         limit: _pageSize,
         cursor: _cursor,
@@ -203,7 +259,6 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
   void _apply({
     String? type,
     String? status,
-    PeriodFilter? period,
     String? search,
     bool reloadType = false,
     bool reloadStatus = false,
@@ -217,19 +272,13 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     bool setDeviceName = false,
     bool clearDeviceName = false,
     bool? hideNoise,
-    bool? byPriority,
     String? firstRelease,
   }) {
     setState(() {
       if (hideNoise != null) _hideNoise = hideNoise;
-      if (byPriority != null) {
-        _byPriority = byPriority;
-        if (byPriority) _sortBySeverity = false;
-      }
       if (firstRelease != null) _firstRelease = firstRelease.trim().isEmpty ? null : firstRelease.trim();
       if (reloadType) _typeFilter = type;
       if (reloadStatus) _statusFilter = status;
-      if (period != null) this.period = period;
       if (search != null) this.search = search;
       if (setEnvironment) this.environment = environment;
       if (clearEnvironment) this.environment = null;
@@ -246,7 +295,18 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     }
   }
 
-  void _openPeriodPicker() => showPeriodPicker(context, current: period, onSelected: (p) => _apply(period: p));
+  void _setSort(_IssueSort next) {
+    if (next == _sort) return;
+    final refetch = next == _IssueSort.priority || _sort == _IssueSort.priority;
+    setState(() => _sort = next);
+    _syncUrl();
+    if (!refetch) return;
+    if (_restore()) {
+      setState(() {});
+    } else {
+      _load();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -268,9 +328,8 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
             sliver: SliverToBoxAdapter(
               child: PageHeader(
                 title: 'Issues',
-                subtitle: '${_issues.length} issues · $totalEvents events · ${period.label()}',
+                subtitle: '${period.displayLabel()} · ${_issues.length} issues · $totalEvents events',
                 period: period,
-                onPeriodTap: _openPeriodPicker,
                 actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
               ),
             ),
@@ -279,12 +338,11 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
             padding: insets.copyWith(top: 12),
             sliver: SliverToBoxAdapter(
               child: FilterBar(
-                period: period,
-                onPeriodChanged: (p) => _apply(period: p),
-                includeHourPresets: true,
                 searchHint: 'Title, user id, device id, email…',
                 searchValue: search,
                 onSearch: (q) => _apply(search: q),
+                collapseAdvanced: true,
+                advancedActiveCount: _firstRelease == null ? 0 : 1,
                 typeOptions: const [null, 'error', 'crash', 'network'],
                 typeSelected: _typeFilter,
                 onTypeSelected: (t) => _apply(type: t, reloadType: true),
@@ -297,45 +355,57 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
                 deviceNameOptions: deviceNames,
                 deviceNameSelected: deviceName,
                 onDeviceNameSelected: (v) => _apply(deviceName: v, setDeviceName: true, clearDeviceName: v == null),
+                advancedFilters: [
+                  SizedBox(
+                    width: 220,
+                    child: TextFormField(
+                      key: ValueKey(_firstRelease),
+                      initialValue: _firstRelease,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        hintText: 'New in release…',
+                        prefixIcon: Icon(Icons.new_releases_outlined, size: 16),
+                      ),
+                      onFieldSubmitted: (v) => _apply(firstRelease: v),
+                    ),
+                  ),
+                ],
                 extra: [
                   Wrap(
                     spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      FilterChip(label: const Text('All status'), selected: _statusFilter == null, onSelected: (_) => _apply(status: null, reloadStatus: true)),
                       FilterChip(label: const Text('Open'), selected: _statusFilter == 'open', onSelected: (_) => _apply(status: 'open', reloadStatus: true)),
                       FilterChip(label: const Text('Resolved'), selected: _statusFilter == 'resolved', onSelected: (_) => _apply(status: 'resolved', reloadStatus: true)),
                       FilterChip(label: const Text('Muted'), selected: _statusFilter == 'ignored', onSelected: (_) => _apply(status: 'ignored', reloadStatus: true)),
-                      FilterChip(
-                        avatar: const Icon(Icons.sort, size: 16),
-                        label: const Text('Sort by severity'),
-                        selected: _sortBySeverity,
-                        onSelected: (v) => setState(() => _sortBySeverity = v),
-                      ),
-                      FilterChip(
-                        avatar: const Icon(Icons.low_priority, size: 16),
-                        label: const Text('Sort by priority'),
-                        selected: _byPriority && !_sortBySeverity,
-                        onSelected: (v) => _apply(byPriority: v),
+                      SizedBox(
+                        width: 168,
+                        child: DropdownButtonFormField<_IssueSort>(
+                          value: _sort,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Sort',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          ),
+                          items: [
+                            for (final option in _IssueSort.values)
+                              DropdownMenuItem(
+                                value: option,
+                                child: Text(option.label, style: const TextStyle(fontSize: 13)),
+                              ),
+                          ],
+                          onChanged: (next) {
+                            if (next case final selected?) _setSort(selected);
+                          },
+                        ),
                       ),
                       FilterChip(
                         avatar: const Icon(Icons.graphic_eq, size: 16),
-                        label: const Text('Signal'),
+                        label: Text(Labels.hideNoise.label),
                         selected: _hideNoise,
                         onSelected: (v) => _apply(hideNoise: v),
-                        tooltip: 'Hide noise, expected, and device-loop issues (default on). Off = All.',
-                      ),
-                      SizedBox(
-                        width: 220,
-                        child: TextFormField(
-                          key: ValueKey(_firstRelease),
-                          initialValue: _firstRelease,
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            hintText: 'New in release…',
-                            prefixIcon: Icon(Icons.new_releases_outlined, size: 16),
-                          ),
-                          onFieldSubmitted: (v) => _apply(firstRelease: v),
-                        ),
+                        tooltip: Labels.hideNoise.tooltip,
                       ),
                     ],
                   ),

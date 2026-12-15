@@ -195,6 +195,8 @@ void main() {
     final s = SmartIssueSummary.fromIssue({'title': 'empty', 'eventCount': 0}, const []);
     expect(s.markdown, contains('## Smart summary'));
     expect(s.why, isNotEmpty);
+    expect(s.isBoilerplate, isTrue);
+    expect(s.isRuleSpecific, isFalse);
   });
 
   test('network tenant_missing explains client header failure', () {
@@ -256,5 +258,6 @@ void main() {
     expect(s.why.toLowerCase(), isNot(contains('failed at: unknown')));
     expect(s.next.join(' '), contains('x-tenant-id'));
     expect(s.next.join(' '), isNot(contains('Confirm first hard failure')));
+    expect(s.isRuleSpecific, isTrue);
   });
 }

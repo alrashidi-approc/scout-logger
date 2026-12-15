@@ -13,14 +13,17 @@ import '../utils/issue_rules.dart';
 import '../utils/project_roles.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
+import '../utils/ui_visibility.dart';
 import '../widgets/page_header.dart';
 import '../widgets/privacy_defaults_banner.dart';
 import '../widgets/sdk_health_card.dart';
 
 class ProjectSettingsScreen extends StatefulWidget {
-  const ProjectSettingsScreen({super.key, required this.projectId});
+  const ProjectSettingsScreen({super.key, required this.projectId, this.initialTab});
 
   final String projectId;
+  /// Optional tab id from `?tab=` (general|capture|rules|notifications|team|data).
+  final String? initialTab;
 
   @override
   State<ProjectSettingsScreen> createState() => _ProjectSettingsScreenState();
@@ -89,6 +92,19 @@ class _ProjectSettingsCache {
 }
 
 class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
+  static const _tabLabels = [
+    'General',
+    'Capture & privacy',
+    'Issue rules',
+    'Notifications',
+    'Team',
+    'Data & retention',
+    'Labs',
+  ];
+  late int _settingsTab = _tabIndexFor(widget.initialTab);
+  bool _dirty = false;
+  final Set<int> _dirtyTabs = {};
+  String? _projectName;
   final _api = ScoutApi();
   bool _loading = true;
   bool _refreshing = false;
@@ -139,6 +155,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
   Set<String> _wafEnvironments = {};
   Set<String> _wafAppVersions = {};
   bool _apiHitsVisible = ApiHitsConfig.defaultVisible;
+  Map<String, bool> _uiVisibility = defaultUiVisibility();
   List<String> _facetEnvironments = [];
   List<String> _facetAppVersions = [];
   final _quietDaysCtrl = TextEditingController(text: '0');
@@ -151,6 +168,16 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
 
   String get _cacheKey =>
       screenCacheKey('project-settings', projectId: widget.projectId);
+
+  static int _tabIndexFor(String? raw) => switch (raw) {
+        'capture' || 'privacy' => 1,
+        'rules' || 'issue-rules' => 2,
+        'notifications' => 3,
+        'team' => 4,
+        'data' || 'retention' => 5,
+        'labs' => 6,
+        _ => 0,
+      };
 
   @override
   void dispose() {
@@ -238,6 +265,8 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     _hasData = true;
     _loading = false;
     _refreshing = false;
+          _dirty = false;
+          _dirtyTabs.clear();
     _error = null;
     return true;
   }
@@ -299,10 +328,16 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
         _api.fetchSdkHealth(widget.projectId),
         _api.fetchFilterFacets(widget.projectId,
             period: const PeriodFilter.days(90)),
+        _api.fetchProjects(),
       ]);
-      final settings = results[0];
-      final health = results[1];
-      final facets = results[2];
+      final settings = results[0] as Map<String, dynamic>;
+      final health = results[1] as Map<String, dynamic>;
+      final facets = results[2] as Map<String, dynamic>;
+      final projects = results[3] as List<Map<String, dynamic>>;
+      final projectName = projects
+          .where((p) => p['id'] == widget.projectId)
+          .map((p) => p['name'] as String?)
+          .firstOrNull;
       String? role = AuthService.instance.isAdmin
           ? 'owner'
           : ProjectAccessService.instance.role(widget.projectId);
@@ -334,6 +369,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
         setState(() {
           _role = role;
           _members = members;
+          _projectName = projectName;
           _configVersion = remote.configVersion;
           _levels = sdk.enabledLevels!.toSet();
           _flutterHooks = sdk.enableFlutterHooks!;
@@ -366,6 +402,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
                 settings['apiHits'] is Map ? Map<String, dynamic>.from(settings['apiHits'] as Map) : null,
               ).visible ??
               ApiHitsConfig.defaultVisible;
+          _uiVisibility = uiVisibilityFromSettings(settings);
           _facetEnvironments = (facets['environments'] as List?)
                   ?.map((e) => e.toString())
                   .toList() ??
@@ -378,9 +415,11 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           _setIssueRules(IssueRules.fromJson(settings['issueRules']));
           _hasData = true;
           _loading = false;
-
           _refreshing = false;
+          _dirty = false;
+          _dirtyTabs.clear();
         });
+        UiVisibilityStore.instance.applySettings(widget.projectId, {'uiVisibility': uiVisibilityToJson(_uiVisibility)});
         _writeCache();
       }
     } catch (e) {
@@ -397,7 +436,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     }
   }
 
-  Future<void> _save() async {
+  Future<bool> _save() async {
     final parsed = IssueRules.parseForm(
       quietDays: _quietDaysCtrl.text,
       regexes: _ignoreRegexesCtrl.text,
@@ -407,7 +446,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     final issueRules = parsed.rules;
     if (issueRules == null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Issue rules: ${parsed.error}')));
-      return;
+      return false;
     }
     setState(() => _saving = true);
     try {
@@ -445,27 +484,37 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           'appVersions': normalizeStringList(_wafAppVersions.toList()),
         },
         'apiHits': {'visible': _apiHitsVisible},
+        'uiVisibility': uiVisibilityToJson(_uiVisibility),
       });
       if (mounted) {
         setState(() {
           _configVersion =
               settings['configVersion'] as int? ?? _configVersion + 1;
           _setIssueRules(IssueRules.fromJson(settings['issueRules']));
+          if (settings['uiVisibility'] is Map) {
+            _uiVisibility = uiVisibilityFromSettings(settings);
+          }
           _saving = false;
+          _dirtyTabs.clear();
+          _dirty = false;
         });
+        UiVisibilityStore.instance.applySettings(widget.projectId, {'uiVisibility': uiVisibilityToJson(_uiVisibility)});
         _writeCache();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
               content: Text(
                   'Settings saved — expected network rules reapplied to recent events; apps pick SDK config up on next launch')),
         );
+        return true;
       }
+      return false;
     } catch (e) {
       if (mounted) {
         setState(() => _saving = false);
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
+      return false;
     }
   }
 
@@ -690,13 +739,39 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
   }
 
   Future<void> _confirmDelete() async {
+    final name = _projectName?.trim();
+    if (name == null || name.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Project name unavailable — reload settings and try again')),
+      );
+      return;
+    }
+    final ctrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete project?'),
-        content: const Text(
-          'This permanently deletes the project, all events, issues, and sessions. '
-          'Mobile apps using this DSN will stop reporting. This cannot be undone.',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'This permanently deletes the project, all events, issues, and sessions. '
+              'Type "$name" to confirm. This cannot be undone.',
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: 'Project name',
+                hintText: name,
+              ),
+              onSubmitted: (v) {
+                if (v.trim() == name) Navigator.pop(ctx, true);
+              },
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -704,12 +779,15 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
               child: const Text('Cancel')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: AppTheme.error),
-            onPressed: () => Navigator.pop(ctx, true),
+            onPressed: () {
+              if (ctrl.text.trim() == name) Navigator.pop(ctx, true);
+            },
             child: const Text('Delete'),
           ),
         ],
       ),
     );
+    ctrl.dispose();
     if (ok != true || !mounted) return;
     setState(() => _deleting = true);
     try {
@@ -736,42 +814,974 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     );
   }
 
+  void _edit(VoidCallback fn, {int? tab}) {
+    setState(() {
+      _dirty = true;
+      _dirtyTabs.add(tab ?? _settingsTab);
+      fn();
+    });
+  }
+
+  void _clearDirty([int? tab]) {
+    setState(() {
+      if (tab != null) {
+        _dirtyTabs.remove(tab);
+      } else {
+        _dirtyTabs.clear();
+      }
+      _dirty = _dirtyTabs.isNotEmpty;
+    });
+  }
+
+  Future<void> _saveTab(int tab) async {
+    final ok = await _save();
+    if (!mounted || !ok) return;
+    _clearDirty(tab);
+  }
+
+  Widget _tabSaveBar(int tab) {
+    final dirty = _dirtyTabs.contains(tab);
+    final canRecommend = tab == 0 || tab == 1 || tab == 2 || tab == 5;
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (dirty)
+            const Text('Unsaved changes',
+                style: TextStyle(color: AppTheme.warning, fontWeight: FontWeight.w600, fontSize: 13)),
+          if (canRecommend)
+            OutlinedButton.icon(
+              onPressed: () => _applyRecommended(tab),
+              icon: const Icon(Icons.recommend_outlined, size: 18),
+              label: const Text('Use recommended'),
+            ),
+          FilledButton.icon(
+            onPressed: _saving ? null : () => _saveTab(tab),
+            icon: _saving
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.save_outlined, size: 18),
+            label: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Fills the active tab with recommended values only — does not save, and never clears expected network rules.
+  void _applyRecommended(int tab) {
+    _edit(() {
+      switch (tab) {
+        case 0:
+          _apiHitsVisible = ApiHitsConfig.defaultVisible;
+          _wafVisible = true;
+          _wafStatusCodes = WafRejectConfig.defaultStatusCodes.toSet();
+          _wafCodesCtrl.text = _wafStatusCodes.join(', ');
+          _wafContentTypes = WafRejectConfig.defaultContentTypes.toSet();
+          _wafTypesCtrl.text = _wafContentTypes.join(', ');
+          _wafEnvironments = {};
+          _wafAppVersions = {};
+        case 1:
+          final rec = ProjectSdkConfig.privacyDefaults().resolved();
+          _levels = ProjectSdkConfig.defaultEnabledLevels.toSet();
+          _flutterHooks = rec.enableFlutterHooks ?? true;
+          _trackNavigation = rec.trackNavigation ?? true;
+          _networkBodies = rec.networkCaptureBodies ?? true;
+          _captureFailedBodies = rec.captureFailedBodies ?? true;
+          _captureSuccessBodies = rec.captureSuccessBodies ?? false;
+          _slowThresholdMs = rec.networkSlowThresholdMs ?? 3000;
+          _networkLogScope = rec.networkLogScope ?? 'errorsAndSlow';
+          _identityMode = 'hashed';
+          _ignoreCodes = {};
+          _ignoreCodesCtrl.text = '';
+          _faultEdits = _buildFaultEdits(const {});
+          // Keep `_expectedResponses` as-is.
+        case 2:
+          _quietDaysCtrl.text = '0';
+          _ignoreRegexesCtrl.text = '';
+          _ignorePrefixesCtrl.text = '';
+          _setIssueRules(IssueRules(
+            autoResolveQuietDays: 0,
+            ignoreMessageRegexes: const [],
+            ignoreCulpritPrefixes: const [],
+            ownerRules: _ownerRules,
+          ));
+        case 5:
+          _retentionEnabled = true;
+          _routineDays = 30;
+          _errorDays = 90;
+          _routineDaysCtrl.text = '30';
+          _errorDaysCtrl.text = '90';
+      }
+    }, tab: tab);
+  }
+
   Widget _buildContent(BuildContext context) {
+    final tab = _settingsTab;
     return ListView(
-      padding:
-          pageInsets(context, top: pagePad(context), bottom: pagePad(context)),
+      padding: pageInsets(context, top: pagePad(context), bottom: pagePad(context)),
       children: [
         PageHeader(
           title: 'Project settings',
-          subtitle: 'SDK remote config (v$_configVersion) and team access',
-          actions: [
-            FilledButton.icon(
-              onPressed: _saving ? null : _save,
-              icon: _saving
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.save_outlined, size: 18),
-              label: const Text('Save'),
-            ),
-          ],
+          subtitle: _dirty
+              ? 'SDK remote config (v$_configVersion) · Unsaved changes'
+              : 'SDK remote config (v$_configVersion) and team access',
+        ),
+        const SizedBox(height: 12),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (var i = 0; i < _tabLabels.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                ChoiceChip(
+                  label: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text(_tabLabels[i]),
+                    if (_dirtyTabs.contains(i)) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(color: AppTheme.warning, shape: BoxShape.circle),
+                      ),
+                    ],
+                  ]),
+                  selected: tab == i,
+                  onSelected: (_) => setState(() => _settingsTab = i),
+                ),
+              ],
+            ],
+          ),
         ),
         const SizedBox(height: 16),
+        ...switch (tab) {
+          0 => _generalTab(),
+          1 => _captureTab(),
+          2 => _issueRulesTab(),
+          3 => _notificationsTab(),
+          4 => _teamTab(),
+          5 => _dataTab(),
+          _ => _labsTab(),
+        },
+        if (tab != 3 && tab != 4) _tabSaveBar(tab),
+        if (tab == 4 && _canManageMembers) _tabSaveBar(tab),
+      ],
+    );
+  }
+
+  List<Widget> _generalTab() => [
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('API hits', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(height: 6),
+              const Text(
+                'How many times the app calls each API (query parameters ignored) over 1, 7, or 30 days, with charts.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show API hits page'),
+                subtitle: const Text('Adds a sidebar item with per-endpoint call counts'),
+                value: _apiHitsVisible,
+                onChanged: (v) => _edit(() => _apiHitsVisible = v),
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('WAF rejects',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(height: 6),
+              const Text(
+                'Detect edge / WAF block pages (HTML body with status like 200 when APIs should return JSON). '
+                'Shown under WAF rejects in the sidebar when enabled.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Show WAF rejects page'),
+                subtitle: const Text(
+                    'Adds a sidebar item for matching network events'),
+                value: _wafVisible,
+                onChanged: (v) => _edit(() => _wafVisible = v),
+              ),
+              const SizedBox(height: 8),
+              const Text('Status codes',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Only responses with these HTTP codes are considered. Comma-separated.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _wafCodesCtrl,
+                decoration: const InputDecoration(hintText: '200, 403, 406'),
+                keyboardType: TextInputType.number,
+                onChanged: (v) => _edit(() {
+                  _wafStatusCodes = normalizeStatusCodes(v
+                          .split(RegExp(r'[,\s]+'))
+                          .where((s) => s.isNotEmpty)
+                          .toList())
+                      .toSet();
+                }),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final code in const [200, 403, 406, 501])
+                    ActionChip(
+                      label: Text('$code'),
+                      onPressed: () => _edit(() {
+                        _wafStatusCodes.add(code);
+                        _wafCodesCtrl.text =
+                            normalizeStatusCodes(_wafStatusCodes.toList())
+                                .join(', ');
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Text('Response content types',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Match when Content-Type is one of these (e.g. text/html instead of application/json).',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _wafTypesCtrl,
+                decoration: const InputDecoration(hintText: 'text/html'),
+                onChanged: (v) => _edit(() {
+                  _wafContentTypes = normalizeContentTypes(v
+                          .split(RegExp(r'[,\s]+'))
+                          .where((s) => s.isNotEmpty)
+                          .toList())
+                      .toSet();
+                }),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final t in const [
+                    'text/html',
+                    'text/plain',
+                    'application/xhtml+xml'
+                  ])
+                    ActionChip(
+                      label: Text(t),
+                      onPressed: () => _edit(() {
+                        _wafContentTypes.add(t);
+                        _wafTypesCtrl.text =
+                            normalizeContentTypes(_wafContentTypes.toList())
+                                .join(', ');
+                      }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Text('Environments',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Limit the WAF list to these environments. Leave none selected for all.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final env in _facetEnvironments)
+                    FilterChip(
+                      label: Text(env),
+                      selected: _wafEnvironments.contains(env),
+                      onSelected: (on) => _edit(() {
+                        if (on) {
+                          _wafEnvironments.add(env);
+                        } else {
+                          _wafEnvironments.remove(env);
+                        }
+                      }),
+                    ),
+                  if (_facetEnvironments.isEmpty)
+                    const Text('No environments in recent events',
+                        style: TextStyle(color: AppTheme.muted, fontSize: 13)),
+                ],
+              ),
+              const SizedBox(height: 16),
+              const Text('App versions',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Limit the WAF list to these app versions. Leave none selected for all.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final ver in _facetAppVersions)
+                    FilterChip(
+                      label: Text(ver),
+                      selected: _wafAppVersions.contains(ver),
+                      onSelected: (on) => _edit(() {
+                        if (on) {
+                          _wafAppVersions.add(ver);
+                        } else {
+                          _wafAppVersions.remove(ver);
+                        }
+                      }),
+                    ),
+                  if (_facetAppVersions.isEmpty)
+                    const Text('No app versions in recent events',
+                        style: TextStyle(color: AppTheme.muted, fontSize: 13)),
+                ],
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 16),
+  ];
+
+  List<Widget> _captureTab() => [
         PrivacyDefaultsBanner(
           networkLogScope: _networkLogScope,
           captureSuccessBodies: _captureSuccessBodies,
           successEvents: _sdkHealth['successEvents'] as int? ?? 0,
           onSwitch: () {
-            setState(() {
+            _edit(() {
               _networkLogScope = 'errorsAndSlow';
               _captureSuccessBodies = false;
             });
             _save();
           },
         ),
-        if (_canManageMembers) ...[
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Network error categories',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(height: 6),
+              const Text(
+                'Map HTTP status codes to Critical, User, Auth, or Success. Affects issue grouping and fault badges on network events.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 16),
+              for (final code in (_faultEdits.keys.toList()..sort()))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                          width: 72,
+                          child: Text('HTTP $code',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w600))),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: _faultEdits[code],
+                          decoration: const InputDecoration(
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 8)),
+                          items: [
+                            for (final cls
+                                in NetworkFaultInfo.editableFaultClasses)
+                              DropdownMenuItem(
+                                  value: cls.name,
+                                  child: Text(_faultClassLabel(cls.name))),
+                          ],
+                          onChanged: (v) {
+                            if (v == null) return;
+                            _edit(() => _faultEdits[code] = v);
+                          },
+                        ),
+                      ),
+                      if (!kPresetNetworkFaultCodes.contains(code))
+                        IconButton(
+                          tooltip: 'Remove',
+                          onPressed: () =>
+                              _edit(() => _faultEdits.remove(code)),
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  SizedBox(
+                    width: 120,
+                    child: TextField(
+                      controller: _newFaultCodeCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration:
+                          const InputDecoration(hintText: '418', isDense: true),
+                      onSubmitted: (_) => _addFaultCode(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                      onPressed: _addFaultCode, child: const Text('Add code')),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => setState(
+                        () => _faultEdits = _buildFaultEdits(const {})),
+                    child: const Text('Reset defaults'),
+                  ),
+                ],
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Expected network responses', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(height: 6),
+              const Text(
+                'Treat matching method + route + outcomes as normal business outcomes — not errors, '
+                'not issues, and not counted in error rate / reports / alerts. '
+                'Example: POST empCardImageM with outcomes 404 + transport when the employee has no photo. '
+                'Leave Codes blank and pick Any to match every failure on the route. '
+                'Saving reapplies rules to all retained events on those routes.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              if (expected404OverrideRouteCount(
+                    _expectedResponses,
+                    faultOverrides: parseNetworkFaultOverrides(_faultEdits),
+                  ) >
+                  0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '404 overridden by rule on ${expected404OverrideRouteCount(_expectedResponses, faultOverrides: parseNetworkFaultOverrides(_faultEdits))} routes',
+                  style: const TextStyle(color: AppTheme.warning, fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ],
+              const SizedBox(height: 16),
+              if (_expectedResponses.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: Text('No rules yet.', style: TextStyle(color: AppTheme.muted, fontSize: 13)),
+                ),
+              for (var i = 0; i < _expectedResponses.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${_expectedResponses[i].method} ${_expectedResponses[i].path}',
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: 'monospace', fontSize: 13),
+                            ),
+                            Text(
+                              [
+                                if (_expectedResponses[i].resolvedOutcomes.isEmpty)
+                                  'Any outcome'
+                                else
+                                  _expectedResponses[i].resolvedOutcomes.join(', '),
+                                if (_expectedResponses[i].displayLabel.isNotEmpty) _expectedResponses[i].displayLabel,
+                              ].join(' — '),
+                              style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove',
+                        onPressed: () => _edit(() => _expectedResponses = [
+                              for (var j = 0; j < _expectedResponses.length; j++)
+                                if (j != i) _expectedResponses[j],
+                            ]),
+                        icon: const Icon(Icons.close, size: 18),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 88,
+                    child: TextField(
+                      controller: _expectedMethodCtrl,
+                      decoration: const InputDecoration(labelText: 'Method', hintText: 'POST', isDense: true),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 280,
+                    child: TextField(
+                      controller: _expectedPathCtrl,
+                      decoration: const InputDecoration(labelText: 'Path', hintText: '/api/…', isDense: true),
+                      onSubmitted: (_) => _addExpectedResponse(),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 100,
+                    child: TextField(
+                      controller: _expectedCodesCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Codes',
+                        hintText: '404 or blank',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 200,
+                    child: TextField(
+                      controller: _expectedNoteCtrl,
+                      decoration: const InputDecoration(labelText: 'Label', hintText: 'Employee has no photo', isDense: true),
+                    ),
+                  ),
+                  FilterChip(
+                    label: const Text('Transport'),
+                    selected: _expectedTransport,
+                    onSelected: (v) => _edit(() => _expectedTransport = v),
+                  ),
+                  FilterChip(
+                    label: const Text('Timeout'),
+                    selected: _expectedTimeout,
+                    onSelected: (v) => _edit(() => _expectedTimeout = v),
+                  ),
+                  FilterChip(
+                    label: const Text('Any'),
+                    selected: _expectedAny,
+                    onSelected: (v) => _edit(() => _expectedAny = v),
+                  ),
+                  OutlinedButton(onPressed: _addExpectedResponse, child: const Text('Add rule')),
+                ],
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('SDK — Log levels', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(height: 6),
+              const Text(
+                  'Events below unchecked levels are dropped in the app before upload.',
+                  style: TextStyle(color: AppTheme.muted, fontSize: 13)),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final level in ProjectSdkConfig.defaultEnabledLevels)
+                    FilterChip(
+                      label: Text(level.toUpperCase()),
+                      selected: _levels.contains(level),
+                      onSelected: (on) => _edit(() {
+                        if (on) {
+                          _levels.add(level);
+                        } else if (_levels.length > 1) {
+                          _levels.remove(level);
+                        }
+                      }),
+                    ),
+                ],
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('SDK — Capture',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Auto error & crash hooks'),
+                subtitle: const Text(
+                    'FlutterError.onError and platform dispatcher crashes'),
+                value: _flutterHooks,
+                onChanged: (v) => _edit(() => _flutterHooks = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Navigation tracking'),
+                subtitle: const Text('Screen trail and route breadcrumbs'),
+                value: _trackNavigation,
+                onChanged: (v) => _edit(() => _trackNavigation = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Network response bodies'),
+                subtitle: const Text(
+                    'Master switch for capturing request/response bodies'),
+                value: _networkBodies,
+                onChanged: (v) => _edit(() => _networkBodies = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Failed response bodies'),
+                subtitle: const Text('Keep truncated, masked bodies on failed requests (max 2 KB)'),
+                value: _captureFailedBodies,
+                onChanged: (v) => _edit(() => _captureFailedBodies = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Success response bodies'),
+                subtitle: const Text('Off by default — success payloads are dropped'),
+                value: _captureSuccessBodies,
+                onChanged: (v) => _edit(() => _captureSuccessBodies = v),
+              ),
+              const SizedBox(height: 8),
+              Text('Slow request threshold (${_slowThresholdMs}ms)',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              Slider(
+                value: _slowThresholdMs.toDouble(),
+                min: 500,
+                max: 10000,
+                divisions: 19,
+                label: '${_slowThresholdMs}ms',
+                onChanged: (v) => _edit(() => _slowThresholdMs = v.round()),
+              ),
+              const SizedBox(height: 16),
+              const Text('Network log scope',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Which HTTP calls the SDK uploads. Errors are always 4xx/5xx and Dio failures.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'all', label: Text('All')),
+                  ButtonSegment(value: 'errorsOnly', label: Text('Errors')),
+                  ButtonSegment(value: 'slowOnly', label: Text('Slow')),
+                  ButtonSegment(value: 'errorsAndSlow', label: Text('Errors+slow')),
+                ],
+                selected: {_networkLogScope},
+                onSelectionChanged: (v) =>
+                    _edit(() => _networkLogScope = v.first),
+              ),
+              const SizedBox(height: 16),
+              const Text('Identity mode',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Hashed keeps a user id only. Full stores email, name, and phone. Off stores neither.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'hashed', label: Text('Hashed')),
+                  ButtonSegment(value: 'full', label: Text('Full')),
+                  ButtonSegment(value: 'off', label: Text('Off')),
+                ],
+                selected: {_identityMode},
+                onSelectionChanged: (v) => _edit(() => _identityMode = v.first),
+              ),
+              const SizedBox(height: 16),
+              const Text('Ignore HTTP status codes',
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text(
+                'Matching responses are not logged (e.g. 401 on auth refresh). Comma-separated.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _ignoreCodesCtrl,
+                decoration: const InputDecoration(hintText: '401, 403, 404'),
+                keyboardType: TextInputType.number,
+                onChanged: (v) => _edit(() {
+                  _ignoreCodes = normalizeStatusCodes(v
+                          .split(RegExp(r'[,\s]+'))
+                          .where((s) => s.isNotEmpty)
+                          .toList())
+                      .toSet();
+                }),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final code in const [401, 403, 404, 422, 429])
+                    ActionChip(
+                      label: Text('$code'),
+                      onPressed: () => _edit(() {
+                        _ignoreCodes.add(code);
+                        _ignoreCodesCtrl.text =
+                            normalizeStatusCodes(_ignoreCodes.toList())
+                                .join(', ');
+                      }),
+                    ),
+                ],
+              ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 16),
+        SdkHealthCard(health: _sdkHealth),
+        const SizedBox(height: 16),
+  ];
+
+  List<Widget> _issueRulesTab() => [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Issue rules', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const SizedBox(height: 6),
+              const Text(
+                'Auto-resolve quiet issues, ignore known noise, and suggest owners by culprit path. Applied by the server signals job.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: 260,
+                child: TextField(
+                  controller: _quietDaysCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Auto-resolve after quiet days',
+                    helperText: '0 = off, max 365',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _ignoreRegexesCtrl,
+                minLines: 2,
+                maxLines: 6,
+                decoration: const InputDecoration(
+                  labelText: 'Ignore messages matching (regex)',
+                  helperText: 'One per line, case-insensitive · max ${IssueRules.maxPatterns}',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _ignorePrefixesCtrl,
+                minLines: 2,
+                maxLines: 6,
+                decoration: const InputDecoration(
+                  labelText: 'Ignore culprits starting with',
+                  helperText: 'One path prefix per line · max ${IssueRules.maxPatterns}',
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text('Owner rules', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+              const SizedBox(height: 4),
+              const Text(
+                'Longest matching culprit prefix suggests the assignee on the issue page.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final o in _ownerRules)
+                  InputChip(
+                    label: Text('${o.prefix} → ${o.assignee}', style: const TextStyle(fontSize: 12)),
+                    onDeleted: () => _edit(() => _ownerRules = [..._ownerRules]..remove(o)),
+                  ),
+              ]),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(
+                  child: TextField(
+                    controller: _ownerPrefixCtrl,
+                    maxLength: IssueRules.maxLength,
+                    decoration: const InputDecoration(labelText: 'Culprit prefix', hintText: 'lib/payments/', counterText: ''),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _ownerAssigneeCtrl,
+                    maxLength: IssueRules.maxLength,
+                    decoration: const InputDecoration(labelText: 'Assignee email', counterText: ''),
+                    onSubmitted: (_) => _addOwnerRule(),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                OutlinedButton(
+                  onPressed: _ownerRules.length >= IssueRules.maxOwnerRules ? null : _addOwnerRule,
+                  child: const Text('Add'),
+                ),
+              ]),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 16),
+  ];
+
+  List<Widget> _notificationsTab() => [
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.notifications_outlined),
+            title: const Text('Notification channels'),
+            subtitle: const Text('Slack, Telegram, and alert rules live on the Notifications page'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => context.push('/p/${widget.projectId}/notifications/manage'),
+          ),
+        ),
+      ];
+
+  List<Widget> _labsTab() => [
+        const Card(
+          child: Padding(
+            padding: EdgeInsets.all(20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Labs', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                SizedBox(height: 6),
+                Text(
+                  'Experimental — no alerts are sent. Detections stay in shadow mode; dashboard logs are local diagnostics only.',
+                  style: TextStyle(color: AppTheme.muted, fontSize: 13),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 12, 8, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  child: Text('Show hidden UI', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                ),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(12, 4, 12, 8),
+                  child: Text(
+                    'Default dashboard is simplified. Toggle an item to put it back in its hub. Direct links still work.',
+                    style: TextStyle(color: AppTheme.muted, fontSize: 12),
+                  ),
+                ),
+                for (final flag in uiVisibilityCatalog)
+                  SwitchListTile(
+                    dense: true,
+                    title: Text(flag.label),
+                    subtitle: Text(flag.hint, style: const TextStyle(fontSize: 11)),
+                    value: _uiVisibility[flag.key] == true,
+                    onChanged: (v) => _edit(() {
+                      _uiVisibility = {..._uiVisibility, flag.key: v};
+                      UiVisibilityStore.instance.setLocal(flag.key, v);
+                    }),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (_uiVisibility[UiVisibilityKeys.problems] == true)
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: ExpansionTile(
+              leading: const Icon(Icons.science_outlined),
+              title: const Text('Detections (shadow)', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('Open full page · no alerts'),
+              onExpansionChanged: (open) {
+                if (open) context.push('/p/${widget.projectId}/labs/problems');
+              },
+              children: const [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: Text(
+                    'Shadow detections for labelling. No notification channels fire from this lab.',
+                    style: TextStyle(color: AppTheme.muted, fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          const Card(
+            child: ListTile(
+              leading: Icon(Icons.science_outlined),
+              title: Text('Detections (shadow)'),
+              subtitle: Text('Hidden — enable “Show Problems again” above'),
+            ),
+          ),
+        const SizedBox(height: 12),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: ExpansionTile(
+            leading: const Icon(Icons.terminal_outlined),
+            title: const Text('Dashboard logs', style: TextStyle(fontWeight: FontWeight.w700)),
+            subtitle: const Text('Open full page'),
+            onExpansionChanged: (open) {
+              if (open) context.push('/p/${widget.projectId}/labs/logs');
+            },
+            children: const [
+              Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Text(
+                  'Client-side dashboard diagnostics. Experimental — no alerts are sent.',
+                  style: TextStyle(color: AppTheme.muted, fontSize: 13),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ];
+
+  List<Widget> _teamTab() => [
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.groups_outlined),
+            title: const Text('Global team'),
+            subtitle: const Text('Platform users and admin roles — managed outside this project'),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => context.push('/admin/users'),
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (!_canManageMembers)
+          const Card(
+            child: ListTile(
+              title: Text('Project roles'),
+              subtitle: Text('Only owners can manage project members'),
+            ),
+          )
+        else ...[
           const SizedBox(height: 16),
           Card(
             child: Padding(
@@ -779,12 +1789,12 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Team access',
+                  const Text('Project roles',
                       style:
                           TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                   const SizedBox(height: 6),
                   const Text(
-                    'Invite dashboard users with email and password. Existing accounts are linked without changing their password.',
+                    'Who can access this project. Invite by email — existing accounts are linked without changing their password.',
                     style: TextStyle(color: AppTheme.muted, fontSize: 13),
                   ),
                   const SizedBox(height: 16),
@@ -895,658 +1905,9 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
             ),
           ),
         ],
-        const SizedBox(height: 16),
-        SdkHealthCard(health: _sdkHealth),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('API hits', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(height: 6),
-              const Text(
-                'How many times the app calls each API (query parameters ignored) over 1, 7, or 30 days, with charts.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Show API hits page'),
-                subtitle: const Text('Adds a sidebar item with per-endpoint call counts'),
-                value: _apiHitsVisible,
-                onChanged: (v) => setState(() => _apiHitsVisible = v),
-              ),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('WAF rejects',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(height: 6),
-              const Text(
-                'Detect edge / WAF block pages (HTML body with status like 200 when APIs should return JSON). '
-                'Shown under WAF rejects in the sidebar when enabled.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Show WAF rejects page'),
-                subtitle: const Text(
-                    'Adds a sidebar item for matching network events'),
-                value: _wafVisible,
-                onChanged: (v) => setState(() => _wafVisible = v),
-              ),
-              const SizedBox(height: 8),
-              const Text('Status codes',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              const Text(
-                'Only responses with these HTTP codes are considered. Comma-separated.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _wafCodesCtrl,
-                decoration: const InputDecoration(hintText: '200, 403, 406'),
-                keyboardType: TextInputType.number,
-                onChanged: (v) => setState(() {
-                  _wafStatusCodes = normalizeStatusCodes(v
-                          .split(RegExp(r'[,\s]+'))
-                          .where((s) => s.isNotEmpty)
-                          .toList())
-                      .toSet();
-                }),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final code in const [200, 403, 406, 501])
-                    ActionChip(
-                      label: Text('$code'),
-                      onPressed: () => setState(() {
-                        _wafStatusCodes.add(code);
-                        _wafCodesCtrl.text =
-                            normalizeStatusCodes(_wafStatusCodes.toList())
-                                .join(', ');
-                      }),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              const Text('Response content types',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              const Text(
-                'Match when Content-Type is one of these (e.g. text/html instead of application/json).',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _wafTypesCtrl,
-                decoration: const InputDecoration(hintText: 'text/html'),
-                onChanged: (v) => setState(() {
-                  _wafContentTypes = normalizeContentTypes(v
-                          .split(RegExp(r'[,\s]+'))
-                          .where((s) => s.isNotEmpty)
-                          .toList())
-                      .toSet();
-                }),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final t in const [
-                    'text/html',
-                    'text/plain',
-                    'application/xhtml+xml'
-                  ])
-                    ActionChip(
-                      label: Text(t),
-                      onPressed: () => setState(() {
-                        _wafContentTypes.add(t);
-                        _wafTypesCtrl.text =
-                            normalizeContentTypes(_wafContentTypes.toList())
-                                .join(', ');
-                      }),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              const Text('Environments',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              const Text(
-                'Limit the WAF list to these environments. Leave none selected for all.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final env in _facetEnvironments)
-                    FilterChip(
-                      label: Text(env),
-                      selected: _wafEnvironments.contains(env),
-                      onSelected: (on) => setState(() {
-                        if (on) {
-                          _wafEnvironments.add(env);
-                        } else {
-                          _wafEnvironments.remove(env);
-                        }
-                      }),
-                    ),
-                  if (_facetEnvironments.isEmpty)
-                    const Text('No environments in recent events',
-                        style: TextStyle(color: AppTheme.muted, fontSize: 13)),
-                ],
-              ),
-              const SizedBox(height: 16),
-              const Text('App versions',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              const Text(
-                'Limit the WAF list to these app versions. Leave none selected for all.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final ver in _facetAppVersions)
-                    FilterChip(
-                      label: Text(ver),
-                      selected: _wafAppVersions.contains(ver),
-                      onSelected: (on) => setState(() {
-                        if (on) {
-                          _wafAppVersions.add(ver);
-                        } else {
-                          _wafAppVersions.remove(ver);
-                        }
-                      }),
-                    ),
-                  if (_facetAppVersions.isEmpty)
-                    const Text('No app versions in recent events',
-                        style: TextStyle(color: AppTheme.muted, fontSize: 13)),
-                ],
-              ),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('Network error categories',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(height: 6),
-              const Text(
-                'Map HTTP status codes to Critical, User, Auth, or Success. Affects issue grouping and fault badges on network events.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 16),
-              for (final code in (_faultEdits.keys.toList()..sort()))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                          width: 72,
-                          child: Text('HTTP $code',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w600))),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          value: _faultEdits[code],
-                          decoration: const InputDecoration(
-                              isDense: true,
-                              contentPadding: EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 8)),
-                          items: [
-                            for (final cls
-                                in NetworkFaultInfo.editableFaultClasses)
-                              DropdownMenuItem(
-                                  value: cls.name,
-                                  child: Text(_faultClassLabel(cls.name))),
-                          ],
-                          onChanged: (v) {
-                            if (v == null) return;
-                            setState(() => _faultEdits[code] = v);
-                          },
-                        ),
-                      ),
-                      if (!kPresetNetworkFaultCodes.contains(code))
-                        IconButton(
-                          tooltip: 'Remove',
-                          onPressed: () =>
-                              setState(() => _faultEdits.remove(code)),
-                          icon: const Icon(Icons.close, size: 18),
-                        ),
-                    ],
-                  ),
-                ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  SizedBox(
-                    width: 120,
-                    child: TextField(
-                      controller: _newFaultCodeCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration:
-                          const InputDecoration(hintText: '418', isDense: true),
-                      onSubmitted: (_) => _addFaultCode(),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                      onPressed: _addFaultCode, child: const Text('Add code')),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => setState(
-                        () => _faultEdits = _buildFaultEdits(const {})),
-                    child: const Text('Reset defaults'),
-                  ),
-                ],
-              ),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('Expected network responses', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(height: 6),
-              const Text(
-                'Treat matching method + route + outcomes as normal business outcomes — not errors, '
-                'not issues, and not counted in error rate / reports / alerts. '
-                'Example: POST empCardImageM with outcomes 404 + transport when the employee has no photo. '
-                'Leave Codes blank and pick Any to match every failure on the route. '
-                'Saving reapplies rules to all retained events on those routes.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              if (expected404OverrideRouteCount(
-                    _expectedResponses,
-                    faultOverrides: parseNetworkFaultOverrides(_faultEdits),
-                  ) >
-                  0) ...[
-                const SizedBox(height: 8),
-                Text(
-                  '404 overridden by rule on ${expected404OverrideRouteCount(_expectedResponses, faultOverrides: parseNetworkFaultOverrides(_faultEdits))} routes',
-                  style: const TextStyle(color: AppTheme.warning, fontSize: 13, fontWeight: FontWeight.w600),
-                ),
-              ],
-              const SizedBox(height: 16),
-              if (_expectedResponses.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 12),
-                  child: Text('No rules yet.', style: TextStyle(color: AppTheme.muted, fontSize: 13)),
-                ),
-              for (var i = 0; i < _expectedResponses.length; i++)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${_expectedResponses[i].method} ${_expectedResponses[i].path}',
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontFamily: 'monospace', fontSize: 13),
-                            ),
-                            Text(
-                              [
-                                if (_expectedResponses[i].resolvedOutcomes.isEmpty)
-                                  'Any outcome'
-                                else
-                                  _expectedResponses[i].resolvedOutcomes.join(', '),
-                                if (_expectedResponses[i].displayLabel.isNotEmpty) _expectedResponses[i].displayLabel,
-                              ].join(' — '),
-                              style: const TextStyle(color: AppTheme.muted, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Remove',
-                        onPressed: () => setState(() => _expectedResponses = [
-                              for (var j = 0; j < _expectedResponses.length; j++)
-                                if (j != i) _expectedResponses[j],
-                            ]),
-                        icon: const Icon(Icons.close, size: 18),
-                      ),
-                    ],
-                  ),
-                ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  SizedBox(
-                    width: 88,
-                    child: TextField(
-                      controller: _expectedMethodCtrl,
-                      decoration: const InputDecoration(labelText: 'Method', hintText: 'POST', isDense: true),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 280,
-                    child: TextField(
-                      controller: _expectedPathCtrl,
-                      decoration: const InputDecoration(labelText: 'Path', hintText: '/api/…', isDense: true),
-                      onSubmitted: (_) => _addExpectedResponse(),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 100,
-                    child: TextField(
-                      controller: _expectedCodesCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Codes',
-                        hintText: '404 or blank',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 200,
-                    child: TextField(
-                      controller: _expectedNoteCtrl,
-                      decoration: const InputDecoration(labelText: 'Label', hintText: 'Employee has no photo', isDense: true),
-                    ),
-                  ),
-                  FilterChip(
-                    label: const Text('Transport'),
-                    selected: _expectedTransport,
-                    onSelected: (v) => setState(() => _expectedTransport = v),
-                  ),
-                  FilterChip(
-                    label: const Text('Timeout'),
-                    selected: _expectedTimeout,
-                    onSelected: (v) => setState(() => _expectedTimeout = v),
-                  ),
-                  FilterChip(
-                    label: const Text('Any'),
-                    selected: _expectedAny,
-                    onSelected: (v) => setState(() => _expectedAny = v),
-                  ),
-                  OutlinedButton(onPressed: _addExpectedResponse, child: const Text('Add rule')),
-                ],
-              ),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('SDK — Log levels', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(height: 6),
-              const Text(
-                  'Events below unchecked levels are dropped in the app before upload.',
-                  style: TextStyle(color: AppTheme.muted, fontSize: 13)),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final level in ProjectSdkConfig.defaultEnabledLevels)
-                    FilterChip(
-                      label: Text(level.toUpperCase()),
-                      selected: _levels.contains(level),
-                      onSelected: (on) => setState(() {
-                        if (on) {
-                          _levels.add(level);
-                        } else if (_levels.length > 1) {
-                          _levels.remove(level);
-                        }
-                      }),
-                    ),
-                ],
-              ),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('SDK — Capture',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Auto error & crash hooks'),
-                subtitle: const Text(
-                    'FlutterError.onError and platform dispatcher crashes'),
-                value: _flutterHooks,
-                onChanged: (v) => setState(() => _flutterHooks = v),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Navigation tracking'),
-                subtitle: const Text('Screen trail and route breadcrumbs'),
-                value: _trackNavigation,
-                onChanged: (v) => setState(() => _trackNavigation = v),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Network response bodies'),
-                subtitle: const Text(
-                    'Master switch for capturing request/response bodies'),
-                value: _networkBodies,
-                onChanged: (v) => setState(() => _networkBodies = v),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Failed response bodies'),
-                subtitle: const Text('Keep truncated, masked bodies on failed requests (max 2 KB)'),
-                value: _captureFailedBodies,
-                onChanged: (v) => setState(() => _captureFailedBodies = v),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Success response bodies'),
-                subtitle: const Text('Off by default — success payloads are dropped'),
-                value: _captureSuccessBodies,
-                onChanged: (v) => setState(() => _captureSuccessBodies = v),
-              ),
-              const SizedBox(height: 8),
-              Text('Slow request threshold (${_slowThresholdMs}ms)',
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
-              Slider(
-                value: _slowThresholdMs.toDouble(),
-                min: 500,
-                max: 10000,
-                divisions: 19,
-                label: '${_slowThresholdMs}ms',
-                onChanged: (v) => setState(() => _slowThresholdMs = v.round()),
-              ),
-              const SizedBox(height: 16),
-              const Text('Network log scope',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              const Text(
-                'Which HTTP calls the SDK uploads. Errors are always 4xx/5xx and Dio failures.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'all', label: Text('All')),
-                  ButtonSegment(value: 'errorsOnly', label: Text('Errors')),
-                  ButtonSegment(value: 'slowOnly', label: Text('Slow')),
-                  ButtonSegment(value: 'errorsAndSlow', label: Text('Errors+slow')),
-                ],
-                selected: {_networkLogScope},
-                onSelectionChanged: (v) =>
-                    setState(() => _networkLogScope = v.first),
-              ),
-              const SizedBox(height: 16),
-              const Text('Identity mode',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              const Text(
-                'Hashed keeps a user id only. Full stores email, name, and phone. Off stores neither.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'hashed', label: Text('Hashed')),
-                  ButtonSegment(value: 'full', label: Text('Full')),
-                  ButtonSegment(value: 'off', label: Text('Off')),
-                ],
-                selected: {_identityMode},
-                onSelectionChanged: (v) => setState(() => _identityMode = v.first),
-              ),
-              const SizedBox(height: 16),
-              const Text('Ignore HTTP status codes',
-                  style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(height: 4),
-              const Text(
-                'Matching responses are not logged (e.g. 401 on auth refresh). Comma-separated.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _ignoreCodesCtrl,
-                decoration: const InputDecoration(hintText: '401, 403, 404'),
-                keyboardType: TextInputType.number,
-                onChanged: (v) => setState(() {
-                  _ignoreCodes = normalizeStatusCodes(v
-                          .split(RegExp(r'[,\s]+'))
-                          .where((s) => s.isNotEmpty)
-                          .toList())
-                      .toSet();
-                }),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final code in const [401, 403, 404, 422, 429])
-                    ActionChip(
-                      label: Text('$code'),
-                      onPressed: () => setState(() {
-                        _ignoreCodes.add(code);
-                        _ignoreCodesCtrl.text =
-                            normalizeStatusCodes(_ignoreCodes.toList())
-                                .join(', ');
-                      }),
-                    ),
-                ],
-              ),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('Issue rules', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-              const SizedBox(height: 6),
-              const Text(
-                'Auto-resolve quiet issues, ignore known noise, and suggest owners by culprit path. Applied by the server signals job.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: 260,
-                child: TextField(
-                  controller: _quietDaysCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Auto-resolve after quiet days',
-                    helperText: '0 = off, max 365',
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _ignoreRegexesCtrl,
-                minLines: 2,
-                maxLines: 6,
-                decoration: const InputDecoration(
-                  labelText: 'Ignore messages matching (regex)',
-                  helperText: 'One per line, case-insensitive · max ${IssueRules.maxPatterns}',
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _ignorePrefixesCtrl,
-                minLines: 2,
-                maxLines: 6,
-                decoration: const InputDecoration(
-                  labelText: 'Ignore culprits starting with',
-                  helperText: 'One path prefix per line · max ${IssueRules.maxPatterns}',
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Text('Owner rules', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-              const SizedBox(height: 4),
-              const Text(
-                'Longest matching culprit prefix suggests the assignee on the issue page.',
-                style: TextStyle(color: AppTheme.muted, fontSize: 12),
-              ),
-              const SizedBox(height: 8),
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                for (final o in _ownerRules)
-                  InputChip(
-                    label: Text('${o.prefix} → ${o.assignee}', style: const TextStyle(fontSize: 12)),
-                    onDeleted: () => setState(() => _ownerRules = [..._ownerRules]..remove(o)),
-                  ),
-              ]),
-              const SizedBox(height: 8),
-              Row(children: [
-                Expanded(
-                  child: TextField(
-                    controller: _ownerPrefixCtrl,
-                    maxLength: IssueRules.maxLength,
-                    decoration: const InputDecoration(labelText: 'Culprit prefix', hintText: 'lib/payments/', counterText: ''),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextField(
-                    controller: _ownerAssigneeCtrl,
-                    maxLength: IssueRules.maxLength,
-                    decoration: const InputDecoration(labelText: 'Assignee email', counterText: ''),
-                    onSubmitted: (_) => _addOwnerRule(),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                OutlinedButton(
-                  onPressed: _ownerRules.length >= IssueRules.maxOwnerRules ? null : _addOwnerRule,
-                  child: const Text('Add'),
-                ),
-              ]),
-            ]),
-          ),
-        ),
-        const SizedBox(height: 16),
+  ];
+
+  List<Widget> _dataTab() => [
         Card(
           child: Padding(
             padding: const EdgeInsets.all(20),
@@ -1565,7 +1926,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
                 title: const Text('Automatic cleanup'),
                 subtitle: const Text('Runs every few hours on the server'),
                 value: _retentionEnabled,
-                onChanged: (v) => setState(() => _retentionEnabled = v),
+                onChanged: (v) => _edit(() => _retentionEnabled = v),
               ),
               Row(
                 children: [
@@ -1649,7 +2010,6 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
             ),
           ),
         ],
-      ],
-    );
-  }
+  ];
+
 }

@@ -6,17 +6,16 @@ import 'package:intl/intl.dart';
 
 import '../services/dashboard_log_service.dart';
 import '../services/api_client.dart';
+import '../services/period_state.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
 import '../utils/date_range.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
-import '../widgets/filter_bar.dart';
 import '../widgets/page_header.dart';
-import '../widgets/period_picker.dart';
 
 class AnalyticsScreen extends StatefulWidget {
-  const AnalyticsScreen({super.key, required this.projectId, this.initialTab, this.initialPeriod = const PeriodFilter.days(30)});
+  const AnalyticsScreen({super.key, required this.projectId, this.initialTab, this.initialPeriod = PeriodState.defaultPeriod});
 
   final String projectId;
   final String? initialTab;
@@ -41,6 +40,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
   bool _hasData = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
+  bool _ignoreGlobalPeriod = false;
+
+  /// Retention cohorts use a fixed week window (`fetchRetention` default), not [PeriodState].
+  static const retentionWeeks = 8;
 
   String get _cacheKey => screenCacheKey('analytics', projectId: widget.projectId, period: _period);
 
@@ -51,13 +54,35 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
     if (tab == 'sessions') _tabs.index = 3;
     else if (tab == 'releases') _tabs.index = 2;
     else if (tab == 'retention') _tabs.index = 1;
+    PeriodState.instance.addListener(_onGlobalPeriod);
+    if (_period != PeriodState.instance.period) {
+      _ignoreGlobalPeriod = true;
+      PeriodState.instance.setPeriod(_period);
+      _ignoreGlobalPeriod = false;
+    }
     if (!_restore()) _load();
   }
 
   @override
   void dispose() {
+    PeriodState.instance.removeListener(_onGlobalPeriod);
     _tabs.dispose();
     super.dispose();
+  }
+
+  void _onGlobalPeriod() {
+    if (!mounted || _ignoreGlobalPeriod) return;
+    final next = PeriodState.instance.period;
+    if (next == _period) return;
+    _period = next;
+    final tab = GoRouterState.of(context).uri.queryParameters['tab'];
+    final q = {...next.toQuery(), if (tab != null && tab.isNotEmpty) 'tab': tab};
+    context.go(Uri(path: '/p/${widget.projectId}/analytics', queryParameters: q).toString());
+    if (_restore()) {
+      setState(() {});
+    } else {
+      _load();
+    }
   }
 
   bool _restore() {
@@ -107,38 +132,47 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
       );
     });
     try {
-      final results = await Future.wait([
-        _api.fetchRoutes(widget.projectId, period: _period),
-        _api.fetchRetention(widget.projectId),
-        _api.fetchReleaseComparison(widget.projectId, period: _period),
-        _api.fetchSessions(widget.projectId, period: _period),
-      ]);
-      final routes = results[0] as List<String>;
-      final retention = results[1] as Map<String, dynamic>;
-      final releases = results[2] as List<Map<String, dynamic>>;
-      final sessions = results[3] as List<Map<String, dynamic>>;
+      // Above-the-fold first (Funnels routes); defer retention / releases / sessions.
+      final routes = await withScreenLoadTimeout(_api.fetchRoutes(widget.projectId, period: _period));
+      if (!mounted) return;
+      setState(() {
+        _routes = routes;
+        if (_funnelSteps.isEmpty && routes.length >= 2) _funnelSteps = routes.take(3).toList();
+        _hasData = true;
+        _loading = false;
+        _refreshing = false;
+      });
+      _writeCache();
+      if (_funnelSteps.isNotEmpty) unawaited(_runFunnel());
+      unawaited(_loadDeferred());
+    } catch (e) {
+      DashboardLogService.record(projectId: widget.projectId, message: formatLoadError(e));
       if (mounted) {
         setState(() {
-          _routes = routes;
-          if (_funnelSteps.isEmpty && routes.length >= 2) _funnelSteps = routes.take(3).toList();
-          _retention = retention;
-          _releases = releases;
-          _sessions = sessions;
-          _hasData = true;
+          _error = e;
           _loading = false;
           _refreshing = false;
         });
-        _writeCache();
-        if (_funnelSteps.isNotEmpty) unawaited(_runFunnel());
       }
-    } catch (e) {
-      DashboardLogService.record(projectId: widget.projectId, message: formatLoadError(e));
-      if (mounted) setState(() {
-        _error = e;
-        _loading = false;
+    }
+  }
 
-        _refreshing = false;
+  Future<void> _loadDeferred() async {
+    try {
+      final results = await Future.wait([
+        _api.fetchRetention(widget.projectId, weeks: retentionWeeks),
+        _api.fetchReleaseComparison(widget.projectId, period: _period),
+        _api.fetchSessions(widget.projectId, period: _period),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _retention = results[0] as Map<String, dynamic>;
+        _releases = results[1] as List<Map<String, dynamic>>;
+        _sessions = results[2] as List<Map<String, dynamic>>;
       });
+      _writeCache();
+    } catch (_) {
+      // Primary funnel UI already shown; deferred tabs stay empty until retry.
     }
   }
 
@@ -154,20 +188,6 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     }
   }
-
-  void _setPeriod(PeriodFilter p) {
-    _period = p;
-    final tab = GoRouterState.of(context).uri.queryParameters['tab'];
-    final q = {...p.toQuery(), if (tab != null && tab.isNotEmpty) 'tab': tab};
-    context.go(Uri(path: '/p/${widget.projectId}/analytics', queryParameters: q).toString());
-    if (_restore()) {
-      setState(() {});
-    } else {
-      _load();
-    }
-  }
-
-  void _openPeriodPicker() => showPeriodPicker(context, current: _period, onSelected: _setPeriod);
 
   @override
   Widget build(BuildContext context) {
@@ -191,15 +211,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
           padding: insets.copyWith(top: pad),
           child: PageHeader(
             title: 'Analytics',
-            subtitle: 'Funnels, retention, releases, and session replays',
+            subtitle: '${_period.displayLabel()} · Funnels, releases, and sessions use this range. Retention is a fixed last $retentionWeeks weeks.',
             period: _period,
-            onPeriodTap: _openPeriodPicker,
             actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
           ),
-        ),
-        Padding(
-          padding: insets.copyWith(top: 8),
-          child: FilterBar(period: _period, onPeriodChanged: _setPeriod),
         ),
         TabBar(
           controller: _tabs,
@@ -351,7 +366,11 @@ class _RetentionTab extends StatelessWidget {
     final cohorts = jsonListMaps(data?['cohorts']);
     final cells = jsonListMaps(data?['cells']);
     if (cohorts.isEmpty) {
-      return const EmptyState(icon: Icons.people_outline, title: 'No retention data yet', subtitle: 'Logged-in users appear after the SDK sends a real user id (not the install UUID).');
+      return const EmptyState(
+        icon: Icons.people_outline,
+        title: 'No retention data yet',
+        subtitle: 'Last 8 weeks (fixed window, not the dashboard range). Logged-in users appear after the SDK sends a real user id (not the install UUID).',
+      );
     }
 
     final maxPeriod = cells.fold<int>(0, (m, c) {
@@ -372,9 +391,12 @@ class _RetentionTab extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.all(20),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('Weekly retention', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+              const Text('Weekly retention · last 8 weeks', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
               const SizedBox(height: 8),
-              const Text('Rows = signup week (logged-in users). Columns = weeks since first seen.', style: TextStyle(color: AppTheme.muted, fontSize: 13)),
+              const Text(
+                'Fixed window — not the dashboard range. Rows = signup week (logged-in users). Columns = weeks since first seen.',
+                style: TextStyle(color: AppTheme.muted, fontSize: 13),
+              ),
               const SizedBox(height: 16),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,

@@ -215,8 +215,10 @@ const kUptimeReachabilityPublic = 'public';
 const kUptimeReachabilityGeoRestricted = 'geo_restricted';
 const kUptimeReachabilityDisabled = 'disabled';
 const kUptimeStatusProbeUnreachable = 'probe_unreachable';
-const kUptimeProbeUnreachableLabel =
-    'Unreachable from probe region (likely geo-restricted)';
+const kUptimeProbeUnreachableLabel = 'Expected (region)';
+const kUptimeHomeBadgeAllUp = 'All up';
+const kUptimeHomeBadgeDown = 'Down';
+const kUptimeHomeBadgeExpected = 'Expected';
 
 String parseUptimeReachability(Object? raw) {
   final v = raw?.toString().trim().toLowerCase() ?? '';
@@ -259,6 +261,47 @@ String uptimeStatusLabel(String status) => switch (status) {
       kUptimeStatusProbeUnreachable => kUptimeProbeUnreachableLabel,
       _ => status.toUpperCase(),
     };
+
+bool uptimeStatusIsExpected(String? status, {String? expectedReachability}) {
+  if (status == kUptimeStatusProbeUnreachable) return true;
+  return parseUptimeReachability(expectedReachability) == kUptimeReachabilityGeoRestricted &&
+      status != 'down';
+}
+
+/// Persist geo-restricted when the probe cannot reach a host that devices still can.
+UptimeTarget learnUptimeGeoRestricted(UptimeTarget target, {required String status}) {
+  if (status != kUptimeStatusProbeUnreachable) return target;
+  if (target.expectedReachability == kUptimeReachabilityGeoRestricted ||
+      target.expectedReachability == kUptimeReachabilityDisabled) {
+    return target;
+  }
+  return target.copyWith(
+    expectedReachability: kUptimeReachabilityGeoRestricted,
+    note: (target.note == null || target.note!.isEmpty)
+        ? 'Learned: reachable from devices, not from Scout probe region'
+        : target.note,
+  );
+}
+
+/// Home badge from last probe statuses. Null when uptime monitor is off / empty.
+({String label, String tone})? uptimeHomeBadge(UptimeMonitorConfig config) {
+  if (!config.enabled) return null;
+  final targets = config.validTargets.where((t) => !t.isDisabled).toList();
+  if (targets.isEmpty) return null;
+  if (targets.any((t) => t.lastStatus == 'down')) {
+    return (label: kUptimeHomeBadgeDown, tone: 'bad');
+  }
+  if (targets.any((t) => t.lastStatus == 'confirming')) {
+    return (label: kUptimeHomeBadgeDown, tone: 'watch');
+  }
+  if (targets.any((t) => uptimeStatusIsExpected(t.lastStatus, expectedReachability: t.expectedReachability))) {
+    return (label: kUptimeHomeBadgeExpected, tone: 'ok');
+  }
+  if (targets.every((t) => t.lastStatus == null || t.lastStatus == 'ok' || t.lastStatus == 'disabled')) {
+    return (label: kUptimeHomeBadgeAllUp, tone: 'ok');
+  }
+  return (label: kUptimeHomeBadgeAllUp, tone: 'ok');
+}
 
 /// One watched server URL + last probe result.
 class UptimeTarget {

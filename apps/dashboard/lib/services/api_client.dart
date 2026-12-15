@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -7,6 +8,7 @@ import '../config/app_config.dart';
 import 'rollup_get_cache.dart';
 import 'dashboard_log_service.dart';
 import '../utils/date_range.dart';
+import '../utils/screen_load.dart';
 import 'auth_service.dart';
 
 List<Map<String, dynamic>> jsonListMaps(dynamic value) {
@@ -34,9 +36,17 @@ class ScoutApi {
   final http.Client _client;
   final _rollupCache = RollupGetCache();
 
+  Future<http.Response> _timedGet(Uri uri, {Map<String, String>? headers}) async {
+    try {
+      return await _client.get(uri, headers: headers ?? _headers).timeout(screenLoadTimeout);
+    } on TimeoutException {
+      throw const ScreenLoadTimeout();
+    }
+  }
+
   Future<http.Response> _get(Uri uri) async {
     final key = uri.toString();
-    final res = await _client.get(uri, headers: {..._headers, ..._rollupCache.headersFor(key)});
+    final res = await _timedGet(uri, headers: {..._headers, ..._rollupCache.headersFor(key)});
     return _rollupCache.reuse(key, res) ?? _rollupCache.remember(key, res);
   }
 
@@ -540,7 +550,7 @@ class ScoutApi {
 
   Future<List<String>> fetchRoutes(String projectId, {PeriodFilter? period}) async {
     final uri = _uri('/api/projects/$projectId/analytics/routes').replace(queryParameters: (period ?? const PeriodFilter.days(30)).toQuery());
-    final res = await _client.get(uri, headers: _headers);
+    final res = await _timedGet(uri);
     _ok(res);
     final routes = (jsonDecode(res.body) as Map)['routes'];
     if (routes is! List) return [];
@@ -549,7 +559,7 @@ class ScoutApi {
 
   Future<Map<String, dynamic>> fetchFriction(String projectId, {PeriodFilter? period}) async {
     final uri = _uri('/api/projects/$projectId/analytics/friction').replace(queryParameters: (period ?? const PeriodFilter.days(7)).toQuery());
-    final res = await _client.get(uri, headers: _headers);
+    final res = await _timedGet(uri);
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['friction']);
   }
@@ -559,21 +569,21 @@ class ScoutApi {
       'steps': steps.join(','),
       ...(period ?? const PeriodFilter.days(30)).toQuery(),
     });
-    final res = await _client.get(uri, headers: _headers);
+    final res = await _timedGet(uri);
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['funnel']);
   }
 
   Future<Map<String, dynamic>> fetchRetention(String projectId, {int weeks = 8}) async {
     final uri = _uri('/api/projects/$projectId/analytics/retention').replace(queryParameters: {'weeks': '$weeks'});
-    final res = await _client.get(uri, headers: _headers);
+    final res = await _timedGet(uri);
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['retention']);
   }
 
   Future<List<Map<String, dynamic>>> fetchReleaseComparison(String projectId, {PeriodFilter? period}) async {
     final uri = _uri('/api/projects/$projectId/analytics/releases').replace(queryParameters: (period ?? const PeriodFilter.days(30)).toQuery());
-    final res = await _client.get(uri, headers: _headers);
+    final res = await _timedGet(uri);
     _ok(res);
     return jsonListMaps((jsonDecode(res.body) as Map)['releases']);
   }
@@ -590,7 +600,7 @@ class ScoutApi {
     final params = <String, String>{...(period ?? const PeriodFilter.days(7)).toQuery(), 'limit': '$limit'};
     if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
     final uri = _uri('/api/projects/$projectId/sessions').replace(queryParameters: params);
-    final res = await _client.get(uri, headers: _headers);
+    final res = await _timedGet(uri);
     _ok(res);
     final body = jsonDecode(res.body) as Map;
     final pag = body['pagination'] is Map ? Map<String, dynamic>.from(body['pagination'] as Map) : <String, dynamic>{};
@@ -906,11 +916,11 @@ class ScoutApi {
     try {
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       final err = json['error']?.toString();
-      if (err != null && err.isNotEmpty) return 'API ${res.statusCode}: $err';
+      if (err != null && err.isNotEmpty) return err;
     } catch (_) {}
     final body = res.body.trim();
-    if (body.isEmpty) return 'API ${res.statusCode}';
-    return 'API ${res.statusCode}: ${body.length > 200 ? '${body.substring(0, 200)}…' : body}';
+    if (body.isEmpty) return 'Request failed';
+    return body.length > 200 ? '${body.substring(0, 200)}…' : body;
   }
 
   void _ok(http.Response res, {String? projectId}) {
@@ -921,10 +931,10 @@ class ScoutApi {
     if (pid != null && !path.contains('/dashboard-logs')) {
       DashboardLogService.record(
         projectId: pid,
-        message: err,
+        message: 'HTTP ${res.statusCode} · $err',
         context: {'path': path, 'status': res.statusCode},
       );
     }
-    throw Exception(err);
+    throw ApiException(err, statusCode: res.statusCode);
   }
 }

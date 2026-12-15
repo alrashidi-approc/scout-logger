@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:scout_models/scout_models.dart';
 
+import '../services/auth_service.dart';
+import '../services/project_access_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/clipboard.dart';
 import '../utils/event_view.dart';
+import '../utils/id_mask.dart';
 import 'level_badge.dart';
 
 class EventErrorHeader extends StatelessWidget {
@@ -40,6 +43,8 @@ class EventErrorHeader extends StatelessWidget {
                   if (view.environment != '—') _chip(view.environment.toUpperCase(), AppTheme.success),
                   if (view.platform != '—') _chip(view.platform, AppTheme.muted),
                   if (view.release != '—') _chip(view.release, AppTheme.muted),
+                  if (view.deviceName != '—') _chip(view.deviceName, AppTheme.muted),
+                  if (view.route != '—') _chip(view.route, AppTheme.muted),
                 ]),
                 const SizedBox(height: 14),
                 SelectableText(view.message, style: TextStyle(fontSize: MediaQuery.sizeOf(context).width < 600 ? 16 : 18, fontWeight: FontWeight.w800, height: 1.35)),
@@ -89,7 +94,6 @@ class EventQuickFacts extends StatelessWidget {
         if (view.userId != '—') _fact(Icons.person_outline, 'User', view.userId, onUserTap),
         if (view.sessionId != '—') _fact(Icons.play_circle_outline, 'Session', view.sessionId.length > 12 ? '${view.sessionId.substring(0, 12)}…' : view.sessionId, onSessionTap),
         if (view.country != '—') _fact(Icons.public, 'Location', view.locationLabel, onCountryTap),
-        if (view.route != '—') _fact(Icons.route_outlined, 'Screen', view.route, null),
         if (view.statusCode.isNotEmpty) _fact(Icons.http, 'Status', view.statusCode, null),
         if (view.network.isNotEmpty && view.network['durationMs'] != null)
           _fact(Icons.timer_outlined, 'Duration', '${view.network['durationMs']} ms', null),
@@ -940,14 +944,32 @@ class RelatedEventTile extends StatelessWidget {
   }
 }
 
-class NetworkReadablePanel extends StatelessWidget {
-  const NetworkReadablePanel({super.key, required this.view});
+class NetworkReadablePanel extends StatefulWidget {
+  const NetworkReadablePanel({super.key, required this.view, this.projectId});
 
   final EventView view;
+  final String? projectId;
+
+  @override
+  State<NetworkReadablePanel> createState() => _NetworkReadablePanelState();
+}
+
+class _NetworkReadablePanelState extends State<NetworkReadablePanel> {
+  bool _showRaw = false;
+
+  bool get _canShowRaw {
+    final pid = widget.projectId;
+    if (pid == null || pid.isEmpty) return false;
+    final auth = AuthService.instance;
+    if (auth.isAdmin || auth.isPlatformOwner) return true;
+    final role = ProjectAccessService.instance.role(pid);
+    return role == 'owner' || role == 'admin';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final readable = view.networkReadable;
+    final view = widget.view;
+    final readable = _showRaw ? view.networkReadableRaw : view.networkReadable;
     if (readable.isEmpty && view.network.isEmpty) return const SizedBox.shrink();
 
     final fault = view.networkFault;
@@ -967,11 +989,20 @@ class NetworkReadablePanel extends StatelessWidget {
     final request = asMap(readable['request']);
     final response = asMap(readable['response']);
     final lines = readable['lines'];
-    final curl = str(view.network['curl']);
+    final curlRaw = str(view.network['curl']);
+    final curl = curlRaw == null ? null : (_showRaw ? curlRaw : maskIdentifiers(curlRaw));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_canShowRaw)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () => setState(() => _showRaw = !_showRaw),
+              child: Text(_showRaw ? 'Hide raw' : 'Show raw'),
+            ),
+          ),
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -1038,7 +1069,7 @@ class NetworkReadablePanel extends StatelessWidget {
               ),
         ],
         const SizedBox(height: 14),
-        ..._postmanFacts(view, readable),
+        ..._postmanFacts(view, readable, showRaw: _showRaw),
         if (curl != null) ...[
           const SizedBox(height: 12),
           Align(
@@ -1054,7 +1085,7 @@ class NetworkReadablePanel extends StatelessWidget {
     );
   }
 
-  static List<Widget> _postmanFacts(EventView view, Map readable) {
+  static List<Widget> _postmanFacts(EventView view, Map readable, {required bool showRaw}) {
     final network = view.network;
     final failure = asMap(network['failure']);
     final kind = str(readable['failureKind']) ?? str(failure['kind']) ?? inferNetworkFailureKind(network);
@@ -1064,9 +1095,11 @@ class NetworkReadablePanel extends StatelessWidget {
         : networkFailureLabel(kind, statusCode: status, reason: str(failure['reason']));
     final phase = str(failure['phase']);
     final method = str(network['method']) ?? 'GET';
-    final url = str(network['url']) ?? str(network['path']) ?? '';
-    final host = str(failure['host']) ?? Uri.tryParse(url)?.host ?? '';
-    final route = str(asMap(readable['request'])['path']) ?? url;
+    final urlRaw = str(network['url']) ?? str(network['path']) ?? '';
+    final url = showRaw ? urlRaw : maskIdentifiers(urlRaw);
+    final host = str(failure['host']) ?? Uri.tryParse(urlRaw)?.host ?? '';
+    final routeRaw = str(asMap(readable['request'])['path']) ?? urlRaw;
+    final route = showRaw ? routeRaw : maskIdentifiers(routeRaw);
     final headers = asMap(failure['responseHeaders']).isNotEmpty
         ? asMap(failure['responseHeaders'])
         : asMap(asMap(network['response'])['headers']);

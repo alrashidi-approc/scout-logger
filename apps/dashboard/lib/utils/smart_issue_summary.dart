@@ -1,6 +1,7 @@
 import 'package:scout_models/scout_models.dart';
 
 import 'event_view.dart';
+import 'id_mask.dart';
 import 'product_readable.dart';
 
 /// Structured + copyable agent brief for issue/event detail.
@@ -12,6 +13,7 @@ class SmartSummary {
     required this.next,
     required this.meta,
     required this.markdown,
+    this.ruleSpecific = false,
   });
 
   final String where;
@@ -20,6 +22,13 @@ class SmartSummary {
   final List<String> next;
   final List<String> meta;
   final String markdown;
+
+  /// True when the brief came from a concrete classifier (network fault, crash/exception, named layer).
+  /// Boilerplate fallbacks (empty events, generic unknowns) stay false and are hidden on issue detail.
+  final bool ruleSpecific;
+
+  bool get isRuleSpecific => ruleSpecific;
+  bool get isBoilerplate => !ruleSpecific;
 }
 
 /// Short agent brief for issue/event detail. Prefer `payload.diagnosis`, then heuristics.
@@ -44,6 +53,7 @@ class SmartIssueSummary {
         next: next,
         meta: meta,
         markdown: _markdown(where: where, failedAt: failedAt, why: why, next: next, meta: meta),
+        ruleSpecific: false,
       );
     }
     final primary = _briefFromEvent(EventView(events.first));
@@ -77,6 +87,7 @@ class SmartIssueSummary {
       next: b.next,
       meta: meta,
       markdown: _markdown(where: b.where, failedAt: b.failedAt, why: b.why, next: b.next, meta: meta),
+      ruleSpecific: b.ruleSpecific,
     );
   }
 
@@ -110,6 +121,7 @@ class SmartIssueSummary {
 
   static _Brief _diagnosisBrief(EventView v) => _contextBrief(
         v,
+        fromDiagnosis: true,
         why: (c) => _diagnosisWhy(v, c.contributing, c.storm, c.appVersionOk),
         next: (c) => v.diagnosisNextSteps.isNotEmpty
             ? v.diagnosisNextSteps.take(2).toList()
@@ -125,6 +137,7 @@ class SmartIssueSummary {
 
   static _Brief _contextBrief(
     EventView v, {
+    bool fromDiagnosis = false,
     required String Function(_Signals) why,
     required List<String> Function(_Signals) next,
   }) {
@@ -167,9 +180,11 @@ class SmartIssueSummary {
       if (stage != null && stage != layer) prettyProductScalar(stage),
       if (platformCode != null) prettyProductScalar(platformCode),
     ];
+    final where = whereBits.isEmpty ? 'unknown' : whereBits.join(' · ');
+    final failedAt = failedBits.join(' · ');
     return _Brief(
-      where: whereBits.isEmpty ? 'unknown' : whereBits.join(' · '),
-      failedAt: failedBits.join(' · '),
+      where: where,
+      failedAt: failedAt,
       why: why(signals),
       next: next(signals),
       app: _appLabel(v),
@@ -178,6 +193,11 @@ class SmartIssueSummary {
       release: v.release == '—' ? 'unknown' : v.release,
       storm: storm,
       layer: layer,
+      ruleSpecific: fromDiagnosis ||
+          _hasUsableNetwork(v) ||
+          _hasCrashOrException(v) ||
+          layer != 'unknown' ||
+          (!_isUnknownPlace(where) && !_isUnknownPlace(failedAt)),
     );
   }
 
@@ -190,7 +210,7 @@ class SmartIssueSummary {
     final call = _networkCallLabel(v);
 
     final whereBits = <String>[
-      if (v.route != '—') v.route,
+      if (v.route != '—') maskIdentifiers(v.route),
       if (call != null) call,
     ];
 
@@ -206,9 +226,11 @@ class SmartIssueSummary {
       if (failedAt.isEmpty || failedAt.last.toLowerCase() != b.toLowerCase()) failedAt.add(b);
     }
 
+    final where = whereBits.isEmpty ? 'unknown' : whereBits.join(' · ');
+    final failed = failedAt.join(' · ');
     return _Brief(
-      where: whereBits.isEmpty ? 'unknown' : whereBits.join(' · '),
-      failedAt: failedAt.join(' · '),
+      where: where,
+      failedAt: failed,
       why: _networkWhy(v, error: error, clientCode: clientCode, fault: fault),
       next: _networkNext(v, clientCode: clientCode, fault: fault),
       app: _appLabel(v),
@@ -217,6 +239,9 @@ class SmartIssueSummary {
       release: v.release == '—' ? 'unknown' : v.release,
       storm: false,
       layer: 'network',
+      ruleSpecific: _hasUsableNetwork(v) ||
+          _hasCrashOrException(v) ||
+          (!_isUnknownPlace(where) && !_isUnknownPlace(failed)),
     );
   }
 
@@ -226,12 +251,12 @@ class SmartIssueSummary {
     final method = str(req['method']) ?? str(v.network['method']) ?? 'REQUEST';
     final path = str(req['path']) ??
         () {
-          final url = str(v.network['url']) ?? '';
+          final url = maskIdentifiers(str(v.network['url']) ?? '');
           final uri = Uri.tryParse(url);
           if (uri == null) return url;
           return uri.hasQuery ? '${uri.path}?${uri.query}' : uri.path;
         }();
-    if (path == null || path.isEmpty) return null;
+    if (path.isEmpty) return null;
     final short = path.length > 64 ? '${path.substring(0, 61)}…' : path;
     return '$method $short';
   }
@@ -549,6 +574,40 @@ class SmartIssueSummary {
     }
     return false;
   }
+
+  static bool _isUnknownPlace(String value) {
+    final parts = value.split('·').map((p) => p.trim().toLowerCase()).where((p) => p.isNotEmpty);
+    if (parts.isEmpty) return true;
+    return parts.every((p) => p == 'unknown' || p == '—');
+  }
+
+  /// Readable title or fault label — a matched network classifier, not an empty network map.
+  static bool _hasUsableNetwork(EventView v) {
+    if (v.network.isEmpty) return false;
+    final title = str(v.networkReadable['title'])?.trim();
+    if (title != null && title.isNotEmpty) return true;
+    final label = v.networkFault?.label.trim();
+    return label != null && label.isNotEmpty;
+  }
+
+  static bool _hasCrashOrException(EventView v) {
+    if (v.type == 'crash') return true;
+    final rootFrames = v.payload['frames'] ?? v.payload['stackFrames'];
+    if (rootFrames is List && rootFrames.isNotEmpty && v.stack.trim().isNotEmpty) return true;
+    final exception = v.payload['exception'];
+    if (exception is String && exception.trim().isNotEmpty) return true;
+    if (exception is Map) {
+      final type = str(exception['type']) ?? str(exception['name']) ?? str(exception['class']);
+      if (type != null && type.isNotEmpty) return true;
+      final nested = exception['frames'] ?? exception['stacktrace'];
+      if (nested is List && nested.isNotEmpty) return true;
+      final nestedFrames = asMap(exception['stacktrace'])['frames'];
+      if (nestedFrames is List && nestedFrames.isNotEmpty) return true;
+    }
+    final type = str(v.payload['exceptionType']) ?? str(v.payload['exception_type']);
+    if (type != null && type.isNotEmpty) return true;
+    return RegExp(r'\b\w*Exception\b', caseSensitive: false).hasMatch(v.message);
+  }
 }
 
 typedef _Signals = ({
@@ -571,6 +630,7 @@ class _Brief {
     required this.release,
     required this.storm,
     required this.layer,
+    required this.ruleSpecific,
     this.issueTitle,
     this.eventCount,
     this.firstSeen,
@@ -595,6 +655,7 @@ class _Brief {
         release: release,
         storm: storm ?? this.storm,
         layer: layer,
+        ruleSpecific: ruleSpecific,
         issueTitle: issueTitle ?? this.issueTitle,
         eventCount: eventCount ?? this.eventCount,
         firstSeen: firstSeen ?? this.firstSeen,
@@ -611,6 +672,7 @@ class _Brief {
   final String release;
   final bool storm;
   final String layer;
+  final bool ruleSpecific;
   final String? issueTitle;
   final int? eventCount;
   final String? firstSeen;

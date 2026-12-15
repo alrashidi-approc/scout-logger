@@ -8,6 +8,7 @@ import 'router/app_router.dart';
 import 'services/auth_service.dart';
 import 'services/dashboard_log_service.dart';
 import 'services/dashboard_scope.dart';
+import 'services/period_state.dart';
 import 'theme/app_theme.dart';
 import 'theme/scroll_behavior.dart';
 import 'widgets/page_placeholder.dart';
@@ -18,6 +19,7 @@ Future<void> main() async {
   usePathUrlStrategy();
   await AppConfig.load();
   await AuthService.instance.load();
+  await PeriodState.instance.load();
 
   final prevFlutter = FlutterError.onError;
   FlutterError.onError = (details) {

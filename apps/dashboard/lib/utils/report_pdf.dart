@@ -5,6 +5,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:scout_models/scout_models.dart';
 
+import 'id_mask.dart';
+
 const _palette = [
   PdfColor.fromInt(0xFF6C5CE7),
   PdfColor.fromInt(0xFFE74C3C),
@@ -178,9 +180,9 @@ pw.Widget _table(ReportTable t, String? audience) {
                   child: i == 0 && row.linkUrl != null
                       ? pw.UrlLink(
                           destination: row.linkUrl!,
-                          child: pw.Text(row.cells[i], style: pw.TextStyle(fontSize: 8, color: _palette[0], decoration: pw.TextDecoration.underline)),
+                          child: pw.Text(maskUrlOrPath(row.cells[i]), style: pw.TextStyle(fontSize: 8, color: _palette[0], decoration: pw.TextDecoration.underline)),
                         )
-                      : pw.Text(row.cells[i], style: const pw.TextStyle(fontSize: 8)),
+                      : pw.Text(maskUrlOrPath(row.cells[i]), style: const pw.TextStyle(fontSize: 8)),
                 ),
             ],
           ),

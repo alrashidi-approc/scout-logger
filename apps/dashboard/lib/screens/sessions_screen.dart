@@ -1,25 +1,26 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../services/dashboard_log_service.dart';
 import '../services/api_client.dart';
+import '../services/period_state.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
 import '../utils/date_range.dart';
 import '../utils/responsive.dart';
-import '../widgets/filter_bar.dart';
 import '../utils/screen_load.dart';
 import '../utils/friction_view.dart';
 import '../utils/user_identity.dart';
 import '../widgets/page_header.dart';
-import '../widgets/period_picker.dart';
 
 class SessionsScreen extends StatefulWidget {
   const SessionsScreen({
     super.key,
     required this.projectId,
-    this.initialPeriod = const PeriodFilter.days(7),
+    this.initialPeriod = PeriodState.defaultPeriod,
     this.frictionOnly = false,
   });
 
@@ -45,6 +46,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
   bool _hasData = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
+  bool _ignoreGlobalPeriod = false;
 
   String get _cacheKey => screenCacheKey(
         'sessions',
@@ -61,13 +63,36 @@ class _SessionsScreenState extends State<SessionsScreen> {
   void initState() {
     super.initState();
     _scroll.addListener(_onScroll);
+    PeriodState.instance.addListener(_onGlobalPeriod);
+    if (_period != PeriodState.instance.period) {
+      _ignoreGlobalPeriod = true;
+      PeriodState.instance.setPeriod(_period);
+      _ignoreGlobalPeriod = false;
+    }
     if (!_restore()) _load();
   }
 
   @override
   void dispose() {
+    PeriodState.instance.removeListener(_onGlobalPeriod);
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onGlobalPeriod() {
+    if (!mounted || _ignoreGlobalPeriod) return;
+    final next = PeriodState.instance.period;
+    if (next == _period) return;
+    _period = next;
+    context.go(Uri(
+      path: '/p/${widget.projectId}/sessions',
+      queryParameters: {...next.toQuery(), if (widget.frictionOnly) 'friction': '1'},
+    ).toString());
+    if (_restore()) {
+      setState(() {});
+    } else {
+      _load();
+    }
   }
 
   void _onScroll() {
@@ -108,56 +133,57 @@ class _SessionsScreenState extends State<SessionsScreen> {
       );
     });
     try {
-      final page = await _api.fetchSessionsPage(widget.projectId, period: _period, limit: _pageSize);
+      final page = await withScreenLoadTimeout(
+        _api.fetchSessionsPage(widget.projectId, period: _period, limit: _pageSize),
+      );
       final sessions = (page['sessions'] as List).cast<Map<String, dynamic>>();
       _hasMore = page['hasMore'] == true;
       _cursor = page['nextCursor'] as String?;
-      var kinds = <String, List<String>>{};
-      try {
-        final friction = await _api.fetchFriction(widget.projectId, period: _period);
-        for (final row in (friction['sessions'] as List? ?? const [])) {
-          if (row is! Map) continue;
-          final id = row['id']?.toString();
-          if (id == null || id.isEmpty) continue;
-          kinds[id] = [for (final k in (row['kinds'] as List? ?? const [])) k.toString()];
-        }
-      } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _sessions = sessions;
+        _hasData = true;
+        _loading = false;
+        _refreshing = false;
+      });
       ScreenCache.instance.write(_cacheKey, {
         'sessions': sessions,
+        'frictionKinds': _frictionKinds,
+        'cursor': _cursor,
+        'hasMore': _hasMore,
+      });
+      unawaited(_loadFrictionKinds());
+    } catch (e) {
+      DashboardLogService.record(projectId: widget.projectId, message: formatLoadError(e));
+      if (mounted) {
+        setState(() {
+          _error = e;
+          _loading = false;
+          _refreshing = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadFrictionKinds() async {
+    try {
+      final friction = await _api.fetchFriction(widget.projectId, period: _period);
+      final kinds = <String, List<String>>{};
+      for (final row in (friction['sessions'] as List? ?? const [])) {
+        if (row is! Map) continue;
+        final id = row['id']?.toString();
+        if (id == null || id.isEmpty) continue;
+        kinds[id] = [for (final k in (row['kinds'] as List? ?? const [])) k.toString()];
+      }
+      if (!mounted) return;
+      setState(() => _frictionKinds = kinds);
+      ScreenCache.instance.write(_cacheKey, {
+        'sessions': _sessions,
         'frictionKinds': kinds,
         'cursor': _cursor,
         'hasMore': _hasMore,
       });
-      if (mounted) setState(() {
-        _sessions = sessions;
-        _frictionKinds = kinds;
-        _hasData = true;
-        _loading = false;
-
-        _refreshing = false;
-      });
-    } catch (e) {
-      DashboardLogService.record(projectId: widget.projectId, message: formatLoadError(e));
-      if (mounted) setState(() {
-        _error = e;
-        _loading = false;
-
-        _refreshing = false;
-      });
-    }
-  }
-
-  void _setPeriod(PeriodFilter p) {
-    _period = p;
-    context.go(Uri(
-      path: '/p/${widget.projectId}/sessions',
-      queryParameters: {...p.toQuery(), if (widget.frictionOnly) 'friction': '1'},
-    ).toString());
-    if (_restore()) {
-      setState(() {});
-    } else {
-      _load();
-    }
+    } catch (_) {}
   }
 
   String _fmtDur(dynamic ms) {
@@ -191,8 +217,6 @@ class _SessionsScreenState extends State<SessionsScreen> {
     }
   }
 
-  void _openPeriodPicker() => showPeriodPicker(context, current: _period, onSelected: _setPeriod);
-
   @override
   Widget build(BuildContext context) {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -200,13 +224,11 @@ class _SessionsScreenState extends State<SessionsScreen> {
         padding: pageInsets(context, top: pagePad(context)),
         child: PageHeader(
           title: widget.frictionOnly ? 'Friction sessions' : 'Sessions',
-          subtitle: '${_visibleSessions.length} sessions',
+          subtitle: '${_period.displayLabel()} · ${_visibleSessions.length} sessions',
           period: _period,
-          onPeriodTap: _openPeriodPicker,
           actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
         ),
       ),
-      Padding(padding: pageInsets(context, top: 12), child: FilterBar(period: _period, onPeriodChanged: _setPeriod)),
       Expanded(
         child: AsyncScreenBody(
           loading: _loading,

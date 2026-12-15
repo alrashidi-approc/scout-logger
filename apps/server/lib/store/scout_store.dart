@@ -3769,7 +3769,8 @@ class ScoutStore {
             Sql.named('''
               WITH c AS (
                 SELECT country, SUM(events_total)::int AS n,
-                       SUM(geo_locale)::int AS loc, SUM(geo_ip)::int AS ip, SUM(geo_profile)::int AS prof
+                       SUM(geo_locale)::int AS loc, SUM(geo_ip)::int AS ip, SUM(geo_profile)::int AS prof,
+                       SUM(errors)::int AS errors
                 FROM daily_stats
                 WHERE project_id = @pid AND country <> ''
                   AND (@fromDate::date IS NULL OR date >= @fromDate::date)
@@ -3786,9 +3787,9 @@ class ScoutStore {
                 )
                 GROUP BY s.country
               )
-              SELECT c.country, c.n, COALESCE(u.users, 0), c.loc, c.ip, c.prof
+              SELECT c.country, c.n, COALESCE(u.users, 0), c.loc, c.ip, c.prof, c.errors
               FROM c LEFT JOIN u ON u.country = c.country
-              ORDER BY 3 DESC, 2 DESC, 1
+              ORDER BY CASE WHEN c.n = 0 THEN 0 ELSE c.errors::float8 / c.n END DESC, c.errors DESC, c.n DESC, 1
             '''),
             parameters: {'pid': projectId, ...dateParams(w)},
           )
@@ -3799,14 +3800,16 @@ class ScoutStore {
                      COUNT(DISTINCT user_id) FILTER (WHERE ${identifiedUserSql()} )::int,
                      COUNT(*) FILTER (WHERE ${sqlGeoSourceIn('locale')})::int,
                      COUNT(*) FILTER (WHERE ${sqlGeoSourceIn('ip')})::int,
-                     COUNT(*) FILTER (WHERE ${sqlGeoSourceIn('profile')})::int
+                     COUNT(*) FILTER (WHERE ${sqlGeoSourceIn('profile')})::int,
+                     COUNT(*) FILTER (WHERE ${sqlIsErrorEvent()})::int
               FROM events
               WHERE project_id = @pid AND country IS NOT NULL
                 AND $sqlHideSessionHeartbeat
                 AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
                 AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
               GROUP BY country
-              ORDER BY 3 DESC, 2 DESC, 1
+              ORDER BY CASE WHEN COUNT(*) = 0 THEN 0 ELSE COUNT(*) FILTER (WHERE ${sqlIsErrorEvent()})::float8 / COUNT(*) END DESC,
+                       COUNT(*) FILTER (WHERE ${sqlIsErrorEvent()}) DESC, COUNT(*) DESC, 1
             '''),
             parameters: {'pid': projectId, ...timeParams(w)},
           );
@@ -3815,10 +3818,14 @@ class ScoutStore {
           final localeEvents = r[3] as int;
           final ipEvents = r[4] as int;
           final profileEvents = r[5] as int;
+          final events = r[1] as int;
+          final errors = r[6] as int? ?? 0;
           return {
             'country': r[0],
-            'count': r[1],
+            'count': events,
             'users': r[2],
+            'errors': errors,
+            'errorRatePct': events == 0 ? 0.0 : errors / events * 100,
             'localeEvents': localeEvents,
             'ipEvents': ipEvents,
             'profileEvents': profileEvents,
@@ -4151,6 +4158,9 @@ class ScoutStore {
       'issueRules': IssueRules.fromSettings(settings).toJson(),
       'inAppPackages': inAppPackagesFromSettings(settings) ?? const <String>[],
       'identityMode': identityModeFromSettings(settings),
+      'uiVisibility': settings['uiVisibility'] is Map
+          ? Map<String, dynamic>.from(settings['uiVisibility'] as Map)
+          : const <String, dynamic>{},
     };
   }
 
@@ -4223,6 +4233,8 @@ class ScoutStore {
           for (final e in (patch['inAppPackages'] is List ? patch['inAppPackages'] as List : const []))
             if (e.toString().trim().isNotEmpty) e.toString().trim(),
         ],
+      if (patch.containsKey('uiVisibility') && patch['uiVisibility'] is Map)
+        'uiVisibility': Map<String, dynamic>.from(patch['uiVisibility'] as Map),
     };
     await conn.execute(
       Sql.named('''
@@ -4241,6 +4253,12 @@ class ScoutStore {
       }
     }
 
+    final uiVisibility = patch.containsKey('uiVisibility') && patch['uiVisibility'] is Map
+        ? Map<String, dynamic>.from(patch['uiVisibility'] as Map)
+        : (settings['uiVisibility'] is Map
+            ? Map<String, dynamic>.from(settings['uiVisibility'] as Map)
+            : const <String, dynamic>{});
+
     return {
       ...next.toClientResponse(),
       'retention': retention.toClientJson(),
@@ -4254,6 +4272,7 @@ class ScoutStore {
             ]
           : inAppPackagesFromSettings(settings) ?? const <String>[],
       'identityMode': identityMode,
+      'uiVisibility': uiVisibility,
     };
   }
 

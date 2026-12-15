@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../services/api_client.dart';
 import '../services/screen_cache.dart';
+import '../utils/labels.dart';
 import '../theme/app_theme.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
@@ -101,7 +102,7 @@ class _DashboardLogsScreenState extends State<DashboardLogsScreen> {
         Padding(
           padding: insets.copyWith(top: pad),
           child: PageHeader(
-            title: 'UI errors',
+            title: Labels.dashboardLogsLabs.label,
             subtitle: 'Dashboard API and UI failures — not mobile app events (see Events)',
             actions: [
               IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),

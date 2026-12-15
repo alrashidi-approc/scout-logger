@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/api_client.dart';
 import '../services/dashboard_log_service.dart';
+import '../utils/labels.dart';
 import '../theme/app_theme.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
@@ -115,7 +116,7 @@ class _ProblemsScreenState extends State<ProblemsScreen> {
         Padding(
           padding: pageInsets(context, top: pagePad(context)),
           child: PageHeader(
-            title: 'Problems',
+            title: Labels.detectionsLabs.label,
             subtitle: 'Shadow detections for labelling. Alerts stay off.',
             actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
           ),

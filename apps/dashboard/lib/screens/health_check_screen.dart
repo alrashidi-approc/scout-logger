@@ -3,9 +3,11 @@ import 'package:scout_models/scout_models.dart';
 
 import '../services/api_client.dart';
 import '../services/dashboard_log_service.dart';
+import '../utils/labels.dart';
 import '../theme/app_theme.dart';
 import '../utils/clipboard.dart';
 import '../utils/health_check_prompts.dart';
+import '../utils/ui_visibility.dart';
 import '../widgets/health_check_report_card.dart';
 import '../widgets/page_header.dart';
 import '../widgets/shared_uptime_history_view.dart';
@@ -255,7 +257,7 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
       final msg = statuses.contains('down')
           ? 'Server unreachable — emergency alert after confirm retries'
           : statuses.contains('probe_unreachable')
-              ? 'Unreachable from probe region (likely geo-restricted) — no emergency'
+              ? 'Expected (region) — not an outage'
               : statuses.contains('confirming')
                   ? 'Unreachable — confirming with retries before alert'
                   : statuses.isNotEmpty && statuses.every((s) => s == 'ok' || s == 'disabled')
@@ -360,7 +362,7 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
         padding: const EdgeInsets.all(20),
         children: [
           PageHeader(
-            title: 'Server health',
+            title: Labels.uptime.label,
             subtitle:
                 'Light uptime ping every $_uptimeIntervalMinutes min, plus optional full script checks.',
             actions: [
@@ -411,7 +413,9 @@ class _HealthCheckScreenState extends State<HealthCheckScreen> {
               });
             },
           ),
-          if (_uptimeEnabled && _uptimeHistory != null) ...[
+          if (_uptimeEnabled &&
+              _uptimeHistory != null &&
+              UiVisibilityStore.instance.isShown(UiVisibilityKeys.uptimeHistory)) ...[
             const SizedBox(height: 16),
             _UptimeHistoryCard(
               history: _uptimeHistory!,
@@ -533,40 +537,38 @@ class _UptimeHistoryCard extends StatelessWidget {
     final downMins = (downMs / 60000).round();
 
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Expanded(
-                  child: Text('Uptime history',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                ),
-                TextButton.icon(
-                  onPressed: sharing ? null : onShare,
-                  icon: sharing
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.link_outlined, size: 16),
-                  label: Text('Share last $days days'),
-                ),
-              ],
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          initiallyExpanded: false,
+          tilePadding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+          childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          title: const Text('Uptime history',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              '${uptimePct.toStringAsFixed(1)}% uptime · $outageCount outage${outageCount == 1 ? '' : 's'}'
+              '${downMins > 0 ? ' · ~${downMins}m unavailable' : ''} · last $days days',
+              style: const TextStyle(color: AppTheme.muted, fontSize: 12),
             ),
-            const SizedBox(height: 4),
+          ),
+          trailing: TextButton.icon(
+            onPressed: sharing ? null : onShare,
+            icon: sharing
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.link_outlined, size: 16),
+            label: const Text('Share'),
+          ),
+          children: [
             Text(
               'Scout records each light ping for $kUptimeProbeRetentionDays days. '
               'Share a report with the server team for investigation.',
               style: const TextStyle(color: AppTheme.muted, fontSize: 13),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              '${uptimePct.toStringAsFixed(1)}% uptime · $outageCount outage${outageCount == 1 ? '' : 's'}'
-              '${downMins > 0 ? ' · ~${downMins}m unavailable' : ''}',
-              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
             ),
             const SizedBox(height: 12),
             if (outages.isEmpty)
@@ -761,7 +763,7 @@ class _UptimeReachabilityRow extends StatelessWidget {
           value: value,
           items: const [
             DropdownMenuItem(value: kUptimeReachabilityPublic, child: Text('Public')),
-            DropdownMenuItem(value: kUptimeReachabilityGeoRestricted, child: Text('Geo-restricted')),
+            DropdownMenuItem(value: kUptimeReachabilityGeoRestricted, child: Text('Expected (region)')),
             DropdownMenuItem(value: kUptimeReachabilityDisabled, child: Text('Disabled')),
           ],
           onChanged: (v) {
@@ -781,24 +783,23 @@ class _UptimeStatusRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final status = target['lastStatus']?.toString() ?? '';
+    final reachability = parseUptimeReachability(target['expectedReachability']);
+    final expected = uptimeStatusIsExpected(status, expectedReachability: reachability);
     final ok = status == 'ok';
     final down = status == 'down';
     final confirming = status == 'confirming';
-    final grey = status == kUptimeStatusProbeUnreachable || status == 'disabled';
-    final color = ok
+    final color = ok || expected
         ? AppTheme.success
         : down
             ? AppTheme.error
             : confirming
                 ? AppTheme.warning
-                : grey
-                    ? AppTheme.muted
-                    : AppTheme.muted;
+                : AppTheme.muted;
     final url = target['url']?.toString() ?? '';
     final detail = target['lastDetail']?.toString();
     final checkedAt = target['lastCheckedAt']?.toString();
     final latency = target['lastLatencyMs'];
-    final label = uptimeStatusLabel(status);
+    final label = expected ? kUptimeProbeUnreachableLabel : uptimeStatusLabel(status);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(12),
@@ -819,12 +820,12 @@ class _UptimeStatusRow extends StatelessWidget {
               'Failed once — rechecking in 2m then 4m before alerting',
               style: TextStyle(fontSize: 12),
             ),
-          if (status == kUptimeStatusProbeUnreachable)
+          if (expected)
             const Text(
-              'Probe cannot reach this host; devices still can. No emergency alert.',
+              'Expected from this probe region — not treated as an outage.',
               style: TextStyle(fontSize: 12),
             ),
-          if (detail != null)
+          if (detail != null && !expected)
             Text(detail, style: const TextStyle(fontSize: 12)),
           if (checkedAt != null || latency != null)
             Text(

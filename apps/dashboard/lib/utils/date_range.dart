@@ -114,6 +114,17 @@ class PeriodFilter {
     return null;
   }
 
+  /// Drop prior period keys, then apply this filter (for sharing URLs).
+  static Map<String, String> replaceInQuery(Map<String, String> q, PeriodFilter p) {
+    final next = Map<String, String>.from(q)
+      ..remove('days')
+      ..remove('hours')
+      ..remove('from')
+      ..remove('to');
+    next.addAll(p.toQuery());
+    return next;
+  }
+
   Map<String, String> toQuery() {
     if (isHours) return {'hours': '$hours'};
     if (isPreset) return {'days': '$days'};
@@ -122,6 +133,19 @@ class PeriodFilter {
 
   Map<String, String> mergeQuery([Map<String, String>? extra]) => {...?extra, ...toQuery()};
 
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! PeriodFilter) return false;
+    return days == other.days &&
+        hours == other.hours &&
+        from == other.from &&
+        to == other.to;
+  }
+
+  @override
+  int get hashCode => Object.hash(days, hours, from, to);
+
   String label() {
     if (isHours) return hours == 1 ? 'last hour' : 'last $hours hours';
     if (isPreset) return days == 1 ? 'today' : 'last $days days';
@@ -129,6 +153,13 @@ class PeriodFilter {
     final t = to ?? f;
     if (_sameDay(f, t)) return DateFormat.yMMMd().format(f);
     return '${DateFormat.MMMd().format(f)} – ${DateFormat.MMMd().format(t)}';
+  }
+
+  /// Clear subtitle for page headers (e.g. "Last 24h").
+  String displayLabel() {
+    if (isHours) return hours == 1 ? 'Last hour' : 'Last $hours hours';
+    if (isPreset) return days == 1 ? 'Last 24h' : 'Last ${days}d';
+    return label();
   }
 
   String comparisonLabel() {

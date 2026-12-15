@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/api_client.dart';
 import '../services/dashboard_log_service.dart';
+import '../utils/labels.dart';
 import '../theme/app_theme.dart';
 import '../utils/date_range.dart';
 import '../utils/issue_view.dart';
@@ -97,7 +98,7 @@ class _TriageScreenState extends State<TriageScreen> {
         Padding(
           padding: pageInsets(context, top: pagePad(context)),
           child: PageHeader(
-            title: 'Triage inbox',
+            title: Labels.needsAttentionTriage.label,
             subtitle: [
               'Open issues · noise hidden · ${_period.label()}',
               if (lastVisit != null) 'last visit ${DateFormat.yMMMd().add_jm().format(lastVisit.toLocal())}',
@@ -113,16 +114,24 @@ class _TriageScreenState extends State<TriageScreen> {
             onRetry: _load,
             placeholderLayout: PlaceholderLayout.issues,
             builder: (context) {
-              final s = triageSections(_issues, since: _since);
+              final s = needsAttentionGroups(_issues, since: _since);
+              final sections = <({IconData icon, String title, List<Map<String, dynamic>> issues})>[
+                (icon: Icons.fiber_new_outlined, title: 'New since release', issues: s.newSinceRelease),
+                (icon: Icons.trending_up, title: 'Getting worse', issues: s.gettingWorse),
+                (icon: Icons.inbox_outlined, title: 'Also open', issues: s.alsoOpen),
+              ].where((e) => e.issues.isNotEmpty).toList();
               return RefreshIndicator(
                 onRefresh: _load,
                 child: ListView(
                   padding: pageInsets(context, top: 12, bottom: pagePad(context)),
                   children: [
-                    ..._section(Icons.trending_up, 'Spikes', s.spikes, 'No spiking issues'),
-                    ..._section(Icons.fiber_new_outlined, 'New', s.fresh, 'Nothing first seen this week'),
-                    ..._section(Icons.replay, 'Regressions', s.regressions, 'No regressions this week'),
-                    ..._section(Icons.hourglass_empty, 'Waiting', s.waiting, 'Inbox zero'),
+                    if (sections.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 24),
+                        child: Text('Inbox zero — nothing needs attention right now.', style: TextStyle(color: AppTheme.muted)),
+                      )
+                    else
+                      for (final sec in sections) ..._section(sec.icon, sec.title, sec.issues),
                   ],
                 ),
               );
@@ -133,7 +142,7 @@ class _TriageScreenState extends State<TriageScreen> {
     );
   }
 
-  List<Widget> _section(IconData icon, String title, List<Map<String, dynamic>> issues, String empty) => [
+  List<Widget> _section(IconData icon, String title, List<Map<String, dynamic>> issues) => [
         Padding(
           padding: const EdgeInsets.only(top: 16, bottom: 8),
           child: Row(children: [
@@ -142,14 +151,13 @@ class _TriageScreenState extends State<TriageScreen> {
             Text('$title (${issues.length})', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
           ]),
         ),
-        if (issues.isEmpty)
-          Text(empty, style: const TextStyle(color: AppTheme.muted, fontSize: 13))
-        else
-          for (final i in issues)
-            IssueCard(
-              issue: i,
-              sinceLastVisit: issueSinceVisit(i, _lastVisit),
-              onTap: () => context.push('/p/${widget.projectId}/issues/${i['id']}'),
-            ),
+        for (final i in issues)
+          IssueCard(
+            issue: i,
+            sinceLastVisit: issueSinceVisit(i, _lastVisit),
+            attentionReason: attentionReasonFor(i, since: _since),
+            plainLanguage: true,
+            onTap: () => context.push('/p/${widget.projectId}/issues/${i['id']}'),
+          ),
       ];
 }
