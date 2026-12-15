@@ -13,6 +13,22 @@ String newId() {
   return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 }
 
+/// Stable id for ingest dedupe: client `id` when present, else hash of project+type+ts+payload.
+String ingestEventId({
+  String? clientId,
+  required String projectId,
+  required String type,
+  required String timestamp,
+  required Map<String, dynamic> payload,
+}) {
+  final client = clientId?.trim();
+  if (client != null && client.isNotEmpty) return client;
+  return sha256
+      .convert(utf8.encode('$projectId|$type|$timestamp|${jsonEncode(payload)}'))
+      .toString()
+      .substring(0, 32);
+}
+
 String slugify(String input) {
   final s = input.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'-+'), '-');
   return s.replaceAll(RegExp(r'^-|-$'), '');

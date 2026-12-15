@@ -18,7 +18,12 @@ Future<void> main(List<String> args) async {
     final config = ServerConfig.load();
     final db = ScoutDb(config.dbConfig);
     await db.ping();
-    final report = await regroupIssues(db, projectId: args[i + 1], apply: apply);
+    final report = await regroupIssues(
+      db,
+      projectId: args[i + 1],
+      apply: apply,
+      payloadSplit: config.payloadSplit,
+    );
     stdout.writeln(report.text);
     await db.close();
   } catch (e, st) {

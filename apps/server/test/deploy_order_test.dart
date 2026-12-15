@@ -15,10 +15,13 @@ void main() {
     );
     expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
     final out = '${result.stdout}';
+    final backup = out.indexOf('backup-db.sh pre-deploy');
     final migrate = out.indexOf('/app/migrate');
     final restart = out.indexOf('compose.sh up -d');
-    expect(migrate, greaterThanOrEqualTo(0), reason: out);
+    expect(backup, greaterThanOrEqualTo(0), reason: out);
+    expect(migrate, greaterThan(backup), reason: out);
     expect(restart, greaterThan(migrate), reason: out);
     expect(out.toLowerCase(), contains('abort'));
+    expect(out, contains('SKIP_PREDEPLOY_BACKUP'));
   });
 }

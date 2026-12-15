@@ -287,4 +287,36 @@ exit 0
     expect(File('${root.path}/scripts/restore-db-test.sh').existsSync(), isTrue);
     expect(File('${root.path}/docs/db-ops.md').existsSync(), isTrue);
   });
+
+  test('S2-8 rollback docs never advise dropping event_details', () {
+    final doc = File('${root.path}/docs/db-ops.md').readAsStringSync();
+    expect(doc, isNot(contains('DROP TABLE IF EXISTS event_details;')));
+    expect(doc, contains('copy of full payloads'));
+    expect(doc, contains('pre-056'));
+  });
+
+  test('backup warns when BACKUP_DEST is empty', () async {
+    final tmp = Directory.systemTemp.createTempSync('scout-bak-warn');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final dump = File('${tmp.path}/dump.sh')
+      ..writeAsStringSync('#!/usr/bin/env bash\nprintf dump >"\$1"\n');
+    await Process.run('chmod', ['+x', dump.path]);
+    final result = await Process.run(
+      'bash',
+      ['${root.path}/scripts/backup-db.sh'],
+      environment: {
+        ...Platform.environment,
+        'BACKUP_DIR': tmp.path,
+        'BACKUP_DATE': '20261214',
+        'BACKUP_LABEL': 'pre-deploy-abc1234',
+        'BACKUP_DUMP_CMD': dump.path,
+        'BACKUP_SKIP_COMPOSE': '1',
+        'BACKUP_DEST': '',
+      },
+    );
+    expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+    final out = '${result.stdout}${result.stderr}';
+    expect(out, contains('BACKUP_DEST is empty'));
+    expect(File('${tmp.path}/daily/scout-pre-deploy-abc1234.dump').existsSync(), isTrue);
+  });
 }

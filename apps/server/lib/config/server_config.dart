@@ -154,6 +154,13 @@ class ServerConfig {
   /// Full payload lives in `event_details`. `PAYLOAD_SPLIT=false` keeps it on `events.payload`.
   final bool payloadSplit;
 
+  /// When split is off after migration 056, reads only see summary payloads.
+  String? payloadSplitOffWarning({required int schemaVersion}) {
+    if (payloadSplit || schemaVersion < 56) return null;
+    return 'PAYLOAD_SPLIT=false with schema >= 056: reads will show summaries only '
+        '(full payloads live in event_details; restore a pre-056 backup to undo the split)';
+  }
+
   /// Dual-write + partition retention. `EVENTS_PARTITIONS=false` keeps heap-only writes.
   final bool eventsPartitions;
 

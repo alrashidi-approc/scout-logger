@@ -185,6 +185,14 @@ Future<PartitionMigrateReport> migrateEventsToPartitions(
     ON CONFLICT (event_id, received_at) DO NOTHING
   ''');
 
+  final guard = await conn.execute("SELECT to_regclass('event_ids_recent')::text");
+  if (guard.first[0] == null) {
+    throw StateError(
+      'Refuse partition swap: event_ids_recent missing — apply migration 065 first '
+      '(dedupe guard for retry-safe ingest)',
+    );
+  }
+
   await _swap(db, rollback: false);
   return PartitionMigrateReport(events: events, dryRun: false, copied: copied, swapped: true);
 }

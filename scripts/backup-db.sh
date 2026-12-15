@@ -33,7 +33,9 @@ rotate() {
 }
 
 mkdir -p "${BACKUP_DIR}/daily" "${BACKUP_DIR}/weekly"
-OUT="${BACKUP_DIR}/daily/scout-${DAY}.dump"
+# Optional label (e.g. pre-deploy-<sha>) replaces the date in the dump name.
+LABEL="${BACKUP_LABEL:-$DAY}"
+OUT="${BACKUP_DIR}/daily/scout-${LABEL}.dump"
 
 if [[ -n "${BACKUP_DUMP_CMD:-}" ]]; then
   "$BACKUP_DUMP_CMD" "$OUT"
@@ -65,6 +67,12 @@ if [[ -n "$DEST" ]]; then
   else
     rsync -az "${BACKUP_DIR}/" "$DEST"
   fi
+else
+  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
+  echo "WARNING: BACKUP_DEST is empty — backup is LOCAL-ONLY at:"
+  echo "  ${BACKUP_DIR}"
+  echo "Set BACKUP_DEST (rsync path or rclone remote) for an off-box copy."
+  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
 fi
 
 echo "backup-db: ${OUT}"

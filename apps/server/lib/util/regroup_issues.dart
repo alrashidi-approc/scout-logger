@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:postgres/postgres.dart';
 import 'package:scout_server/db/scout_db.dart';
 
+import 'event_filters.dart';
 import 'ids.dart';
 import 'insights.dart';
 
@@ -27,8 +28,11 @@ Future<RegroupReport> regroupIssues(
   ScoutDb db, {
   required String projectId,
   required bool apply,
+  bool payloadSplit = true,
 }) async {
   final conn = await db.connect();
+  await _requireEventDetails(conn, projectId: projectId, payloadSplit: payloadSplit);
+
   final settingsRow = await conn.execute(
     Sql.named('SELECT settings FROM projects WHERE id = @id'),
     parameters: {'id': projectId},
@@ -36,7 +40,7 @@ Future<RegroupReport> regroupIssues(
   if (settingsRow.isEmpty) throw ArgumentError('Project not found');
   final raw = settingsRow.first[0];
   final settings = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
-  final packages = inAppPackagesFromSettings(settings) ?? await _projectPackages(conn, projectId);
+  final packages = inAppPackagesFromSettings(settings) ?? await _projectPackages(conn, projectId, payloadSplit);
 
   final issueRows = await conn.execute(
     Sql.named('''
@@ -64,7 +68,7 @@ Future<RegroupReport> regroupIssues(
   final splitLines = <String>[];
   final eventGroups = <String>{};
   for (final snap in snaps) {
-    final buckets = await _eventFingerprints(conn, projectId, snap, packages);
+    final buckets = await _eventFingerprints(conn, projectId, snap, packages, payloadSplit);
     eventGroups.addAll(buckets.keys);
     if (snap.type == 'network' && buckets.length > 1) {
       final counts = [for (final e in buckets.entries) '${_groupLabel(e.key, e.value.sample)}=${e.value.count}'];
@@ -74,7 +78,7 @@ Future<RegroupReport> regroupIssues(
 
   final groups = <String, List<_IssueSnap>>{};
   for (final snap in snaps) {
-    final v3 = await _v3ForIssue(conn, projectId, snap, packages);
+    final v3 = await _v3ForIssue(conn, projectId, snap, packages, payloadSplit);
     groups.putIfAbsent(v3, () => []).add(snap);
   }
 
@@ -91,7 +95,7 @@ Future<RegroupReport> regroupIssues(
   }
 
   for (final snap in snaps) {
-    await _splitIssue(db, projectId, snap, packages);
+    await _splitIssue(db, projectId, snap, packages, payloadSplit);
   }
 
   final afterSplit = await conn.execute(
@@ -114,7 +118,7 @@ Future<RegroupReport> regroupIssues(
       firstSeenAt: r[5] as DateTime,
       eventCount: r[6] as int? ?? 0,
     );
-    final v3 = await _v3ForIssue(conn, projectId, snap, packages);
+    final v3 = await _v3ForIssue(conn, projectId, snap, packages, payloadSplit);
     merged.putIfAbsent(v3, () => []).add(snap);
   }
   for (final e in merged.entries) {
@@ -154,15 +158,44 @@ String _groupLabel(String fp, Map<String, dynamic> payload) {
   return networkFailureGroup(network);
 }
 
+String _payloadExpr({required bool payloadSplit}) => sqlFullPayload(details: payloadSplit);
+
+Future<void> _requireEventDetails(
+  Session conn, {
+  required String projectId,
+  required bool payloadSplit,
+}) async {
+  if (!payloadSplit) return;
+  final missing = await conn.execute(
+    Sql.named('''
+      SELECT count(*)::int FROM events e
+      WHERE e.project_id = @pid
+        AND NOT EXISTS (
+          SELECT 1 FROM event_details d
+          WHERE d.event_id = e.id AND d.received_at = e.received_at
+        )
+    '''),
+    parameters: {'pid': projectId},
+  );
+  final n = missing.first[0] as int? ?? 0;
+  if (n > 0) {
+    throw StateError(
+      'PAYLOAD_SPLIT on but $n event(s) in project $projectId lack event_details — refusing regroup',
+    );
+  }
+}
+
 Future<Map<String, _Bucket>> _eventFingerprints(
   Session conn,
   String projectId,
   _IssueSnap issue,
   List<String>? packages,
+  bool payloadSplit,
 ) async {
   final rows = await conn.execute(
     Sql.named('''
-      SELECT type, payload FROM events
+      SELECT type, ${_payloadExpr(payloadSplit: payloadSplit)}
+      FROM events
       WHERE project_id = @pid AND issue_id = @id
     '''),
     parameters: {'pid': projectId, 'id': issue.id},
@@ -178,9 +211,15 @@ Future<Map<String, _Bucket>> _eventFingerprints(
   return buckets;
 }
 
-Future<void> _splitIssue(ScoutDb db, String projectId, _IssueSnap issue, List<String>? packages) async {
+Future<void> _splitIssue(
+  ScoutDb db,
+  String projectId,
+  _IssueSnap issue,
+  List<String>? packages,
+  bool payloadSplit,
+) async {
   final conn = await db.connect();
-  final buckets = await _eventFingerprints(conn, projectId, issue, packages);
+  final buckets = await _eventFingerprints(conn, projectId, issue, packages, payloadSplit);
   if (buckets.length <= 1) return;
   final ranked = buckets.entries.toList()..sort((a, b) => b.value.count.compareTo(a.value.count));
   final keeperFp = ranked.first.key;
@@ -220,7 +259,10 @@ Future<void> _splitIssue(ScoutDb db, String projectId, _IssueSnap issue, List<St
       );
       // Re-point only events whose fingerprint matches this bucket.
       final events = await tx.execute(
-        Sql.named('SELECT id, type, payload FROM events WHERE project_id = @pid AND issue_id = @to'),
+        Sql.named('''
+          SELECT id, type, ${_payloadExpr(payloadSplit: payloadSplit)}
+          FROM events WHERE project_id = @pid AND issue_id = @to
+        '''),
         parameters: {'pid': projectId, 'to': id},
       );
       for (final r in events) {
@@ -244,10 +286,17 @@ Future<void> _splitIssue(ScoutDb db, String projectId, _IssueSnap issue, List<St
   });
 }
 
-Future<String> _v3ForIssue(Session conn, String projectId, _IssueSnap issue, List<String>? packages) async {
+Future<String> _v3ForIssue(
+  Session conn,
+  String projectId,
+  _IssueSnap issue,
+  List<String>? packages,
+  bool payloadSplit,
+) async {
   final rows = await conn.execute(
     Sql.named('''
-      SELECT type, payload FROM events
+      SELECT type, ${_payloadExpr(payloadSplit: payloadSplit)}
+      FROM events
       WHERE project_id = @pid AND issue_id = @id
       ORDER BY occurred_at DESC
       LIMIT 20
@@ -273,10 +322,11 @@ Map<String, dynamic> _payload(dynamic raw) {
   return <String, dynamic>{};
 }
 
-Future<List<String>?> _projectPackages(Session conn, String projectId) async {
+Future<List<String>?> _projectPackages(Session conn, String projectId, bool payloadSplit) async {
   final rows = await conn.execute(
     Sql.named('''
-      SELECT payload FROM events
+      SELECT ${_payloadExpr(payloadSplit: payloadSplit)}
+      FROM events
       WHERE project_id = @pid AND type IN ('error', 'crash')
       ORDER BY occurred_at DESC
       LIMIT 200
@@ -304,11 +354,14 @@ Future<void> _mergeGroup(ScoutDb db, String projectId, String v3, List<_IssueSna
   final keeper = group.first;
   final open = group.any((i) => i.status == 'open');
   final status = open ? 'open' : keeper.status;
+  // Lifetime counts survive retention; don't collapse to retained-row COUNT.
+  final lifetime = group.fold<int>(0, (sum, i) => sum + i.eventCount);
 
   await db.pool.runTx((tx) async {
     for (final donor in group.skip(1)) {
       await _repoint(tx, 'events', donor.id, keeper.id);
       await _repoint(tx, 'issue_notes', donor.id, keeper.id);
+      await _repointIssueRollups(tx, donor.id, keeper.id);
       await tx.execute(
         Sql.named('''
           INSERT INTO issue_aliases (project_id, old_fingerprint, issue_id)
@@ -334,22 +387,20 @@ Future<void> _mergeGroup(ScoutDb db, String projectId, String v3, List<_IssueSna
     }
     final bounds = await tx.execute(
       Sql.named('''
-        SELECT COUNT(*)::int,
-               MIN(occurred_at),
+        SELECT MIN(occurred_at),
                MAX(occurred_at),
                COUNT(DISTINCT user_id) FILTER (WHERE user_id IS NOT NULL AND user_id <> '')::int
         FROM events WHERE project_id = @pid AND issue_id = @id
       '''),
       parameters: {'pid': projectId, 'id': keeper.id},
     );
-    final n = bounds.first[0] as int? ?? keeper.eventCount;
     await tx.execute(
       Sql.named('''
         UPDATE issues SET
           fingerprint = @fp,
           status = @status,
           event_count = @n,
-          affected_users = @au,
+          affected_users = GREATEST(affected_users, @au),
           first_seen_at = COALESCE(@first, first_seen_at),
           last_seen_at = COALESCE(@last, last_seen_at)
         WHERE id = @id
@@ -358,10 +409,10 @@ Future<void> _mergeGroup(ScoutDb db, String projectId, String v3, List<_IssueSna
         'id': keeper.id,
         'fp': v3,
         'status': status,
-        'n': n,
-        'au': bounds.first[3] as int? ?? 0,
-        'first': bounds.first[1],
-        'last': bounds.first[2],
+        'n': lifetime,
+        'au': bounds.first[2] as int? ?? 0,
+        'first': bounds.first[0],
+        'last': bounds.first[1],
       },
     );
   });
@@ -378,4 +429,36 @@ Future<void> _repoint(Session conn, String table, String from, String to) async 
     );
     if (updated.affectedRows == 0) return;
   }
+}
+
+Future<void> _repointIssueRollups(Session conn, String from, String to) async {
+  await conn.execute(
+    Sql.named('''
+      INSERT INTO rollup_issue_hour (project_id, issue_id, receive_hour, device_hour, events, errors, crashes)
+      SELECT project_id, @to, receive_hour, device_hour, events, errors, crashes
+      FROM rollup_issue_hour WHERE issue_id = @from
+      ON CONFLICT (issue_id, receive_hour, device_hour) DO UPDATE SET
+        events = rollup_issue_hour.events + EXCLUDED.events,
+        errors = rollup_issue_hour.errors + EXCLUDED.errors,
+        crashes = rollup_issue_hour.crashes + EXCLUDED.crashes
+    '''),
+    parameters: {'from': from, 'to': to},
+  );
+  await conn.execute(
+    Sql.named('DELETE FROM rollup_issue_hour WHERE issue_id = @from'),
+    parameters: {'from': from},
+  );
+  await conn.execute(
+    Sql.named('''
+      INSERT INTO issue_actors (issue_id, actor_hash, first_seen_at)
+      SELECT @to, actor_hash, first_seen_at
+      FROM issue_actors WHERE issue_id = @from
+      ON CONFLICT (issue_id, actor_hash) DO NOTHING
+    '''),
+    parameters: {'from': from, 'to': to},
+  );
+  await conn.execute(
+    Sql.named('DELETE FROM issue_actors WHERE issue_id = @from'),
+    parameters: {'from': from},
+  );
 }

@@ -1288,7 +1288,14 @@ class ScoutStore {
           );
     }
 
-    final eventId = newId();
+    final eventId = ingestEventId(
+      clientId: event.id,
+      projectId: projectId,
+      type: type,
+      timestamp: event.timestamp,
+      payload: payload,
+    );
+    if (!await _claimEventId(conn, eventId, receivedAt)) return;
     final notifications = _notifications;
     final notifyFingerprint = fingerprint ??
         (type == 'error' || type == 'crash' || type == 'network'
@@ -1648,6 +1655,21 @@ class ScoutStore {
     }
   }
 
+  /// Returns false when [id] was already ingested (retry). No-ops if the guard table is missing.
+  Future<bool> _claimEventId(Session conn, String id, DateTime receivedAt) async {
+    final exists = await conn.execute("SELECT to_regclass('event_ids_recent')::text");
+    if (exists.first[0] == null) return true;
+    final rows = await conn.execute(
+      Sql.named('''
+        INSERT INTO event_ids_recent (id, received_at) VALUES (@id, @at)
+        ON CONFLICT (id) DO NOTHING
+        RETURNING id
+      '''),
+      parameters: {'id': id, 'at': receivedAt},
+    );
+    return rows.isNotEmpty;
+  }
+
   Future<void> _insertEvents(Session conn, List<Map<String, Object?>> events, bool networkCols) async {
     if (events.isEmpty) return;
     TypedValue textArr(String key) => TypedValue(Type.textArray, [for (final e in events) e[key]]);
@@ -1895,14 +1917,14 @@ class ScoutStore {
     final aliasLock = ingestV2 ? '' : ' FOR UPDATE OF i';
     var existing = await conn.execute(
       Sql.named(
-        'SELECT id, status, predecessor_id, resolved_at, resolved_in_release FROM issues WHERE project_id = @pid AND fingerprint = @fp$lock',
+        'SELECT id, status, predecessor_id, resolved_at, resolved_in_release, auto_status_reason FROM issues WHERE project_id = @pid AND fingerprint = @fp$lock',
       ),
       parameters: {'pid': projectId, 'fp': fingerprint},
     );
     if (existing.isEmpty) {
       existing = await conn.execute(
         Sql.named('''
-          SELECT i.id, i.status, i.predecessor_id, i.resolved_at, i.resolved_in_release
+          SELECT i.id, i.status, i.predecessor_id, i.resolved_at, i.resolved_in_release, i.auto_status_reason
           FROM issue_aliases a
           JOIN issues i ON i.id = a.issue_id
           WHERE a.project_id = @pid AND a.old_fingerprint = @fp
@@ -1915,14 +1937,17 @@ class ScoutStore {
     if (existing.isNotEmpty) {
       final id = existing.first[0] as String;
       final status = existing.first[1] as String? ?? 'open';
-      final muted = status == 'ignored';
       final resolvedAt = existing.first[3] as DateTime?;
       final resolvedIn = existing.first[4] as String?;
+      final autoReason = existing.first[5] as String?;
       final afterResolve = resolvedAt == null || issue.lastSeenAt.isAfter(resolvedAt.toUtc());
       final onlyOlder = resolvedIn != null &&
           issue.releases.isNotEmpty &&
           issue.releases.every((r) => releaseOlderThan(r, resolvedIn));
-      final regression = status == 'resolved' && afterResolve && !onlyOlder;
+      // expected_rule ignores reopen when a real (non-expected) recurrence arrives.
+      final reopenExpected = status == 'ignored' && autoReason == 'expected_rule';
+      final muted = status == 'ignored' && !reopenExpected;
+      final regression = (status == 'resolved' && afterResolve && !onlyOlder) || reopenExpected;
       // Runs before this batch's events are inserted; uses events_user (project_id, user_id).
       final newUsers = ingestV2 || issue.users.isEmpty
           ? 0
@@ -1951,7 +1976,10 @@ class ScoutStore {
             group_hint = COALESCE(group_hint, @hint::text),
             last_release = CASE WHEN @last >= last_seen_at THEN COALESCE(@rel::text, last_release) ELSE last_release END,
             status = CASE WHEN @reopen THEN 'open' ELSE status END,
-            regressed_at = CASE WHEN @reopen THEN @at ELSE regressed_at END
+            regressed_at = CASE WHEN @reopen THEN @at ELSE regressed_at END,
+            auto_status_reason = CASE WHEN @reopen THEN NULL ELSE auto_status_reason END,
+            auto_status_at = CASE WHEN @reopen THEN NULL ELSE auto_status_at END,
+            resolved_at = CASE WHEN @reopen THEN NULL ELSE resolved_at END
           WHERE id = @id
         '''),
         parameters: {
@@ -4410,15 +4438,22 @@ class ScoutStore {
       if (rows.length < limit) break;
     }
 
-    // Keep mixed issues open when a real failure (e.g. 500) still remains.
+    // Ignore only when retained events exist and none are errors. Skip purged
+    // issues (zero retained rows) so a later recurrence can still alert.
     await c.execute(
       Sql.named('''
         UPDATE issues i SET
           status = 'ignored',
-          resolved_at = COALESCE(resolved_at, now())
+          resolved_at = COALESCE(resolved_at, now()),
+          auto_status_at = now(),
+          auto_status_reason = 'expected_rule'
         WHERE i.project_id = @pid
           AND i.type = 'network'
           AND i.status = 'open'
+          AND EXISTS (
+            SELECT 1 FROM events e
+            WHERE e.project_id = @pid AND e.issue_id = i.id
+          )
           AND NOT EXISTS (
             SELECT 1 FROM events e
             WHERE e.project_id = @pid
@@ -4908,6 +4943,16 @@ class ScoutStore {
       batchSize: batchSize,
     );
     total += await expireIdentityPii();
+    final hasEventIds = await conn.execute("SELECT to_regclass('event_ids_recent')::text");
+    if (hasEventIds.first[0] != null) {
+      total += await _deleteAgedRows(
+        conn,
+        table: 'event_ids_recent',
+        timeCol: 'received_at',
+        days: 45,
+        batchSize: batchSize,
+      );
+    }
     final identityDays = identityDailyStatsDays ?? this.identityDailyStatsDays;
     total += await _deleteAgedRows(
       conn,

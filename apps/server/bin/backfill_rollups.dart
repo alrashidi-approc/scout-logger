@@ -15,7 +15,11 @@ Future<void> main(List<String> args) async {
     final config = ServerConfig.load();
     db = ScoutDb(config.dbConfig);
     await db.ping();
-    final report = await backfillRollups(db, dryRun: dry);
+    final report = await backfillRollups(
+      db,
+      dryRun: dry,
+      payloadSplit: config.payloadSplit,
+    );
     stdout.writeln(report);
   } catch (e, st) {
     stderr.writeln('Rollup backfill failed: $e');

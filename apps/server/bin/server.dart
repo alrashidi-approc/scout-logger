@@ -34,6 +34,8 @@ Future<void> main() async {
     if (schema.pendingMigrations.isNotEmpty) {
       stderr.writeln('Pending migrations: ${schema.pendingMigrations.join(', ')}');
     }
+    final splitWarn = config.payloadSplitOffWarning(schemaVersion: schema.schemaVersion);
+    if (splitWarn != null) stderr.writeln(splitWarn);
     if (!schema.frictionReady) {
       stderr.writeln('Session friction columns missing — friction/sessions return 503 until migration 044 applies');
     }

@@ -18,11 +18,12 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
   echo "  2. rsync to the VPS"
   echo "  3. compose build server"
   echo "  4. compose down; compose up -d db"
-  echo "  5. compose run --rm server /app/migrate   # schema + concurrent indexes; abort on failure"
-  echo "  6. compose down"
-  echo "  7. compose.sh up -d                       # restart only after migrate succeeds"
-  echo "  8. wait for /health"
-  echo "  9. compose run --rm server /app/migrate --backfills"
+  echo "  5. backup-db.sh pre-deploy-<sha>          # abort on failure unless SKIP_PREDEPLOY_BACKUP=1"
+  echo "  6. compose run --rm server /app/migrate   # schema + concurrent indexes; abort on failure"
+  echo "  7. compose down"
+  echo "  8. compose.sh up -d                       # restart only after migrate succeeds"
+  echo "  9. wait for /health"
+  echo " 10. compose run --rm server /app/migrate --backfills"
   exit 0
 fi
 
@@ -66,7 +67,8 @@ if [[ "${SKIP_DASHBOARD_BUILD:-0}" != "1" ]]; then
     bash "${ROOT}/scripts/bump-build.sh"
   fi
   echo "==> Building dashboard (flutter web)..."
-  "${ROOT}/scripts/sync-dashboard-bootstrap.sh"
+  # Production bootstrap.json comes from PUBLIC_URL inside build-dashboard.sh
+  # (sync-dashboard-bootstrap.sh is for local flutter run only).
   bash "${ROOT}/scripts/build-dashboard.sh"
   DASHBOARD_WEB_PATH="${DASHBOARD_WEB_PATH:-scout/dashboard}"
   DASHBOARD_WEB_PATH="${DASHBOARD_WEB_PATH#/}"
@@ -129,6 +131,7 @@ if [[ "${RESET_DB:-0}" == "1" ]]; then
   echo "==> RESET_DB=1 — will wipe Postgres volume on server (all scout data lost)"
 fi
 
+PREDEPLOY_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "==> Bootstrap + build + start on server..."
 ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" bash -s <<EOF
 set -euo pipefail
@@ -146,6 +149,12 @@ fi
 bash scripts/compose.sh build server
 bash scripts/compose.sh down 2>/dev/null || true
 bash scripts/compose.sh up -d db
+if [[ "\${SKIP_PREDEPLOY_BACKUP:-0}" == "1" ]]; then
+  echo "==> Skipping pre-deploy backup (SKIP_PREDEPLOY_BACKUP=1)"
+else
+  echo "==> Pre-deploy backup (pre-deploy-${PREDEPLOY_SHA})..."
+  BACKUP_LABEL="pre-deploy-${PREDEPLOY_SHA}" bash scripts/backup-db.sh
+fi
 bash scripts/compose.sh run --rm server /app/migrate </dev/null
 bash scripts/compose.sh down 2>/dev/null || true
 bash scripts/compose.sh up -d

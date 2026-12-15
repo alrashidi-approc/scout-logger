@@ -1,20 +1,35 @@
 class IngestEvent {
-  const IngestEvent({required this.type, required this.timestamp, required this.payload});
+  const IngestEvent({
+    required this.type,
+    required this.timestamp,
+    required this.payload,
+    this.id,
+  });
 
+  /// Stable client event id when the SDK sends one (retries reuse it).
+  final String? id;
   final String type;
   final String timestamp;
   final Map<String, dynamic> payload;
 
   factory IngestEvent.fromJson(Map<String, dynamic> json) {
     final payload = json['payload'];
+    final rawId = json['id'] ?? json['eventId'];
+    final id = rawId?.toString().trim();
     return IngestEvent(
+      id: id != null && id.isNotEmpty ? id : null,
       type: json['type'] as String? ?? 'error',
       timestamp: json['timestamp'] as String? ?? DateTime.now().toUtc().toIso8601String(),
       payload: payload is Map ? Map<String, dynamic>.from(payload) : <String, dynamic>{},
     );
   }
 
-  Map<String, dynamic> toJson() => {'type': type, 'timestamp': timestamp, 'payload': payload};
+  Map<String, dynamic> toJson() => {
+        if (id != null) 'id': id,
+        'type': type,
+        'timestamp': timestamp,
+        'payload': payload,
+      };
 }
 
 class BatchIngestRequest {

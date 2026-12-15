@@ -88,11 +88,15 @@ DROP TABLE IF EXISTS events_p;
 DROP TABLE IF EXISTS events_partition_state;
 ```
 
-S2-8 payload split rolls back with `PAYLOAD_SPLIT=false` (reads use `events.payload`). Drop details after that:
+S2-8 payload split: since migration 056, `events.payload` holds only a **summary** and
+`event_details` is the **only** copy of full payloads (stacks, bodies, etc.).
+Do **not** drop `event_details`. Rollback options:
 
-```sql
-DROP TABLE IF EXISTS event_details;
-```
+1. Keep `PAYLOAD_SPLIT=true` (reads join `event_details`) — preferred.
+2. Restore the database from a **pre-056** backup.
+
+Setting `PAYLOAD_SPLIT=false` after 056 makes reads show summaries only; it does not
+restore full payloads onto `events.payload`.
 
 S2-7 ingest rolls back with `INGEST_V2=false`. Drop the dirty table after that:
 

@@ -74,6 +74,17 @@ void main() {
     expect(load({...base, 'PAYLOAD_SPLIT': 'true'}).payloadSplit, isTrue);
   });
 
+  test('PAYLOAD_SPLIT=false warns when schema >= 056', () {
+    final on = load(base);
+    expect(on.payloadSplitOffWarning(schemaVersion: 63), isNull);
+    final off = load({...base, 'PAYLOAD_SPLIT': 'false'});
+    expect(off.payloadSplitOffWarning(schemaVersion: 55), isNull);
+    final warn = off.payloadSplitOffWarning(schemaVersion: 56);
+    expect(warn, isNotNull);
+    expect(warn, contains('summaries only'));
+    expect(off.payloadSplitOffWarning(schemaVersion: 63), contains('event_details'));
+  });
+
   test('EVENTS_PARTITIONS defaults on and can roll back', () {
     expect(load(base).eventsPartitions, isTrue);
     expect(load({...base, 'EVENTS_PARTITIONS': 'false'}).eventsPartitions, isFalse);
