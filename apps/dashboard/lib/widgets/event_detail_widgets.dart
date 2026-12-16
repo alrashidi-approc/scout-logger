@@ -6,8 +6,10 @@ import '../services/auth_service.dart';
 import '../services/project_access_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/clipboard.dart';
+import '../utils/display_safe.dart';
 import '../utils/event_view.dart';
 import '../utils/id_mask.dart';
+import '../utils/session_screen_groups.dart';
 import 'level_badge.dart';
 
 class EventErrorHeader extends StatelessWidget {
@@ -175,6 +177,10 @@ class EventFlowDiagram extends StatelessWidget {
   }
 
   static String _deviceLabel(EventView view) {
+    final model = str(view.device['deviceModel']);
+    if (model != null && model.isNotEmpty && model != 'unknown') {
+      return '$model · ${view.platform}';
+    }
     final name = str(view.device['deviceName']);
     if (name != null && name != 'unknown') return '$name · ${view.platform}';
     return '${view.platform} · ${view.appVersionLabel}';
@@ -806,19 +812,40 @@ class BreadcrumbTrail extends StatelessWidget {
 }
 
 class SessionTimeline extends StatelessWidget {
-  const SessionTimeline({super.key, required this.events, this.onEventTap});
+  const SessionTimeline({
+    super.key,
+    required this.events,
+    this.screens = const [],
+    this.activity = const [],
+    this.onEventTap,
+  });
 
   final List<Map<String, dynamic>> events;
+  final List<Map<String, dynamic>> screens;
+  final List<Map<String, dynamic>> activity;
   final void Function(Map<String, dynamic> event)? onEventTap;
 
   @override
-  Widget build(BuildContext context) => SessionScreenTimeline(events: events, onEventTap: onEventTap);
+  Widget build(BuildContext context) => SessionScreenTimeline(
+        events: events,
+        screens: screens,
+        activity: activity,
+        onEventTap: onEventTap,
+      );
 }
 
 class SessionScreenTimeline extends StatefulWidget {
-  const SessionScreenTimeline({super.key, required this.events, this.onEventTap});
+  const SessionScreenTimeline({
+    super.key,
+    required this.events,
+    this.screens = const [],
+    this.activity = const [],
+    this.onEventTap,
+  });
 
   final List<Map<String, dynamic>> events;
+  final List<Map<String, dynamic>> screens;
+  final List<Map<String, dynamic>> activity;
   final void Function(Map<String, dynamic> event)? onEventTap;
 
   @override
@@ -837,32 +864,34 @@ class _SessionScreenTimelineState extends State<SessionScreenTimeline> {
   @override
   void didUpdateWidget(covariant SessionScreenTimeline oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.events != widget.events) _expanded = _initialExpanded();
+    if (oldWidget.events != widget.events ||
+        oldWidget.screens != widget.screens ||
+        oldWidget.activity != widget.activity) {
+      _expanded = _initialExpanded();
+    }
   }
+
+  List<SessionScreenGroup> get _groups => groupSessionByScreens(
+        screens: widget.screens,
+        activity: widget.activity,
+        events: widget.events,
+      );
 
   Set<String> _initialExpanded() {
-    final groups = _groupByScreen(widget.events);
+    final groups = _groups;
     for (final g in groups) {
-      if (g.events.any((e) => e['isCurrent'] == true)) return {g.key};
+      if (g.items.any((e) => e['isCurrent'] == true)) return {g.route};
     }
-    return groups.isNotEmpty ? {groups.first.key} : {};
-  }
-
-  static List<_ScreenGroup> _groupByScreen(List<Map<String, dynamic>> events) {
-    final map = <String, List<Map<String, dynamic>>>{};
-    final order = <String>[];
-    for (final e in events) {
-      final route = str(e['route']);
-      final key = route == null || route.isEmpty || route == '—' ? '(no screen)' : route;
-      if (!map.containsKey(key)) order.add(key);
-      map.putIfAbsent(key, () => []).add(e);
+    // Expand the last screen that has activity (usually where the error happened).
+    for (var i = groups.length - 1; i >= 0; i--) {
+      if (groups[i].items.isNotEmpty) return {groups[i].route};
     }
-    return [for (final k in order) _ScreenGroup(key: k, events: map[k]!)];
+    return groups.isNotEmpty ? {groups.last.route} : {};
   }
 
   @override
   Widget build(BuildContext context) {
-    final groups = _groupByScreen(widget.events);
+    final groups = _groups;
     if (groups.isEmpty) {
       return const Text('No session events', style: TextStyle(color: AppTheme.muted, fontSize: 13));
     }
@@ -880,39 +909,47 @@ class _SessionScreenTimelineState extends State<SessionScreenTimeline> {
             child: Theme(
               data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
               child: ExpansionTile(
-                key: PageStorageKey(g.key),
-                initiallyExpanded: _expanded.contains(g.key),
+                key: PageStorageKey('screen-${g.route}'),
+                initiallyExpanded: _expanded.contains(g.route),
                 onExpansionChanged: (open) => setState(() {
                   if (open) {
-                    _expanded.add(g.key);
+                    _expanded.add(g.route);
                   } else {
-                    _expanded.remove(g.key);
+                    _expanded.remove(g.route);
                   }
                 }),
                 tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
                 childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                 leading: const Icon(Icons.smartphone_outlined, size: 18, color: AppTheme.primary),
                 title: Text(
-                  g.key,
+                  g.label,
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
-                  '${g.events.length} event${g.events.length == 1 ? '' : 's'}',
+                  g.items.isEmpty
+                      ? 'No activity on this screen'
+                      : '${g.items.length} step${g.items.length == 1 ? '' : 's'}',
                   style: const TextStyle(fontSize: 11, color: AppTheme.muted),
                 ),
                 children: [
-                  for (final e in g.events)
+                  if (g.items.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(8, 4, 8, 8),
+                      child: Text(
+                        'Visited — nothing else recorded here',
+                        style: TextStyle(fontSize: 12, color: AppTheme.muted),
+                      ),
+                    )
+                  else
                     SimpleTimeline(
                       entries: [
-                        eventTimelineEntry(
-                          e,
-                          highlight: e['isCurrent'] == true,
-                          onTap: e['isCurrent'] == true || widget.onEventTap == null
-                              ? null
-                              : () => widget.onEventTap!(e),
-                        ),
+                        for (final e in g.items)
+                          _timelineItemEntry(
+                            e,
+                            onEventTap: widget.onEventTap,
+                          ),
                       ],
                     ),
                 ],
@@ -924,10 +961,46 @@ class _SessionScreenTimelineState extends State<SessionScreenTimeline> {
   }
 }
 
-class _ScreenGroup {
-  const _ScreenGroup({required this.key, required this.events});
-  final String key;
-  final List<Map<String, dynamic>> events;
+SimpleTimelineEntry _timelineItemEntry(
+  Map<String, dynamic> e, {
+  void Function(Map<String, dynamic> event)? onEventTap,
+}) {
+  final hasId = str(e['id']) != null;
+  final isCurrent = e['isCurrent'] == true;
+  if (hasId) {
+    return eventTimelineEntry(
+      e,
+      highlight: isCurrent,
+      onTap: isCurrent || onEventTap == null ? null : () => onEventTap(e),
+    );
+  }
+  return activityTimelineEntry(e, highlight: isCurrent);
+}
+
+SimpleTimelineEntry activityTimelineEntry(Map<String, dynamic> step, {bool highlight = false}) {
+  final type = str(step['type']);
+  final method = str(step['method']);
+  final status = str(step['statusCode']);
+  final url = str(step['url']) ?? str(step['path']);
+  final title = str(step['message']) ??
+      str(step['label']) ??
+      str(step['name']) ??
+      (method != null && url != null ? '$method $url' : null) ??
+      type ??
+      'step';
+  final time = str(step['timestamp']) ?? str(step['at']) ?? str(step['occurredAt']);
+  final meta = [
+    if (time != null) _timelineTime(time),
+    if (type != null && type != 'network') type,
+    if (status != null) 'HTTP $status',
+    if (step['durationMs'] is num) '${step['durationMs']}ms',
+  ].join(' · ');
+  return SimpleTimelineEntry(
+    title: title,
+    subtitle: url != null && !(title.contains(url)) ? safeText(url) : null,
+    meta: meta.isEmpty ? null : meta,
+    highlight: highlight,
+  );
 }
 
 class RelatedEventTile extends StatelessWidget {

@@ -260,6 +260,16 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     String pid,
     bool shared,
   ) {
+    final failure = v.failureFields();
+    final failureSubtitle = [
+      if (v.errorCode != null) v.errorCode!,
+      if (v.statusCode.isNotEmpty) 'HTTP ${v.statusCode}',
+    ].join(' · ');
+    final networkSubtitle = [
+      if (v.network.isNotEmpty) v.networkOutcome,
+      if (v.networkInferred) 'from trail',
+    ].where((s) => s.isNotEmpty && s != '—').join(' · ');
+
     return [
       if (summary.isRuleSpecific) ...[
         SmartSummaryCard(summary: summary),
@@ -279,12 +289,29 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
           child: DiagnosisPanel(view: v),
         ),
       ],
+      if (failure.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        InfoSection(
+          title: 'Failure',
+          icon: Icons.report_gmailerrorred_outlined,
+          subtitle: failureSubtitle.isEmpty ? null : failureSubtitle,
+          child: FieldGrid(fields: failure),
+        ),
+      ],
       const SizedBox(height: 12),
       InfoSection(
         title: 'What happened',
         icon: Icons.info_outline,
         child: SummaryList(lines: v.summaryLines()),
       ),
+      if (v.productReadable.isNotEmpty && failure.isEmpty) ...[
+        const SizedBox(height: 12),
+        InfoSection(
+          title: 'Product context',
+          icon: Icons.business_outlined,
+          child: ProductReadablePanel(view: v),
+        ),
+      ],
       if (v.stack.isNotEmpty) ...[
         const SizedBox(height: 12),
         InfoSection(
@@ -298,7 +325,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       InfoSection(
         title: 'Network',
         icon: Icons.lan_outlined,
-        subtitle: v.network.isEmpty ? null : v.networkOutcome,
+        subtitle: networkSubtitle.isEmpty ? null : networkSubtitle,
         child: v.network.isEmpty
             ? Text(
                 v.type == 'network' ? v.message : 'No network data captured',
@@ -318,20 +345,27 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     bool shared,
   ) {
     final custom = v.customFields();
+    final screens = v.screenTrail;
+    final activity = v.hasActivityBreadcrumbs ? v.breadcrumbs : const <Map<String, dynamic>>[];
+    final hasTimeline = screens.isNotEmpty || sessionEvents.isNotEmpty || activity.isNotEmpty;
     return [
-      if (sessionEvents.isNotEmpty)
+      if (hasTimeline)
         InfoSection(
           title: 'Session timeline',
           icon: Icons.timeline,
-          subtitle: '${sessionEvents.length} events',
+          subtitle: screens.isNotEmpty
+              ? '${screens.length} screens'
+              : '${sessionEvents.isNotEmpty ? sessionEvents.length : activity.length} steps',
           child: SessionTimeline(
+            screens: screens,
+            activity: activity,
             events: sessionEvents,
             onEventTap: shared ? null : (e) => context.push('/p/$pid/events/${e['id']}'),
           ),
         )
       else if (v.breadcrumbs.isNotEmpty)
         InfoSection(
-          title: 'Screens',
+          title: 'Activity',
           icon: Icons.timeline,
           subtitle: '${v.breadcrumbs.length} breadcrumbs',
           child: BreadcrumbTrail(items: v.breadcrumbs),

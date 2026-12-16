@@ -27,7 +27,20 @@ class EventView {
     return nested.isEmpty ? device : {...device, ...nested};
   }
   Map<String, dynamic> get screen => asMap(payload['screen']);
-  Map<String, dynamic> get network => asMap(payload['network']);
+
+  /// Structured network block from the SDK, when present.
+  Map<String, dynamic> get networkRaw => asMap(payload['network']);
+
+  /// Network for display: SDK `payload.network`, else last failing network breadcrumb + context.
+  Map<String, dynamic> get network {
+    final raw = networkRaw;
+    if (raw.isNotEmpty) return raw;
+    return _networkFromTrail();
+  }
+
+  /// True when network fields came from breadcrumbs/context rather than `payload.network`.
+  bool get networkInferred => networkRaw.isEmpty && network.isNotEmpty;
+
   /// Unmasked network-readable (owner "Show raw" / diagnostics).
   Map<String, dynamic> get networkReadableRaw =>
       network.isEmpty ? {} : networkReadableFrom(network);
@@ -191,10 +204,33 @@ class EventView {
   String get geoSource => str(geo['source']) ?? 'ip';
   String get method => str(network['method']) ?? str(payload['method']) ?? '';
   String get url => str(network['url']) ?? str(network['path']) ?? str(payload['url']) ?? '';
-  String get statusCode => str(network['statusCode']) ?? str(payload['statusCode']) ?? '';
+  String get statusCode =>
+      str(network['statusCode']) ??
+      str(context['status_code']) ??
+      str(payload['statusCode']) ??
+      '';
 
+  /// True when payload includes a dedicated `breadcrumbs` array (not only screenTrail).
+  bool get hasActivityBreadcrumbs {
+    final raw = payload['breadcrumbs'];
+    return raw is List && raw.isNotEmpty;
+  }
+
+  /// Activity breadcrumbs (network / lifecycle / errors). Not the screen route trail.
   List<Map<String, dynamic>> get breadcrumbs {
-    final raw = payload['breadcrumbs'] ?? payload['screenTrail'] ?? payload['userFlow'];
+    if (hasActivityBreadcrumbs) {
+      return (payload['breadcrumbs'] as List)
+          .whereType<Map>()
+          .map((e) => _normalizeCrumb(Map<String, dynamic>.from(e)))
+          .toList();
+    }
+    // Older payloads only sent screenTrail / userFlow.
+    return screenTrail;
+  }
+
+  /// Screen / route trail when the SDK sends `screenTrail` (or legacy `userFlow`).
+  List<Map<String, dynamic>> get screenTrail {
+    final raw = payload['screenTrail'] ?? payload['userFlow'];
     if (raw is! List) return [];
     return raw.whereType<Map>().map((e) => _normalizeCrumb(Map<String, dynamic>.from(e))).toList();
   }
@@ -219,10 +255,48 @@ class EventView {
   }
 
   bool get breadcrumbsMissingNavType =>
-      breadcrumbs.isNotEmpty && breadcrumbs.any((s) => s['hasNavigationType'] != true);
+      screenTrail.isNotEmpty && screenTrail.any((s) => s['hasNavigationType'] != true);
 
   Map<String, dynamic> get overview => asMap(payload['overview']);
   Map<String, dynamic> get context => asMap(payload['context']);
+
+  String? get errorCode => str(context['error_code']) ?? str(custom['error_code']);
+  String? get errorMessage => str(context['error_message']) ?? str(custom['error_message']);
+  String? get failureOutcome => str(context['outcome']) ?? str(custom['outcome']);
+  String? get failureArea => str(context['area']) ?? str(custom['area']);
+
+  /// Build a network map from the last failing network breadcrumb + context fields.
+  Map<String, dynamic> _networkFromTrail() {
+    Map<String, dynamic>? failing;
+    for (final step in breadcrumbs) {
+      if (str(step['type']) != 'network') continue;
+      final code = int.tryParse('${step['statusCode'] ?? ''}');
+      final level = str(step['level']);
+      final failed = level == 'error' || (code != null && code >= 400);
+      if (!failed) continue;
+      if (str(step['url']) == null && str(step['path']) == null) continue;
+      failing = step;
+    }
+    if (failing == null) return const {};
+
+    final ctxStatus = int.tryParse('${context['status_code'] ?? ''}');
+    final crumbStatus = int.tryParse('${failing['statusCode'] ?? ''}');
+    final status = crumbStatus ?? ctxStatus;
+    final err = errorMessage ?? str(failing['error']) ?? str(failing['message']);
+
+    return {
+      'method': failing['method'] ?? 'REQUEST',
+      'url': failing['url'] ?? failing['path'],
+      if (status != null) 'statusCode': status,
+      'hasResponse': status != null,
+      if (failing['durationMs'] != null) 'durationMs': failing['durationMs'],
+      if (failing['errorType'] != null) 'errorType': failing['errorType'],
+      if (err != null && err.isNotEmpty) 'error': err,
+      if (failing['slowThresholdMs'] != null) 'slowThresholdMs': failing['slowThresholdMs'],
+      if (failing['slow'] == true) 'slow': true,
+      'inferredFrom': 'breadcrumb',
+    };
+  }
 
   List<DetailField> releaseFields() => [
         DetailField('Release', release, mono: true, highlight: true),
@@ -262,7 +336,22 @@ class EventView {
         if (buildNumber != null) DetailField('Build number', buildNumber!),
         DetailField('Battery', str(device['batteryLevel']) != null ? '${((double.tryParse(device['batteryLevel'].toString()) ?? 0) * 100).round()}%' : '—'),
         DetailField('Online', str(device['isOnline']) ?? str(asMap(device['connectivity'])['isOnline']) ?? '—'),
+        if (_connectivityLabel() != null) DetailField('Connectivity', _connectivityLabel()!, highlight: true),
       ];
+
+  String? _connectivityLabel() {
+    final c = device['connectivity'];
+    if (c is List && c.isNotEmpty) {
+      return c.map((e) => e.toString()).where((s) => s.isNotEmpty).join(', ');
+    }
+    if (c is Map) {
+      final type = str(c['type']) ?? str(c['name']);
+      if (type != null && type.isNotEmpty) return type;
+    }
+    final s = str(c);
+    if (s == null || s.isEmpty || s == '—') return null;
+    return s;
+  }
 
   List<DetailField> userFields() => [
         DetailField('User ID', userIdMasked, mono: true, highlight: true),
@@ -308,7 +397,30 @@ class EventView {
     if (network.isEmpty) return [];
     final lines = networkReadable['lines'];
     if (lines is List) return lines.whereType<String>().toList();
-    return summaryLines().where((l) => l.startsWith('Network:')).toList();
+    return [
+      if (method.isNotEmpty || url.isNotEmpty)
+        'Network: ${method.isEmpty ? '' : '$method '}${url.isEmpty ? '' : safeText(url)}'
+            '${statusCode.isEmpty ? '' : ' → $statusCode'}',
+    ];
+  }
+
+  List<DetailField> failureFields() {
+    final msg = errorMessage;
+    final code = errorCode;
+    final status = statusCode.isNotEmpty ? statusCode : null;
+    final outcome = failureOutcome;
+    final area = failureArea;
+    if (msg == null && code == null && status == null && outcome == null && area == null) {
+      return const [];
+    }
+    return [
+      if (msg != null && msg.isNotEmpty) DetailField('Error message', msg, highlight: true, block: true),
+      if (code != null && code.isNotEmpty) DetailField('Error code', code, highlight: true, mono: true),
+      if (status != null) DetailField('HTTP status', status, highlight: true),
+      if (outcome != null && outcome.isNotEmpty)
+        DetailField('Outcome', prettyProductScalar(outcome), highlight: true),
+      if (area != null && area.isNotEmpty) DetailField('Area', prettyProductScalar(area)),
+    ];
   }
 
   List<DetailField> networkFields() {
@@ -326,6 +438,7 @@ class EventView {
       if (network['durationMs'] != null) DetailField('Duration', '${network['durationMs']} ms'),
       if (network['slow'] == true)
         DetailField('Slow request', 'Yes (≥ ${network['slowThresholdMs'] ?? '—'} ms)', highlight: true),
+      if (networkInferred) DetailField('Source', 'Inferred from session trail', highlight: true),
       if (network['traceId'] != null) DetailField('Trace ID', str(network['traceId'])!, mono: true),
       if (network['curl'] != null) DetailField('cURL', safeText(str(network['curl'])!), mono: true),
     ];
@@ -403,11 +516,18 @@ class EventView {
         if (hasDiagnosis && diagnosisSummary.isNotEmpty) 'Diagnosis: $diagnosisSummary',
         'Level: ${level.toUpperCase()}${category.isNotEmpty ? ' · $category' : ''}',
         if (environment != '—') 'Environment: $environment',
+        if (errorCode != null) 'Error code: $errorCode',
+        if (errorMessage != null && errorMessage!.isNotEmpty) 'Error: $errorMessage',
+        if (statusCode.isNotEmpty) 'HTTP status: $statusCode',
+        if (failureOutcome != null) 'Outcome: ${prettyProductScalar(failureOutcome)}',
+        if (failureArea != null) 'Area: ${prettyProductScalar(failureArea)}',
         if (route != '—') 'User was on screen: ${maskIdentifiers(route)}',
-        if (breadcrumbs.isNotEmpty) 'Screen trail: ${breadcrumbs.length} steps',
+        if (screenTrail.isNotEmpty) 'Screen trail: ${screenTrail.length} steps',
         if (breadcrumbsMissingNavType)
           'Note: navigation type (push/pop/…) not recorded — update scout_logger_plus screenTrail',
         if (platform != '—') 'Platform: $platform · $appVersionLabel',
+        if (str(device['deviceModel']) != null) 'Device: ${device['deviceModel']}',
+        if (_connectivityLabel() != null) 'Connectivity: ${_connectivityLabel()}',
         if (userId != '—') 'User ID: $userId',
         if (country != '—')
           'Location: $locationLabel (${eventGeoSourceLabel(geoSource)})',

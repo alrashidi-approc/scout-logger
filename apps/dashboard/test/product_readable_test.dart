@@ -46,7 +46,17 @@ void main() {
       expect(r['lines'], contains('Security VPN is enabled'));
       expect(r['lines'], isNot(contains(predicate((e) => '$e'.contains('nested')))));
       final chips = (r['chips'] as List).cast<Map>();
-      expect(chips.map((c) => c['label']), containsAll(['Failure Layer', 'Step', 'Outcome']));
+      expect(chips.map((c) => c['label']), containsAll(['Failure Layer', 'Step', 'Outcome', 'Security VPN']));
+    });
+
+    test('error_message wins title over layer/outcome', () {
+      final r = productReadableFrom({
+        'error_code': 'OCR_001',
+        'status_code': '422',
+        'error_message': 'Image quality is insufficient',
+        'outcome': 'session_upload_failed',
+      });
+      expect(r['title'], 'OCR_001 · HTTP 422 — Image quality is insufficient');
     });
   });
 }

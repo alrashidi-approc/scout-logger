@@ -11,6 +11,10 @@ Map<String, dynamic> productReadableFrom(Map<String, dynamic> fields) {
   if (lines.isEmpty) return const {};
 
   const priority = [
+    'error_code',
+    'status_code',
+    'error_message',
+    'area',
     'failure_layer',
     'step',
     'stage',
@@ -19,6 +23,7 @@ Map<String, dynamic> productReadableFrom(Map<String, dynamic> fields) {
     'attempt',
     'entrypoint',
     'platform_code',
+    'sec_vpn',
   ];
 
   final chips = <Map<String, String>>[];
@@ -26,6 +31,10 @@ Map<String, dynamic> productReadableFrom(Map<String, dynamic> fields) {
     if (!fields.containsKey(key)) continue;
     final v = fields[key];
     if (v is Map || v is List || v == null) continue;
+    final s = v.toString().trim();
+    if (s.isEmpty) continue;
+    // Keep chips short — long Arabic/server messages stay in lines/title.
+    if (key == 'error_message' && s.length > 48) continue;
     chips.add({'label': humanizeProductKey(key), 'value': prettyProductScalar(v)});
   }
 
@@ -63,6 +72,11 @@ String prettyProductScalar(dynamic v) {
   if (v is bool) return v ? 'enabled' : 'disabled';
   final s = v.toString().trim();
   if (s.startsWith('/') || s.contains('://') || s.contains('@')) return s;
+  // Keep machine codes (OCR_001, HTTP_422) intact for triage copy/paste.
+  if (RegExp(r'^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$').hasMatch(s) &&
+      RegExp(r'\d').hasMatch(s)) {
+    return s;
+  }
   return _prettyScalar(v);
 }
 
@@ -72,6 +86,17 @@ String _title(Map<String, dynamic> fields, List<String> lines) {
     if (v == null || v is Map || v is List) return null;
     final s = v.toString().trim();
     return s.isEmpty ? null : prettyProductScalar(s);
+  }
+
+  final errorMessage = pick('error_message');
+  final errorCode = pick('error_code');
+  final status = pick('status_code');
+  if (errorMessage != null) {
+    final prefix = [
+      if (errorCode != null) errorCode,
+      if (status != null) 'HTTP $status',
+    ].join(' · ');
+    return prefix.isEmpty ? errorMessage : '$prefix — $errorMessage';
   }
 
   final layer = pick('failure_layer');
@@ -88,6 +113,9 @@ String _title(Map<String, dynamic> fields, List<String> lines) {
   ];
   if (bits.isNotEmpty) return bits.join(' · ');
   if (operation != null) return operation;
+  if (errorCode != null) {
+    return status != null ? '$errorCode · HTTP $status' : errorCode;
+  }
   return lines.first;
 }
 
