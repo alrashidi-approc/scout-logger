@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
+import '../theme/scout_typography.dart';
 import '../utils/date_range.dart';
-import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
 import 'page_placeholder.dart';
 export 'page_placeholder.dart' show PlaceholderLayout, ScoutAnimatedPlaceholder, ScoutRefreshShimmer, ScoutBootstrapView;
 import 'period_picker.dart';
+import 'ui/scout_button.dart';
 
 class PageHeader extends StatelessWidget {
   const PageHeader({
@@ -28,7 +30,7 @@ class PageHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final compact = MediaQuery.sizeOf(context).width < Breakpoints.mobile;
+    final compact = isCompact(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -55,11 +57,25 @@ class PageHeader extends StatelessWidget {
 }
 
 /// Short reason for the failed-load panel (status / timeout — not vague "Transport failure").
-String formatLoadError(Object error) {
-  if (error is ScreenLoadTimeout) return error.toString();
-  if (error is TimeoutException) return 'Timed out after ${screenLoadTimeout.inSeconds}s';
-  if (error is ApiException) return error.toString();
+String formatLoadError(Object error, {String? endpoint}) {
+  if (error is ScreenLoadTimeout) {
+    final path = endpoint == null || endpoint.isEmpty ? '' : ' ($endpoint)';
+    return 'Server is slow for this period — try a shorter range$path';
+  }
+  if (error is TimeoutException) {
+    return 'Server is slow for this period — try a shorter range';
+  }
+  if (error is ApiException) {
+    final msg = error.toString();
+    if (error.statusCode == 422 && msg.toLowerCase().contains('narrow')) {
+      return 'Period too large — try 3 days';
+    }
+    return msg;
+  }
   final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
+  if (raw.startsWith('Instance of')) {
+    return 'Unexpected error (code X)';
+  }
   final status = RegExp(r'(?:API|HTTP)\s+(\d{3})').firstMatch(raw);
   if (status != null) {
     final code = status.group(1)!;
@@ -70,7 +86,7 @@ String formatLoadError(Object error) {
     return 'HTTP $code · $detail';
   }
   if (raw.toLowerCase().contains('timeout') || raw.toLowerCase().contains('timed out')) {
-    return 'Timed out after ${screenLoadTimeout.inSeconds}s';
+    return 'Server is slow for this period — try a shorter range';
   }
   if (raw.toLowerCase().contains('socket') ||
       raw.toLowerCase().contains('connection') ||
@@ -129,25 +145,45 @@ class AsyncScreenBody extends StatelessWidget {
 }
 
 class EmptyState extends StatelessWidget {
-  const EmptyState({super.key, required this.icon, required this.title, this.subtitle});
+  const EmptyState({super.key, required this.icon, required this.title, this.subtitle, this.action});
 
   final IconData icon;
   final String title;
   final String? subtitle;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
+    const t = ScoutTokens.light;
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
+        constraints: const BoxConstraints(maxWidth: 260),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 48, color: AppTheme.muted.withValues(alpha: 0.5)),
-          const SizedBox(height: 16),
-          Text(title, textAlign: TextAlign.center, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+          Container(
+            width: 72,
+            height: 72,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: t.blueTint,
+              borderRadius: BorderRadius.circular(ScoutRadii.r24),
+            ),
+            child: Icon(icon, size: 44, color: t.blueInk),
+          ),
+          const SizedBox(height: ScoutSpace.s16),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: ScoutType.cardHeading(color: t.ink).copyWith(fontSize: 22, height: 28 / 22),
+          ),
           if (subtitle != null) ...[
-            const SizedBox(height: 8),
-            Text(subtitle!, textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.muted)),
+            const SizedBox(height: ScoutSpace.s8),
+            Text(
+              subtitle!,
+              textAlign: TextAlign.center,
+              style: ScoutType.uiLabel(color: t.muted).copyWith(fontWeight: FontWeight.w500, height: 22 / 14),
+            ),
           ],
+          if (action != null) ...[const SizedBox(height: ScoutSpace.s16), action!],
         ]),
       ),
     );
@@ -162,21 +198,34 @@ class ErrorPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    const t = ScoutTokens.light;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: ScoutSpace.s24),
+        padding: const EdgeInsets.all(ScoutSpace.s24),
+        decoration: BoxDecoration(
+          color: t.card,
+          borderRadius: BorderRadius.circular(ScoutRadii.r24),
+          boxShadow: t.sh2,
+        ),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.error_outline, color: AppTheme.error, size: 40),
-          const SizedBox(height: 12),
-          const Text(
+          Container(
+            width: 48,
+            height: 48,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: t.redTint, borderRadius: BorderRadius.circular(ScoutRadii.r16)),
+            child: Icon(Icons.error_outline_rounded, color: t.red, size: 28),
+          ),
+          const SizedBox(height: ScoutSpace.s12),
+          Text(
             "Couldn't load this page",
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            style: ScoutType.bodyL(color: t.ink).copyWith(fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: 8),
-          Text(message, textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.muted)),
-          const SizedBox(height: 16),
-          FilledButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh), label: const Text('Retry')),
+          const SizedBox(height: ScoutSpace.s8),
+          Text(message, textAlign: TextAlign.center, style: ScoutType.small(color: t.muted)),
+          const SizedBox(height: ScoutSpace.s16),
+          ScoutButton(label: 'Retry', icon: Icons.refresh_rounded, onPressed: onRetry),
         ]),
       ),
     );

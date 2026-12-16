@@ -23,7 +23,7 @@ String geoSourceDetail(Map<String, dynamic> row) {
       'profile' || 'mostly_profile' => (AppTheme.success, AppTheme.success),
       'ip' || 'mostly_ip' => (AppTheme.warning, AppTheme.warning),
       'locale' || 'mostly_locale' => (AppTheme.info, AppTheme.info),
-      'mixed' => (AppTheme.accentPurple, AppTheme.accentPurple),
+      'mixed' => (AppTheme.primary, AppTheme.primary),
       _ => (AppTheme.muted, AppTheme.muted),
     };
 

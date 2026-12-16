@@ -91,7 +91,7 @@ class EventQuickFacts extends StatelessWidget {
       spacing: 12,
       runSpacing: 12,
       children: [
-        if (view.userId != '—') _fact(Icons.person_outline, 'User', view.userId, onUserTap),
+        if (view.userId != '—') _fact(Icons.person_outline, 'User', view.userIdMasked, onUserTap),
         if (view.sessionId != '—') _fact(Icons.play_circle_outline, 'Session', view.sessionId.length > 12 ? '${view.sessionId.substring(0, 12)}…' : view.sessionId, onSessionTap),
         if (view.country != '—') _fact(Icons.public, 'Location', view.locationLabel, onCountryTap),
         if (view.statusCode.isNotEmpty) _fact(Icons.http, 'Status', view.statusCode, null),
@@ -141,7 +141,6 @@ class EventFlowDiagram extends StatelessWidget {
       _Node(Icons.route_outlined, 'Screen', view.route),
       _Node(Icons.lan_outlined, 'Network', view.url.isEmpty ? '—' : '${view.method.isEmpty ? '' : '${view.method} '}${view.url}'),
       _Node(Icons.public, 'Location', view.locationLabel),
-      _Node(Icons.person_outline, 'User', view.userId),
     ].where((n) => n.value != '—' && !n.value.endsWith('· —')).toList();
 
     return Container(

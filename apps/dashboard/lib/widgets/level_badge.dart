@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 
-import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
+import '../theme/scout_typography.dart';
+import 'ui/scout_chip.dart';
+import 'ui/severity_badge.dart';
 
 class LevelBadge extends StatelessWidget {
   const LevelBadge({
@@ -20,45 +23,37 @@ class LevelBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (transportOnly) {
-      final (color, label) = _transportStyle(type);
-      return _chip(color, label);
+      final label = switch (type.toLowerCase()) {
+        'crash' => 'Crash',
+        'network' => compact ? 'Net' : 'Network',
+        'session' => compact ? 'Sess' : 'Session',
+        'log' => 'Log',
+        'span' => 'Span',
+        _ => type,
+      };
+      return ScoutChip(label: label);
     }
 
     final key = (level ?? type).toLowerCase();
-    final (color, label) = switch (key) {
-      'crash' || 'crashing' || 'fatal' => (AppTheme.error, 'CRASH'),
-      'network' => (AppTheme.warning, 'NETWORK'),
-      'session' => (AppTheme.info, 'SESSION'),
-      'span' => (const Color(0xFF7C3AED), 'SPAN'),
-      'log' => (const Color(0xFF7C3AED), 'LOG'),
-      'info' => (AppTheme.info, 'INFO'),
-      'warning' => (AppTheme.warning, 'WARN'),
-      'success' => (AppTheme.success, 'OK'),
-      'error' => (AppTheme.error, 'ERROR'),
-      _ => (AppTheme.primary, key.toUpperCase()),
-    };
-    return _chip(color, label);
-  }
+    final severity = parseScoutSeverity(key);
+    if (severity != null) {
+      final label = switch (key) {
+        'crash' || 'crashing' || 'fatal' => 'Crash',
+        'network' => 'Network',
+        'error' => 'Error',
+        'warning' || 'warn' => 'Warn',
+        'info' => 'Info',
+        'success' || 'ok' => 'Ok',
+        'high' => 'High',
+        'medium' => 'Medium',
+        'low' => 'Low',
+        _ => key.isEmpty ? 'Low' : '${key[0].toUpperCase()}${key.substring(1)}',
+      };
+      return SeverityBadge(severity: severity, label: label);
+    }
 
-  (Color, String) _transportStyle(String t) {
-    return switch (t.toLowerCase()) {
-      'crash' => (AppTheme.error, 'CRASH'),
-      'network' => (AppTheme.warning, 'NET'),
-      'session' => (AppTheme.info, 'SESS'),
-      'log' || 'span' => (const Color(0xFF7C3AED), t.toUpperCase()),
-      _ => (AppTheme.muted, t.toUpperCase()),
-    };
+    return ScoutChip(label: key.toUpperCase());
   }
-
-  Widget _chip(Color color, String label) => Container(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 3 : 5),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: color.withValues(alpha: 0.25)),
-        ),
-        child: Text(label, style: TextStyle(color: color, fontSize: compact ? 10 : 11, fontWeight: FontWeight.w800, letterSpacing: 0.4)),
-      );
 }
 
 class GuestBadge extends StatelessWidget {
@@ -67,15 +62,19 @@ class GuestBadge extends StatelessWidget {
   final bool compact;
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 3 : 5),
-        decoration: BoxDecoration(
-          color: AppTheme.muted.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: AppTheme.muted.withValues(alpha: 0.25)),
-        ),
-        child: Text('GUEST', style: TextStyle(color: AppTheme.muted, fontSize: compact ? 10 : 11, fontWeight: FontWeight.w800, letterSpacing: 0.4)),
-      );
+  Widget build(BuildContext context) {
+    const t = ScoutTokens.light;
+    return Container(
+      height: compact ? 20 : 24,
+      padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: t.slateTint,
+        borderRadius: BorderRadius.circular(ScoutRadii.pill),
+      ),
+      child: Text('GUEST', style: ScoutType.pill(color: t.slate).copyWith(fontSize: compact ? 10 : 12.5)),
+    );
+  }
 }
 
 class NetworkFaultBadge extends StatelessWidget {
@@ -87,23 +86,25 @@ class NetworkFaultBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (color, tag) = switch (faultClass) {
-      'critical' => (AppTheme.error, 'CRITICAL'),
-      'user' => (AppTheme.info, 'USER'),
-      'auth' => (AppTheme.warning, 'AUTH'),
-      'success' => (AppTheme.success, 'OK'),
-      _ => (AppTheme.muted, faultClass.toUpperCase()),
+    const t = ScoutTokens.light;
+    final (bg, fg, tag) = switch (faultClass) {
+      'critical' => (t.redTint, t.red, 'CRITICAL'),
+      'user' => (t.blueTint, t.blueInk, 'USER'),
+      'auth' => (t.amberTint, t.amber, 'AUTH'),
+      'success' => (t.greenTint, t.green, 'OK'),
+      _ => (t.slateTint, t.slate, faultClass.toUpperCase()),
     };
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 3 : 5),
+      height: compact ? 20 : 24,
+      padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
+      alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withValues(alpha: 0.28)),
+        color: bg,
+        borderRadius: BorderRadius.circular(ScoutRadii.pill),
       ),
       child: Text(
         compact ? tag : '$tag · $label',
-        style: TextStyle(color: color, fontSize: compact ? 10 : 11, fontWeight: FontWeight.w800, letterSpacing: 0.35),
+        style: ScoutType.pill(color: fg).copyWith(fontSize: compact ? 10 : 12.5),
       ),
     );
   }

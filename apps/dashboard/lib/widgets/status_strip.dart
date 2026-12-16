@@ -1,15 +1,16 @@
 import 'package:flutter/material.dart';
 
 import '../services/api_client.dart';
-import '../theme/app_theme.dart';
+import 'status_hero.dart';
 
 enum HomeStatusTone { ok, watch, bad }
 
 class HomeStatus {
-  const HomeStatus({required this.tone, required this.message});
+  const HomeStatus({required this.tone, required this.message, this.empty = false});
 
   final HomeStatusTone tone;
   final String message;
+  final bool empty;
 
   /// Client-side strip from overview payload only (no S4 detections).
   static HomeStatus fromOverview(
@@ -23,6 +24,14 @@ class HomeStatus {
     final events = jsonNum(d['events'] ?? d['eventsToday']) ?? 0.0;
     final newSince = (d['newIssuesSinceLatestRelease'] as num?)?.toInt() ?? 0;
     final release = d['latestRelease']?.toString();
+
+    if (events <= 0) {
+      return const HomeStatus(
+        tone: HomeStatusTone.ok,
+        message: 'Waiting for your first event.',
+        empty: true,
+      );
+    }
 
     final errorRateUpClearly = _errorRateUpClearly(
       errorRate: errorRate,
@@ -78,38 +87,59 @@ class HomeStatus {
 }
 
 class StatusStrip extends StatelessWidget {
-  const StatusStrip({super.key, required this.status});
+  const StatusStrip({
+    super.key,
+    required this.status,
+    this.onPrimary,
+    this.onSecondary,
+    this.primaryLabel,
+    this.secondaryLabel,
+    this.likelyCause,
+  });
 
   final HomeStatus status;
+  final VoidCallback? onPrimary;
+  final VoidCallback? onSecondary;
+  final String? primaryLabel;
+  final String? secondaryLabel;
+  final String? likelyCause;
 
   @override
   Widget build(BuildContext context) {
-    final (color, icon) = switch (status.tone) {
-      HomeStatusTone.ok => (AppTheme.success, Icons.check_circle_outline),
-      HomeStatusTone.watch => (AppTheme.warning, Icons.warning_amber_outlined),
-      HomeStatusTone.bad => (AppTheme.error, Icons.error_outline),
+    final kind = status.empty
+        ? StatusHeroKind.empty
+        : switch (status.tone) {
+            HomeStatusTone.bad || HomeStatusTone.watch => StatusHeroKind.problem,
+            HomeStatusTone.ok => StatusHeroKind.healthy,
+          };
+
+    final title = switch (kind) {
+      StatusHeroKind.problem => status.message.startsWith('Needs')
+          ? status.message
+          : 'Problems need you now.',
+      StatusHeroKind.healthy => 'Everything is running smoothly.',
+      StatusHeroKind.empty => 'Waiting for your first event.',
     };
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 20, color: color),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              status.message,
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: color, height: 1.35),
-            ),
-          ),
-        ],
-      ),
+    return StatusHero(
+      kind: kind,
+      title: title,
+      subtitle: status.message,
+      chipLabel: switch (kind) {
+        StatusHeroKind.problem => 'Needs attention',
+        StatusHeroKind.healthy => 'Healthy',
+        StatusHeroKind.empty => 'Getting started',
+      },
+      primaryLabel: primaryLabel ??
+          (kind == StatusHeroKind.empty
+              ? 'Connect your app'
+              : kind == StatusHeroKind.problem
+                  ? 'Review issues'
+                  : null),
+      onPrimary: onPrimary,
+      secondaryLabel: secondaryLabel,
+      onSecondary: onSecondary,
+      likelyCause: likelyCause,
     );
   }
 }

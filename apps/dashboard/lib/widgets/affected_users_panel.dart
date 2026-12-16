@@ -117,8 +117,12 @@ class _AffectedUsersPanelState extends State<AffectedUsersPanel> {
             phone: u['phone'],
             userId: id,
           );
-    final sub = revealed && (u['email'] != null || u['phone'] != null)
-        ? [if (u['email'] != null) u['email'], if (u['phone'] != null) u['phone']].whereType<String>().join(' · ')
+    final sub = revealed
+        ? [
+            if (u['email'] != null) u['email'],
+            if (u['phone'] != null) u['phone'],
+            if (id.isNotEmpty) id,
+          ].whereType<String>().join(' · ')
         : shortUserId(id);
 
     return Padding(

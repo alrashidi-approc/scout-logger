@@ -6,7 +6,7 @@ void main() {
   test('formatLoadError prefers HTTP status over transport wording', () {
     expect(formatLoadError(const ApiException('Transport failure', statusCode: 502)), 'HTTP 502 · Transport failure');
     expect(formatLoadError(Exception('API 500: boom')), 'HTTP 500 · boom');
-    expect(formatLoadError(const ScreenLoadTimeout()), 'Timed out after 10s');
+    expect(formatLoadError(const ScreenLoadTimeout()), contains('Server is slow'));
   });
 
   test('withScreenLoadTimeout throws ScreenLoadTimeout', () async {

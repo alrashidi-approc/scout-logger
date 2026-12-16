@@ -77,7 +77,7 @@ abstract final class Labels {
   );
   static const errorsOnly = UiLabel('Errors only', 'Event list view: errors and crashes only.');
   static const allEvents = UiLabel('All events', 'Event list view: every stored event.');
-  static const grouped = UiLabel('Grouped', 'Event list view: grouped by fingerprint or key.');
+  static const grouped = UiLabel('Grouped', 'Event list view: grouped by issue group or key.');
   static const breakdowns = UiLabel('Breakdowns', 'Event breakdowns (in Insights).');
   static const infoTag = UiLabel('Info', 'Event kind and priority in words.');
   static const networkTag = UiLabel('Network', 'Event kind and priority in words.');

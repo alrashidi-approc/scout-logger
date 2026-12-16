@@ -4,9 +4,10 @@ import 'package:scout_dashboard/screens/problems_screen.dart';
 import 'package:scout_dashboard/utils/project_nav.dart';
 
 void main() {
-  test('Problems sits in Advanced nav', () {
+  test('Problems is not a primary nav item (Labs / route only after T-13)', () {
     final items = projectNavItems(wafVisible: true, apiHitsVisible: true);
-    expect(items.any((e) => e.suffix == '/problems' && e.label == 'Problems'), isTrue);
+    expect(items.any((e) => e.suffix == '/problems'), isFalse);
+    expect(items.map((e) => e.label).toList(), containsAll(['Issues', 'Settings']));
   });
 
   testWidgets('label buttons mark real, false alarm, duplicate, not actionable', (tester) async {

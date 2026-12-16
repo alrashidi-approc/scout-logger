@@ -100,7 +100,9 @@ class RankList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (items.isEmpty) return const Text('No data', style: TextStyle(color: AppTheme.muted));
+    if (items.isEmpty) {
+      return const Text('No located events in this period', style: TextStyle(color: AppTheme.muted));
+    }
     final max = items.fold<int>(0, (m, i) => countOf(i) > m ? countOf(i) : m);
     return Column(
       children: items.asMap().entries.map((e) {

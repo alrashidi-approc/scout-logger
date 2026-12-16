@@ -24,11 +24,11 @@ String userDisplayLabel({required String? userId, String? installId, bool? isGue
   return guest ? 'Guest' : userId;
 }
 
-/// Short stable id for masked lists (keeps deep-link routing possible).
+/// Short stable id for masked lists (never show a full id by default).
 String shortUserId(String? id) {
   if (id == null || id.isEmpty) return '—';
-  if (id.length <= 12) return id;
-  return '${id.substring(0, 8)}…${id.substring(id.length - 4)}';
+  if (id.length <= 4) return '•••$id';
+  return '•••${id.substring(id.length - 4)}';
 }
 
 /// Masked label: first letter of name/email + •••, else short id.

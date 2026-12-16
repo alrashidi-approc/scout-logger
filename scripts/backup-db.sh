@@ -3,6 +3,9 @@
 # Off-box copy when BACKUP_DEST is set (rsync path, or rclone remote like r2:bucket).
 #
 #   bash scripts/backup-db.sh
+#
+# Pre-deploy: set BACKUP_REUSE_MAX_AGE_HOURS=24 to hardlink the newest dump
+# when it is still fresh, instead of another full pg_dump.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,6 +18,11 @@ weekday() {
   else
     date -j -f %Y%m%d "$DAY" +%u
   fi
+}
+
+file_mtime() {
+  # GNU stat (Linux) then BSD (macOS).
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
 }
 
 rotate() {
@@ -32,25 +40,67 @@ rotate() {
   fi
 }
 
+# Newest dump under daily/ younger than HOURS, or empty.
+freshest_dump() {
+  local hours="$1"
+  local latest=""
+  local now max_age age mtime
+  now="$(date +%s)"
+  max_age=$((hours * 3600))
+  latest="$(ls -1t "${BACKUP_DIR}/daily"/scout-*.dump 2>/dev/null | head -n 1 || true)"
+  if [[ -z "$latest" || ! -f "$latest" ]]; then
+    return 0
+  fi
+  mtime="$(file_mtime "$latest")"
+  age=$((now - mtime))
+  if (( age <= max_age )); then
+    printf '%s\n' "$latest"
+  fi
+}
+
 mkdir -p "${BACKUP_DIR}/daily" "${BACKUP_DIR}/weekly"
 # Optional label (e.g. pre-deploy-<sha>) replaces the date in the dump name.
 LABEL="${BACKUP_LABEL:-$DAY}"
 OUT="${BACKUP_DIR}/daily/scout-${LABEL}.dump"
 
-if [[ -n "${BACKUP_DUMP_CMD:-}" ]]; then
-  "$BACKUP_DUMP_CMD" "$OUT"
-else
-  # shellcheck source=lib/load-env.sh
-  source "${ROOT}/scripts/lib/load-env.sh"
-  load_env "$ROOT"
-  DB_USER="${POSTGRES_USER:-scout}"
-  DB_NAME="${POSTGRES_DB:-scout}"
-  if [[ "${BACKUP_SKIP_COMPOSE:-0}" == "1" ]]; then
-    echo "BACKUP_SKIP_COMPOSE=1 requires BACKUP_DUMP_CMD"
-    exit 1
+REUSED=0
+REUSE_HOURS="${BACKUP_REUSE_MAX_AGE_HOURS:-}"
+if [[ -n "$REUSE_HOURS" ]]; then
+  FRESH="$(freshest_dump "$REUSE_HOURS" || true)"
+  if [[ -n "$FRESH" ]]; then
+    if [[ "$FRESH" == "$OUT" ]]; then
+      echo "backup-db: reusing existing ${OUT} (within ${REUSE_HOURS}h)"
+    else
+      rm -f "$OUT"
+      if ln "$FRESH" "$OUT" 2>/dev/null; then
+        echo "backup-db: hardlinked ${FRESH} -> ${OUT} (within ${REUSE_HOURS}h)"
+      else
+        cp -f "$FRESH" "$OUT"
+        echo "backup-db: copied ${FRESH} -> ${OUT} (within ${REUSE_HOURS}h)"
+      fi
+    fi
+    REUSED=1
   fi
-  bash "${ROOT}/scripts/compose.sh" exec -T db \
-    pg_dump -U "$DB_USER" -Fc --no-owner --no-acl "$DB_NAME" >"$OUT"
+fi
+
+if [[ "$REUSED" != "1" ]]; then
+  if [[ -n "${BACKUP_DUMP_CMD:-}" ]]; then
+    "$BACKUP_DUMP_CMD" "$OUT"
+  else
+    # shellcheck source=lib/load-env.sh
+    source "${ROOT}/scripts/lib/load-env.sh"
+    load_env "$ROOT"
+    DB_USER="${POSTGRES_USER:-scout}"
+    DB_NAME="${POSTGRES_DB:-scout}"
+    if [[ "${BACKUP_SKIP_COMPOSE:-0}" == "1" ]]; then
+      echo "BACKUP_SKIP_COMPOSE=1 requires BACKUP_DUMP_CMD"
+      exit 1
+    fi
+    # </dev/null: podman exec would otherwise drain caller stdin (breaks
+    # `ssh bash -s` deploy heredocs — migrate/up never ran after backup).
+    bash "${ROOT}/scripts/compose.sh" exec -T db \
+      pg_dump -U "$DB_USER" -Fc --no-owner --no-acl "$DB_NAME" </dev/null >"$OUT"
+  fi
 fi
 
 if [[ "$(weekday)" == "7" ]]; then

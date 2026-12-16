@@ -8,6 +8,7 @@ import '../services/auth_service.dart';
 import '../services/project_access_service.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
 import '../utils/date_range.dart';
 import '../utils/issue_rules.dart';
 import '../utils/project_roles.dart';
@@ -15,8 +16,10 @@ import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
 import '../utils/ui_visibility.dart';
 import '../widgets/page_header.dart';
+import '../widgets/panel.dart';
 import '../widgets/privacy_defaults_banner.dart';
 import '../widgets/sdk_health_card.dart';
+import '../widgets/ui/scout_toggle.dart';
 
 class ProjectSettingsScreen extends StatefulWidget {
   const ProjectSettingsScreen({super.key, required this.projectId, this.initialTab});
@@ -797,7 +800,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       if (mounted) {
         setState(() => _deleting = false);
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+            .showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
     }
   }
@@ -1661,53 +1664,67 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       ];
 
   List<Widget> _labsTab() => [
-        const Card(
-          child: Padding(
-            padding: EdgeInsets.all(20),
-            child: Column(
+        DashboardPanel(
+          title: 'Labs',
+          subtitle: 'Experimental — no alerts are sent. Detections stay in shadow mode; dashboard logs are local diagnostics only.',
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(ScoutSpace.s16),
+            decoration: BoxDecoration(
+              color: ScoutTokens.light.greenTint,
+              borderRadius: BorderRadius.circular(ScoutRadii.r16),
+            ),
+            child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Labs', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                SizedBox(height: 6),
-                Text(
-                  'Experimental — no alerts are sent. Detections stay in shadow mode; dashboard logs are local diagnostics only.',
-                  style: TextStyle(color: AppTheme.muted, fontSize: 13),
+                Icon(Icons.shield_outlined, color: ScoutTokens.light.green),
+                const SizedBox(width: ScoutSpace.s8),
+                Expanded(
+                  child: Text(
+                    'Hidden is not removed. Toggles only change what’s visible — your data stays.',
+                    style: TextStyle(
+                      color: ScoutTokens.light.green,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13.5,
+                      height: 1.35,
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 12, 8, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                  child: Text('Show hidden UI', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                ),
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(12, 4, 12, 8),
-                  child: Text(
-                    'Default dashboard is simplified. Toggle an item to put it back in its hub. Direct links still work.',
-                    style: TextStyle(color: AppTheme.muted, fontSize: 12),
+        const SizedBox(height: ScoutSpace.s16),
+        DashboardPanel(
+          title: 'Show hidden UI',
+          subtitle: 'These items are hidden, not removed — all data is kept. Turn one on to show it again. Direct links still work.',
+          child: Column(
+            children: [
+              for (final flag in uiVisibilityCatalog)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: ScoutSpace.s8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(flag.label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                            Text(flag.hint, style: TextStyle(fontSize: 13.5, color: ScoutTokens.light.muted)),
+                          ],
+                        ),
+                      ),
+                      ScoutToggle(
+                        value: _uiVisibility[flag.key] == true,
+                        onChanged: (v) => _edit(() {
+                          _uiVisibility = {..._uiVisibility, flag.key: v};
+                          UiVisibilityStore.instance.setLocal(flag.key, v);
+                        }),
+                      ),
+                    ],
                   ),
                 ),
-                for (final flag in uiVisibilityCatalog)
-                  SwitchListTile(
-                    dense: true,
-                    title: Text(flag.label),
-                    subtitle: Text(flag.hint, style: const TextStyle(fontSize: 11)),
-                    value: _uiVisibility[flag.key] == true,
-                    onChanged: (v) => _edit(() {
-                      _uiVisibility = {..._uiVisibility, flag.key: v};
-                      UiVisibilityStore.instance.setLocal(flag.key, v);
-                    }),
-                  ),
-              ],
-            ),
+            ],
           ),
         ),
         const SizedBox(height: 12),

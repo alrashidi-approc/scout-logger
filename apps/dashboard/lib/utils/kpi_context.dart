@@ -77,9 +77,9 @@ KpiMeaning kpiMeaning({
         return const KpiMeaning(tone: KpiTone.good, usual: 'target 0 new', soWhat: 'No new issues since latest release');
       }
       if (v <= 3) {
-        return const KpiMeaning(tone: KpiTone.watch, usual: 'watch new fingerprints', soWhat: 'New issues since release — review them');
+        return const KpiMeaning(tone: KpiTone.watch, usual: 'watch new issue groups', soWhat: 'New issues since release — review them');
       }
-      return const KpiMeaning(tone: KpiTone.bad, usual: 'watch new fingerprints', soWhat: 'Many new issues since release');
+      return const KpiMeaning(tone: KpiTone.bad, usual: 'watch new issue groups', soWhat: 'Many new issues since release');
     case 'usersAffected':
       final v = value?.toInt() ?? 0;
       final rising = (delta ?? 0) > 10;

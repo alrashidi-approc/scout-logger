@@ -64,7 +64,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       await _api.updateAdminUser(user['id'] as String, canCreateProjects: value);
       await _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     }
   }
 
@@ -73,7 +73,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       await _api.updateAdminUser(user['id'] as String, globalRole: value ? 'admin' : 'user');
       await _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     }
   }
 
@@ -82,7 +82,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       await _api.unverifyAdminUser(user['id'] as String);
       await _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     }
   }
 
@@ -103,7 +103,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       await _api.deleteAdminUser(user['id'] as String);
       await _load();
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     }
   }
 

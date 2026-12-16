@@ -491,7 +491,7 @@ class _ProjectNotificationsScreenState extends State<ProjectNotificationsScreen>
     } catch (e) {
       if (mounted) {
         setState(() => _saving = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
     }
   }
@@ -532,7 +532,7 @@ class _ProjectNotificationsScreenState extends State<ProjectNotificationsScreen>
         } catch (_) {}
       });
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     } finally {
       if (mounted) setState(() => _telegramConnecting = false);
     }
@@ -546,7 +546,7 @@ class _ProjectNotificationsScreenState extends State<ProjectNotificationsScreen>
       _writeCache(cfg);
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Telegram disconnected')));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     }
   }
 
@@ -556,7 +556,7 @@ class _ProjectNotificationsScreenState extends State<ProjectNotificationsScreen>
       await _api.testProjectNotification(widget.projectId, channel);
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Test $channel alert sent')));
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     }
   }
 

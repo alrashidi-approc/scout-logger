@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
+import '../theme/scout_typography.dart';
 import '../utils/date_range.dart';
 import 'period_picker.dart';
+import 'ui/scout_button.dart';
+import 'ui/scout_segmented.dart';
 
 class PeriodFilterBar extends StatelessWidget {
   const PeriodFilterBar({super.key, required this.value, required this.onChanged, this.includeHours = false});
@@ -23,88 +27,51 @@ class PeriodFilterBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final customSelected = value.isCustom;
     final customLabel = customSelected ? value.label() : 'Custom';
+    final dayOptions = [
+      for (final d in presets) ScoutSegmentOption(value: 'd:$d', label: labels[d]!),
+      ScoutSegmentOption(value: 'custom', label: customLabel),
+    ];
+    final selected = value.isHours && hourPresets.contains(value.hours)
+        ? 'h:${value.hours}'
+        : value.isPreset
+            ? 'd:${value.days}'
+            : 'custom';
 
-    return LayoutBuilder(builder: (context, c) {
-      if (c.maxWidth < 480) {
-        return Row(
-          children: [
-            Expanded(
-              child: DropdownButtonFormField<String>(
-                value: value.isHours
-                    ? (hourPresets.contains(value.hours) ? 'h:${value.hours}' : null)
-                    : value.isPreset
-                        ? 'd:${value.days}'
-                        : null,
-                isExpanded: true,
-                decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
-                items: [
-                  if (includeHours)
-                    for (final h in hourPresets)
-                      DropdownMenuItem(value: 'h:$h', child: Text(hourLabels[h]!, style: const TextStyle(fontSize: 13))),
-                  for (final d in presets) DropdownMenuItem(value: 'd:$d', child: Text(labels[d]!, style: const TextStyle(fontSize: 13))),
-                  DropdownMenuItem(value: 'custom', child: Text(customSelected ? customLabel : 'Custom range…', style: const TextStyle(fontSize: 13))),
-                ],
-                onChanged: (v) {
-                  if (v == null) return;
-                  if (v == 'custom') {
-                    _openPicker(context);
-                  } else if (v.startsWith('h:')) {
-                    onChanged(PeriodFilter.hours(int.parse(v.substring(2))));
-                  } else if (v.startsWith('d:')) {
-                    onChanged(PeriodFilter.days(int.parse(v.substring(2))));
-                  }
-                },
-              ),
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          if (includeHours) ...[
+            ScoutSegmented<String>(
+              value: value.isHours && hourPresets.contains(value.hours) ? 'h:${value.hours}' : null,
+              options: [for (final h in hourPresets) ScoutSegmentOption(value: 'h:$h', label: hourLabels[h]!)],
+              onChanged: (v) => onChanged(PeriodFilter.hours(int.parse(v.substring(2)))),
             ),
+            const SizedBox(width: ScoutSpace.s8),
           ],
-        );
-      }
-
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            if (includeHours) ...[
-              SegmentedButton<int>(
-                emptySelectionAllowed: true,
-                segments: [for (final h in hourPresets) ButtonSegment(value: h, label: Text(hourLabels[h]!))],
-                selected: value.isHours && hourPresets.contains(value.hours) ? {value.hours!} : {},
-                onSelectionChanged: (s) {
-                  if (s.isEmpty) return;
-                  onChanged(PeriodFilter.hours(s.first));
-                },
-                style: ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  textStyle: WidgetStateProperty.all(const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-                ),
-              ),
-              const SizedBox(width: 8),
-            ],
-            SegmentedButton<int>(
-              segments: [for (final d in presets) ButtonSegment(value: d, label: Text(labels[d]!))],
-              selected: value.isPreset ? {value.days!} : {},
-              onSelectionChanged: (s) => onChanged(PeriodFilter.days(s.first)),
-              style: ButtonStyle(
-                visualDensity: VisualDensity.compact,
-                textStyle: WidgetStateProperty.all(const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-              ),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
+          ScoutSegmented<String>(
+            value: selected.startsWith('h:') ? null : selected,
+            options: dayOptions,
+            onChanged: (v) {
+              if (v == 'custom') {
+                _openPicker(context);
+              } else if (v.startsWith('d:')) {
+                onChanged(PeriodFilter.days(int.parse(v.substring(2))));
+              }
+            },
+          ),
+          if (customSelected) ...[
+            const SizedBox(width: ScoutSpace.s8),
+            ScoutButton(
+              label: customLabel,
+              variant: ScoutButtonVariant.ghostLink,
+              icon: Icons.calendar_month_rounded,
               onPressed: () => _openPicker(context),
-              icon: const Icon(Icons.calendar_month, size: 16),
-              label: Text(customLabel, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-              style: OutlinedButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                backgroundColor: customSelected ? AppTheme.primary.withValues(alpha: 0.1) : null,
-                foregroundColor: customSelected ? AppTheme.primary : null,
-                side: BorderSide(color: customSelected ? AppTheme.primary : AppTheme.border),
-              ),
             ),
           ],
-        ),
-      );
-    });
+        ],
+      ),
+    );
   }
 }
 
@@ -130,19 +97,34 @@ class _SearchFieldState extends State<SearchField> {
 
   @override
   Widget build(BuildContext context) {
+    const t = ScoutTokens.light;
     return LayoutBuilder(builder: (context, c) {
       final w = c.maxWidth.isFinite && c.maxWidth > 0 ? c.maxWidth : double.infinity;
       return SizedBox(
         width: w,
-        child: TextField(
-          controller: _controller,
-          decoration: InputDecoration(
-            hintText: widget.hint,
-            prefixIcon: const Icon(Icons.search, size: 18),
-            isDense: true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        child: Container(
+          height: ScoutSpace.controlHeight,
+          decoration: BoxDecoration(
+            color: t.card,
+            borderRadius: BorderRadius.circular(ScoutRadii.pill),
+            boxShadow: t.sh1,
           ),
-          onSubmitted: widget.onSubmitted,
+          padding: const EdgeInsets.symmetric(horizontal: ScoutSpace.s16),
+          alignment: Alignment.center,
+          child: TextField(
+            controller: _controller,
+            style: ScoutType.body(color: t.ink),
+            decoration: InputDecoration(
+              hintText: widget.hint,
+              hintStyle: ScoutType.body(color: t.muted),
+              prefixIcon: Icon(Icons.search_rounded, size: 18, color: t.muted),
+              prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              isDense: true,
+              border: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
+            ),
+            onSubmitted: widget.onSubmitted,
+          ),
         ),
       );
     });

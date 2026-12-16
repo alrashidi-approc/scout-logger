@@ -3,6 +3,9 @@ import 'dart:async';
 /// Max wait for a screen's primary load before showing a failed state.
 const screenLoadTimeout = Duration(seconds: 10);
 
+/// Heavier insights / funnel / retention / api-hits / waf endpoints.
+const heavyScreenLoadTimeout = Duration(seconds: 25);
+
 /// Avoid blanking the UI when reloading a screen that already has data.
 void beginScreenLoad({
   required bool hasData,

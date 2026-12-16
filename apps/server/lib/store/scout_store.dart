@@ -15,6 +15,7 @@ import '../util/event_search_text.dart';
 import '../util/event_trend.dart';
 import '../util/ids.dart';
 import '../util/scrubber.dart';
+import '../util/redaction.dart';
 import '../util/identity_mode.dart';
 import '../util/identity_rollups.dart';
 import '../util/ingest_rollups.dart';
@@ -1080,6 +1081,7 @@ class ScoutStore {
     final configVersion = projectRows.firstOrNull?[2] as int? ?? 1;
     final sdk = _sdkConfig(settings);
     final identityMode = identityModeFromSettings(settings);
+    final redactExtraKeys = mergeExtraKeys(settings: settings);
     final faultOverrides = sdk.networkFaultOverrides;
     final expectedResponses = sdk.expectedNetworkRules;
     final inAppPackages = inAppPackagesFromSettings(settings);
@@ -1114,6 +1116,7 @@ class ScoutStore {
                 inAppPackages: inAppPackages,
                 notifConfig: notifConfig,
                 platformPolicy: platformPolicy,
+                redactExtraKeys: redactExtraKeys,
                 projectName: projectName,
                 batch: writes,
               );
@@ -1192,6 +1195,7 @@ class ScoutStore {
     List<String>? inAppPackages,
     ProjectNotificationConfig? notifConfig,
     PlatformNotificationPolicy? platformPolicy,
+    Set<String> redactExtraKeys = const {},
     required String projectName,
     required _IngestBatch batch,
   }) async {
@@ -1202,7 +1206,7 @@ class ScoutStore {
       expectedResponses: expectedResponses,
     );
     final sdk = (sdkConfig ?? const ProjectSdkConfig()).resolved();
-    final payload = event.type == 'network'
+    var payload = event.type == 'network'
         ? applyNetworkBodyPolicy(
             readable,
             captureFailedBodies: sdk.captureFailedBodies ?? true,
@@ -1217,11 +1221,11 @@ class ScoutStore {
     // Future timestamps mean a fast device clock; past ones may be legit offline queueing.
     final clockAhead = deviceAt != null && deviceAt.difference(receivedAt) > const Duration(minutes: 5);
     final occurredAt = clockAhead ? receivedAt : deviceAt ?? receivedAt;
-    final user = payload['user'] is Map ? Map<String, dynamic>.from(payload['user'] as Map) : <String, dynamic>{};
+    var user = payload['user'] is Map ? Map<String, dynamic>.from(payload['user'] as Map) : <String, dynamic>{};
     final device = payload['device'] is Map ? Map<String, dynamic>.from(payload['device'] as Map) : <String, dynamic>{};
-    final userId = user['id']?.toString() ?? user['userId']?.toString();
+    var userId = user['id']?.toString() ?? user['userId']?.toString();
     final installId = installIdFromPayload(payload);
-    final sessionId = user['sessionId']?.toString() ??
+    var sessionId = user['sessionId']?.toString() ??
         payload['sessionId']?.toString() ??
         (payload['session'] is Map ? (payload['session'] as Map)['id']?.toString() : null);
     final release = releaseFromPayload(payload);
@@ -1256,8 +1260,6 @@ class ScoutStore {
       return;
     }
 
-    final message = payload['message']?.toString() ??
-        (type == 'session' ? 'session ${payload['action'] ?? ''}'.trim() : null);
     final ipGeo = GeoLookup.fromJson(enrichment['geo']);
     final resolved = GeoEnricher.resolveForEvent(device: device, ipGeo: ipGeo);
     final country = resolved.geo.country;
@@ -1268,6 +1270,26 @@ class ScoutStore {
       'geo': resolved.toEnrichmentJson(),
       if (clockAhead) 'deviceOccurredAt': deviceAt.toIso8601String(),
     };
+
+    // Idempotency id from pre-redaction payload, then scrub secrets before fingerprint/storage.
+    final eventId = ingestEventId(
+      clientId: event.id,
+      projectId: projectId,
+      type: type,
+      timestamp: event.timestamp,
+      payload: payload,
+    );
+    if (!await _claimEventId(conn, eventId, receivedAt)) return;
+
+    payload = redactPayload(payload, extraKeys: redactExtraKeys).payload;
+    user = payload['user'] is Map ? Map<String, dynamic>.from(payload['user'] as Map) : <String, dynamic>{};
+    userId = user['id']?.toString() ?? user['userId']?.toString();
+    sessionId = user['sessionId']?.toString() ??
+        payload['sessionId']?.toString() ??
+        (payload['session'] is Map ? (payload['session'] as Map)['id']?.toString() : null);
+
+    final message = payload['message']?.toString() ??
+        (type == 'session' ? 'session ${payload['action'] ?? ''}'.trim() : null);
 
     String? fingerprint;
     if (groupsIntoIssue(type) && _qualifiesForIssue(type, payload)) {
@@ -1287,15 +1309,6 @@ class ScoutStore {
             release: release,
           );
     }
-
-    final eventId = ingestEventId(
-      clientId: event.id,
-      projectId: projectId,
-      type: type,
-      timestamp: event.timestamp,
-      payload: payload,
-    );
-    if (!await _claimEventId(conn, eventId, receivedAt)) return;
     final notifications = _notifications;
     final notifyFingerprint = fingerprint ??
         (type == 'error' || type == 'crash' || type == 'network'
@@ -3659,10 +3672,20 @@ class ScoutStore {
     final uniqueUserCount = uniqueUsers.first[0];
 
     final openRows = await conn.execute(
-      Sql.named("SELECT ${_issueSelect()} FROM issues WHERE project_id = @pid AND status = 'open'${hideNoise ? ' AND $sqlSignalIssue' : ''}"),
-      parameters: {'pid': projectId},
+      Sql.named('''
+        SELECT ${_issueSelect()} FROM issues
+        WHERE project_id = @pid AND status = 'open'
+          ${hideNoise ? ' AND $sqlSignalIssue' : ''}
+          AND (@since::timestamptz IS NULL OR last_seen_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR last_seen_at < @until::timestamptz)
+      '''),
+      parameters: {'pid': projectId, ...tp},
     );
     final openCount = openRows.length;
+    final openAllTime = (await conn.execute(
+      Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND status = 'open'${hideNoise ? ' AND $sqlSignalIssue' : ''}"),
+      parameters: {'pid': projectId},
+    )).first[0] as int;
     final highSeverity = openRows.where((r) => _issueSeverity(r).severity == 'high').length;
     final knownCount = (await conn.execute(
       Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND ($sqlKnownIssue)"),
@@ -3766,6 +3789,8 @@ class ScoutStore {
       'sessionsCompletedToday': _i(sess[2]),
       'uniqueUsers7d': _i(uniqueUserCount),
       'openIssues': openCount,
+      'openIssuesInPeriod': openCount,
+      'openIssuesAllTime': openAllTime,
       'knownIssues': knownCount,
       'networkLogScope': networkLogScope,
       'highSeverityIssues': highSeverity,
@@ -3796,14 +3821,15 @@ class ScoutStore {
         ? await conn.execute(
             Sql.named('''
               WITH c AS (
-                SELECT country, SUM(events_total)::int AS n,
+                SELECT CASE WHEN country = '' OR country IS NULL THEN 'Unknown' ELSE country END AS country,
+                       SUM(events_total)::int AS n,
                        SUM(geo_locale)::int AS loc, SUM(geo_ip)::int AS ip, SUM(geo_profile)::int AS prof,
                        SUM(errors)::int AS errors
                 FROM daily_stats
-                WHERE project_id = @pid AND country <> ''
+                WHERE project_id = @pid
                   AND (@fromDate::date IS NULL OR date >= @fromDate::date)
                   AND (@untilDate::date IS NULL OR date < @untilDate::date)
-                GROUP BY country
+                GROUP BY 1
               ), u AS (
                 SELECT s.country, COUNT(*)::int AS users
                 FROM user_stats s
@@ -4118,17 +4144,33 @@ class ScoutStore {
     final action = payload['action']?.toString();
     final sid = payload['sessionId']?.toString();
     if (sid == null || action == null) return;
+    final route = payload['screen'] is Map
+        ? (payload['screen'] as Map)['currentRoute']?.toString()
+        : payload['route']?.toString();
+    // Append route with consecutive dedupe; keep last 50.
+    const appendTrail = '''
+      route_trail = CASE
+        WHEN @route::text IS NULL OR @route = '' THEN route_trail
+        WHEN route_trail IS NULL THEN ARRAY[@route]::text[]
+        WHEN route_trail[cardinality(route_trail)] = @route THEN route_trail
+        ELSE (route_trail || @route)[
+          GREATEST(1, cardinality(route_trail) + 1 - 49)
+          :
+        ]
+      END
+    ''';
 
     if (action == 'start') {
       await conn.execute(
         Sql.named('''
-          INSERT INTO app_sessions (id, project_id, user_id, started_at, last_seen_at)
-          VALUES (@id, @pid, @uid, @at, @at)
+          INSERT INTO app_sessions (id, project_id, user_id, started_at, last_seen_at, route_trail)
+          VALUES (@id, @pid, @uid, @at, @at, CASE WHEN @route::text IS NULL OR @route = '' THEN NULL ELSE ARRAY[@route]::text[] END)
           ON CONFLICT (id) DO UPDATE SET
             last_seen_at = GREATEST(app_sessions.last_seen_at, EXCLUDED.last_seen_at),
-            user_id = COALESCE(app_sessions.user_id, EXCLUDED.user_id)
+            user_id = COALESCE(app_sessions.user_id, EXCLUDED.user_id),
+            route_trail = COALESCE(EXCLUDED.route_trail, app_sessions.route_trail)
         '''),
-        parameters: {'id': sid, 'pid': projectId, 'uid': userId, 'at': occurredAt},
+        parameters: {'id': sid, 'pid': projectId, 'uid': userId, 'at': occurredAt, 'route': route},
       );
       return;
     }
@@ -4137,12 +4179,13 @@ class ScoutStore {
       await conn.execute(
         Sql.named('''
           UPDATE app_sessions SET
+            $appendTrail,
             last_seen_at = @at,
             user_id = COALESCE(user_id, @uid)
           WHERE id = @id AND project_id = @pid AND ended_at IS NULL
             AND COALESCE(last_seen_at, started_at) >= (now() AT TIME ZONE 'utc') - make_interval(mins => $_sessionIdleMinutes)
         '''),
-        parameters: {'id': sid, 'pid': projectId, 'uid': userId, 'at': occurredAt},
+        parameters: {'id': sid, 'pid': projectId, 'uid': userId, 'at': occurredAt, 'route': route},
       );
       return;
     }
@@ -4189,6 +4232,11 @@ class ScoutStore {
       'uiVisibility': settings['uiVisibility'] is Map
           ? Map<String, dynamic>.from(settings['uiVisibility'] as Map)
           : const <String, dynamic>{},
+      'redaction': {
+        'extraKeys': [
+          for (final e in extraKeysFromSettings(settings)) e,
+        ],
+      },
     };
   }
 
@@ -4263,6 +4311,15 @@ class ScoutStore {
         ],
       if (patch.containsKey('uiVisibility') && patch['uiVisibility'] is Map)
         'uiVisibility': Map<String, dynamic>.from(patch['uiVisibility'] as Map),
+      if (patch.containsKey('redaction') && patch['redaction'] is Map)
+        'redaction': {
+          'extraKeys': [
+            for (final e in ((patch['redaction'] as Map)['extraKeys'] is List
+                ? (patch['redaction'] as Map)['extraKeys'] as List
+                : const []))
+              if (e.toString().trim().isNotEmpty) e.toString().trim(),
+          ],
+        },
     };
     await conn.execute(
       Sql.named('''
@@ -4301,6 +4358,14 @@ class ScoutStore {
           : inAppPackagesFromSettings(settings) ?? const <String>[],
       'identityMode': identityMode,
       'uiVisibility': uiVisibility,
+      'redaction': {
+        'extraKeys': [
+          for (final e in (patch.containsKey('redaction') && patch['redaction'] is Map
+              ? extraKeysFromSettings({'redaction': patch['redaction']})
+              : extraKeysFromSettings(settings)))
+            e,
+        ],
+      },
     };
   }
 

@@ -123,7 +123,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _loadingCreds.remove(projectId));
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
     }
   }

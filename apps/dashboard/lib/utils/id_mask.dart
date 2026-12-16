@@ -17,14 +17,32 @@ String maskIdentifiers(String input) {
     (_) => '{uuid}',
   );
 
-  // Long hex or base64url-ish tokens (≥ 24) within a single path/query segment.
+  // JWT
+  out = out.replaceAll(
+    RegExp(r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'),
+    '{token}',
+  );
+
+  // X-Amz-* signature values
+  out = out.replaceAllMapped(
+    RegExp(r'(X-Amz-[^=&\s/]+)=([^&\s]*)', caseSensitive: false),
+    (m) => '${m.group(1)}={token}',
+  );
+
+  // Hex ≥16 or base64url-ish ≥24 within a segment (allow %XX inside).
   // Do not allow `/` in the body — that would swallow whole paths.
   out = out.replaceAllMapped(
-    RegExp(r'(?<=[/=\?&_\-.]|^)[A-Za-z0-9_\-+]{24,}={0,2}(?=[/=\?&_\-.]|$)'),
+    RegExp(r'(?<=[/=\?&_\-.]|^)(?:[A-Za-z0-9_\-+]|%[0-9A-Fa-f]{2}){16,}={0,2}(?=[/=\?&_\-.]|$)'),
     (m) {
       final v = m.group(0)!;
-      if (RegExp(r'^[0-9a-fA-F]+$').hasMatch(v) && v.length >= 24) return '{token}';
-      if (RegExp(r'^[A-Za-z0-9_\-+]+={0,2}$').hasMatch(v) && v.length >= 24) return '{token}';
+      final hex = v.replaceAll(RegExp(r'%[0-9A-Fa-f]{2}'), '').replaceAll(RegExp(r'[^0-9a-fA-F]'), '');
+      final compact = v.replaceAll(RegExp(r'%[0-9A-Fa-f]{2}'), 'XX');
+      if (RegExp(r'^[0-9a-fA-F]+$').hasMatch(hex) && hex.length >= 16 && compact.length >= 16) {
+        return '{token}';
+      }
+      if (compact.length >= 24 && RegExp(r'^(?:[A-Za-z0-9_\-+]|%[0-9A-Fa-f]{2})+={0,2}$').hasMatch(v)) {
+        return '{token}';
+      }
       return v;
     },
   );

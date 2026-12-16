@@ -1,24 +1,21 @@
 import 'package:flutter/material.dart';
 
-/// Layout breakpoints (content area, not full screen).
-class Breakpoints {
-  static const mobile = 600;
-  static const tablet = 900;
-  static const desktop = 1200;
-  static const shellDrawer = 720;
-}
+import '../theme/scout_tokens.dart';
 
-bool isMobile(BuildContext context) => MediaQuery.sizeOf(context).width < Breakpoints.mobile;
+export '../theme/scout_tokens.dart' show ScoutBreakpoints, isCompact, isMedium, isExpanded;
 
-bool useDrawerNav(BuildContext context) => MediaQuery.sizeOf(context).width < Breakpoints.shellDrawer;
+bool isMobile(BuildContext context) => MediaQuery.sizeOf(context).width < ScoutBreakpoints.compact;
 
-bool sideBySide(double maxWidth) => maxWidth >= Breakpoints.tablet;
+/// Drawer / bottom-bar nav below expanded desktop sidebar.
+bool useDrawerNav(BuildContext context) => MediaQuery.sizeOf(context).width < ScoutBreakpoints.expanded;
+
+bool sideBySide(double maxWidth) => maxWidth >= ScoutBreakpoints.compact;
 
 double pagePad(BuildContext context) {
   final w = MediaQuery.sizeOf(context).width;
-  if (w < Breakpoints.mobile) return 12;
-  if (w < Breakpoints.shellDrawer) return 16;
-  return 24;
+  if (w < ScoutBreakpoints.compact) return ScoutSpace.pagePadding;
+  if (w <= ScoutBreakpoints.expanded) return ScoutSpace.pagePadding;
+  return ScoutSpace.s24;
 }
 
 EdgeInsets pageInsets(BuildContext context, {double top = 0, double bottom = 0}) =>
@@ -26,8 +23,8 @@ EdgeInsets pageInsets(BuildContext context, {double top = 0, double bottom = 0})
 
 int kpiColumns(double maxWidth) {
   if (maxWidth >= 1600) return 6;
-  if (maxWidth >= Breakpoints.desktop) return 5;
-  if (maxWidth >= Breakpoints.tablet) return 4;
+  if (maxWidth > ScoutBreakpoints.expanded) return 5;
+  if (maxWidth >= ScoutBreakpoints.compact) return 3;
   if (maxWidth >= 400) return 2;
   return 1;
 }
@@ -39,7 +36,7 @@ double kpiCardWidth(double maxWidth, {double gap = 8}) {
 
 /// Wraps KPI cards — width follows column count, height fits content (no empty grid cells).
 class KpiWrap extends StatelessWidget {
-  const KpiWrap({super.key, required this.children, this.gap = 8});
+  const KpiWrap({super.key, required this.children, this.gap = ScoutSpace.cardGap});
 
   final List<Widget> children;
   final double gap;
@@ -59,8 +56,8 @@ class KpiWrap extends StatelessWidget {
 
 int gridCols(BuildContext context, {int wide = 3, int medium = 2}) {
   final w = MediaQuery.sizeOf(context).width;
-  if (w > Breakpoints.desktop) return wide;
-  if (w > Breakpoints.mobile) return medium;
+  if (w > ScoutBreakpoints.expanded) return wide;
+  if (w >= ScoutBreakpoints.compact) return medium;
   return 1;
 }
 

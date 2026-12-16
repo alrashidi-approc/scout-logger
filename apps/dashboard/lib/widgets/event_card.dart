@@ -5,6 +5,7 @@ import 'package:scout_models/scout_models.dart';
 
 import '../theme/app_theme.dart';
 import '../utils/event_view.dart';
+import '../utils/display_safe.dart';
 import '../utils/id_mask.dart';
 import '../utils/issue_view.dart';
 import '../utils/user_identity.dart';
@@ -24,13 +25,13 @@ class EventCard extends StatelessWidget {
     final effectiveLevel = level ?? (type == 'log' || type == 'span' ? 'info' : 'error');
     final occurred = DateTime.tryParse(event['occurredAt'] as String? ?? '');
     final time = occurred != null ? DateFormat('MMM d, yyyy · HH:mm:ss').format(occurred.toLocal()) : '—';
-    final title = event['message']?.toString() ?? type;
+    final title = safeText(event['message']?.toString() ?? type, maxLen: 120);
     final release = event['release']?.toString() ?? '—';
     final appVer = EventView(event).appVersionLabel;
     final device = event['deviceName']?.toString() ?? event['platform']?.toString() ?? '—';
     final routeRaw = event['route']?.toString() ?? '—';
-    final route = routeRaw == '—' ? routeRaw : maskIdentifiers(routeRaw);
-    final url = maskIdentifiers(event['networkUrl']?.toString() ?? '');
+    final route = routeRaw == '—' ? routeRaw : safeText(routeRaw);
+    final url = safeText(event['networkUrl']?.toString() ?? '');
     final status = event['statusCode']?.toString() ?? '';
     final networkFault = type == 'network' && status.isNotEmpty
         ? classifyNetworkFault({'statusCode': int.tryParse(status)})
@@ -260,7 +261,15 @@ class IssueCard extends StatelessWidget {
                     if (!plainLanguage && priority != null && priority > 0)
                       Tooltip(
                         message: reasons.isEmpty ? 'Priority $priority' : reasons.join('\n'),
-                        child: _badge('P$priority', priorityColor(priority)),
+                        child: _badge(
+                          switch (priority) {
+                            1 => 'Critical',
+                            2 => 'High',
+                            3 => 'Medium',
+                            _ => 'Low',
+                          },
+                          priorityColor(priority),
+                        ),
                       ),
                     if (!plainLanguage && issue['spike'] == true) _badge('SPIKE', AppTheme.error),
                     if (sinceLastVisit) _badge('SINCE LAST VISIT', AppTheme.primary),
@@ -270,7 +279,7 @@ class IssueCard extends StatelessWidget {
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(
-                      maskUrlOrPath(issue['title'] as String? ?? 'Unknown'),
+                      safeText(issue['title'] as String? ?? 'Unknown', maxLen: 120),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

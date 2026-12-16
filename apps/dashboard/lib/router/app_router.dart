@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../screens/access_denied_screen.dart';
@@ -63,6 +64,33 @@ GoRouter createRouter() {
   return GoRouter(
     initialLocation: '/projects',
     refreshListenable: Listenable.merge([auth, access]),
+    errorBuilder: (context, state) => Scaffold(
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Page not found', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 8),
+                Text(
+                  state.uri.path,
+                  style: const TextStyle(color: Colors.black54),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 20),
+                FilledButton(
+                  onPressed: () => GoRouter.of(context).go('/projects'),
+                  child: const Text('Home / Projects'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
     redirect: (context, state) {
       final loc = state.matchedLocation;
       final public = loc.startsWith('/login') ||
@@ -174,6 +202,24 @@ GoRouter createRouter() {
               final period = PeriodFilter.parse(q, defaultDays: 1);
               return Uri(path: '/p/${state.pathParameters['projectId']}', queryParameters: period.toQuery()).toString();
             },
+          ),
+          GoRoute(
+            path: '/p/:projectId/overview',
+            redirect: (_, state) {
+              final q = state.uri.queryParameters;
+              return Uri(
+                path: '/p/${state.pathParameters['projectId']}',
+                queryParameters: q.isEmpty ? null : q,
+              ).toString();
+            },
+          ),
+          GoRoute(
+            path: '/p/:projectId/geography',
+            redirect: (c, s) => _projectHubRedirect(s, 'insights', tab: 'where'),
+          ),
+          GoRoute(
+            path: '/p/:projectId/alerts',
+            redirect: (_, state) => '/alerts',
           ),
           GoRoute(
             path: '/p/:projectId/users/:userId',

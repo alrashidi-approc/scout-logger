@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../theme/app_theme.dart';
-import '../utils/responsive.dart';
+import '../theme/scout_tokens.dart';
+import '../theme/scout_typography.dart';
 
 /// Hide empty or single-value breakdown panels by default.
 bool shouldAutoHidePanel(int itemCount, {bool hideSingleValue = true}) {
@@ -35,16 +35,16 @@ class DashboardPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (hide) return const SizedBox.shrink();
-    final compact = MediaQuery.sizeOf(context).width < Breakpoints.mobile;
-    final pad = padding ?? EdgeInsets.all(compact ? 14 : 18);
+    const t = ScoutTokens.light;
+    final compact = isCompact(context);
+    final pad = padding ?? EdgeInsets.all(compact ? ScoutSpace.cardPaddingCompact : ScoutSpace.cardPadding);
 
     return Container(
       margin: margin,
       decoration: BoxDecoration(
-        color: AppTheme.panel,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppTheme.border),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.25), blurRadius: 24, offset: const Offset(0, 6))],
+        color: t.card,
+        borderRadius: BorderRadius.circular(ScoutRadii.r24),
+        boxShadow: t.sh2,
       ),
       child: Padding(
         padding: pad,
@@ -52,8 +52,11 @@ class DashboardPanel extends StatelessWidget {
           if (title != null) ...[
             if (compact && trailing != null)
               Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Text(title!, style: TextStyle(fontWeight: FontWeight.w700, fontSize: compact ? 14 : 15, color: AppTheme.text)),
-                if (subtitle != null) ...[const SizedBox(height: 4), Text(subtitle!, style: const TextStyle(fontSize: 12, color: AppTheme.muted))],
+                Text(title!, style: ScoutType.cardHeading(color: t.ink)),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 4),
+                  Text(subtitle!, style: ScoutType.small(color: t.muted)),
+                ],
                 const SizedBox(height: 8),
                 trailing!,
               ])
@@ -61,13 +64,16 @@ class DashboardPanel extends StatelessWidget {
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(title!, style: TextStyle(fontWeight: FontWeight.w700, fontSize: compact ? 14 : 15, color: AppTheme.text)),
-                    if (subtitle != null) ...[const SizedBox(height: 4), Text(subtitle!, style: const TextStyle(fontSize: 12, color: AppTheme.muted))],
+                    Text(title!, style: ScoutType.cardHeading(color: t.ink)),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 4),
+                      Text(subtitle!, style: ScoutType.small(color: t.muted)),
+                    ],
                   ]),
                 ),
                 if (trailing != null) trailing!,
               ]),
-            const SizedBox(height: 12),
+            const SizedBox(height: ScoutSpace.s12),
           ],
           child,
         ]),

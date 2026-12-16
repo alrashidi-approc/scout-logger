@@ -8,6 +8,7 @@ import '../services/api_client.dart';
 import '../services/period_state.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
 import '../utils/date_range.dart';
 import '../utils/labels.dart';
 import '../utils/responsive.dart';
@@ -24,6 +25,8 @@ import '../utils/what_changed.dart';
 import '../widgets/kpi_card.dart';
 import '../widgets/stat_card.dart';
 import '../widgets/trend_chart.dart';
+import '../widgets/ui/attention_item.dart';
+import '../widgets/ui/severity_badge.dart';
 import '../widgets/world_map.dart';
 import '../widgets/sdk_health_card.dart';
 import '../widgets/status_strip.dart';
@@ -295,23 +298,24 @@ class _OverviewScreenState extends State<OverviewScreen> {
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
-        padding: pageInsets(context, top: 12, bottom: pagePad(context)),
+        padding: pageInsets(context, top: ScoutSpace.s16, bottom: pagePad(context)),
         children: [
-          StatusStrip(status: status),
+          StatusStrip(
+            status: status,
+            onPrimary: () => context.go(
+              status.empty
+                  ? '/p/$pid/settings'
+                  : Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'})).toString(),
+            ),
+          ),
           if (_uptimeBadge != null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: ScoutSpace.s16),
             _UptimeHomeBadge(
               badge: _uptimeBadge!,
               onTap: () => context.go('/p/$pid/health'),
             ),
           ],
-          const SizedBox(height: 12),
-          _WhatChangedSection(
-            insights: buildWhatChanged(overview: d, recentIssues: _recentIssues),
-            projectId: pid,
-            period: _period,
-          ),
-          const SizedBox(height: 12),
+          const SizedBox(height: ScoutSpace.s16),
           KpiWrap(
             children: [
               KpiCard(
@@ -345,10 +349,10 @@ class _OverviewScreenState extends State<OverviewScreen> {
                 value: '${d['openIssues']}',
                 numericValue: jsonInt(d['openIssues']) ?? 0,
                 icon: Icons.bug_report_outlined,
-                delta: _deltaOrNull('openIssues'),
+                delta: _deltaOrNull('newIssues'),
                 deltaGoodWhenDown: true,
-                hint: _hideNoise ? 'signal' : 'all',
-                tooltip: Labels.needsAttention.tooltip,
+                hint: 'open in period',
+                tooltip: 'Open issues seen in this period',
                 onTap: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'})).toString()),
               ),
               KpiCard(
@@ -370,7 +374,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                 value: '${d['usersAffectedByErrors'] ?? 0}',
                 numericValue: jsonInt(d['usersAffectedByErrors']) ?? 0,
                 icon: Icons.person_off_outlined,
-                delta: _deltaOrNull('uniqueUsers') ?? _deltaOrNull('usersAffectedByErrors'),
+                delta: _deltaOrNull('usersAffectedByErrors'),
                 deltaGoodWhenDown: true,
                 hint: 'Identified accounts only',
                 tooltip: Labels.usersAffected.tooltip,
@@ -389,7 +393,42 @@ class _OverviewScreenState extends State<OverviewScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScoutSpace.s16),
+          DashboardPanel(
+            title: 'Needs attention',
+            trailing: TextButton(
+              onPressed: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'})).toString()),
+              child: const Text('View all'),
+            ),
+            child: _recentIssues.isEmpty
+                ? const EmptyState(
+                    icon: Icons.check_circle_outline_rounded,
+                    title: 'Nothing needs you',
+                    subtitle: 'Set up alerts when you want a nudge.',
+                  )
+                : Column(
+                    children: [
+                      for (final issue in _recentIssues.take(4))
+                        AttentionItem(
+                          title: issue['title']?.toString() ?? issue['fingerprint']?.toString() ?? 'Issue',
+                          severity: parseScoutSeverity(issue['severity']?.toString() ?? issue['level']?.toString()) ?? ScoutSeverity.medium,
+                          typeLabel: issue['type']?.toString(),
+                          meta: issue['lastSeenAt']?.toString(),
+                          onTap: () {
+                            final id = issue['id']?.toString();
+                            if (id != null) context.go('/p/$pid/issues/$id');
+                          },
+                        ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: ScoutSpace.s16),
+          _WhatChangedSection(
+            insights: buildWhatChanged(overview: d, recentIssues: _recentIssues),
+            projectId: pid,
+            period: _period,
+          ),
+          const SizedBox(height: ScoutSpace.s16),
           ExpansionTile(
             initiallyExpanded: false,
             tilePadding: EdgeInsets.zero,
@@ -499,7 +538,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
           ],
           const SizedBox(height: 12),
           LayoutBuilder(builder: (context, c) {
-            final compact = c.maxWidth < Breakpoints.mobile;
+            final compact = c.maxWidth < ScoutBreakpoints.compact;
             return DashboardPanel(
               title: 'Event volume & outcomes',
               subtitle: 'Total events vs error-level and success-level (subsets — not separate traffic)',
@@ -563,7 +602,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
             title: const Text('More charts', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
             children: [
               LayoutBuilder(builder: (context, c) {
-                final compact = c.maxWidth < Breakpoints.mobile;
+                final compact = c.maxWidth < ScoutBreakpoints.compact;
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -635,7 +674,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                         hide: hidePlatform && !reveal,
                         child: byPlatform.isEmpty
                             ? const Text('No platform data', style: TextStyle(color: AppTheme.muted))
-                            : _PlatformPie(byPlatform, compact: c.maxWidth < Breakpoints.mobile),
+                            : _PlatformPie(byPlatform, compact: c.maxWidth < ScoutBreakpoints.compact),
                       ),
                       const SizedBox(height: 12),
                       DashboardPanel(
@@ -661,7 +700,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                               children: byRelease
                                   .map((r) => Padding(
                                         padding: const EdgeInsets.symmetric(vertical: 6),
-                                        child: c.maxWidth < Breakpoints.mobile
+                                        child: c.maxWidth < ScoutBreakpoints.compact
                                             ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                                 Text('${r['release']}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: AppTheme.text)),
                                                 const SizedBox(height: 4),
@@ -851,7 +890,7 @@ class _PlatformPie extends StatelessWidget {
   final List<Map<String, dynamic>> items;
   final bool compact;
 
-  static const _colors = [AppTheme.primary, AppTheme.info, AppTheme.warning, AppTheme.success, AppTheme.accentPink, AppTheme.muted];
+  static const _colors = [AppTheme.primary, AppTheme.info, AppTheme.warning, AppTheme.success, AppTheme.info, AppTheme.muted];
 
   @override
   Widget build(BuildContext context) {

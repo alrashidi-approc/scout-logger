@@ -46,7 +46,7 @@ List<WhatChangedInsight> buildWhatChanged({
     final label = title != null && title.isNotEmpty
         ? (title.length > 48 ? '${title.substring(0, 48)}…' : title)
         : '$newSince new issue${newSince == 1 ? '' : 's'}';
-    final usersBit = users != null && users > 0 ? ' — $users users' : (newSince > 1 ? ' — $newSince fingerprints' : '');
+    final usersBit = users != null && users > 0 ? ' — $users users' : (newSince > 1 ? ' — $newSince issue groups' : '');
     out.add(WhatChangedInsight(
       id: 'new-since-release',
       text: 'New issue $label since release $latestRelease$usersBit',

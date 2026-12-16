@@ -8,14 +8,16 @@ import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../services/period_state.dart';
 import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
+import '../theme/scout_typography.dart';
 import '../utils/date_range.dart';
 import '../utils/project_nav.dart';
-import '../utils/responsive.dart';
 import '../utils/ui_visibility.dart';
 import 'dashboard_footer.dart';
 import 'filter_bar.dart';
 import 'period_picker.dart';
 import 'scout_logo.dart';
+import 'ui/count_badge.dart';
 
 class DashboardShell extends StatefulWidget {
   const DashboardShell(
@@ -193,8 +195,8 @@ class _DashboardShellState extends State<DashboardShell> {
     if (widget.projectId == null) return const SizedBox.shrink();
     final items = _navItems();
     return DecoratedBox(
-      decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: AppTheme.sidebarBorder)),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: ScoutTokens.light.line)),
       ),
       child: Padding(
         padding: const EdgeInsets.only(top: 6, bottom: 4),
@@ -220,13 +222,17 @@ class _DashboardShellState extends State<DashboardShell> {
 
   Widget _sidebarHeader({required bool extended, VoidCallback? onLogoTap}) {
     return Padding(
-      padding:
-          EdgeInsets.fromLTRB(extended ? 16 : 12, 20, extended ? 16 : 12, 16),
+      padding: EdgeInsets.fromLTRB(
+        extended ? ScoutSpace.s16 : ScoutSpace.s12,
+        ScoutSpace.s24,
+        extended ? ScoutSpace.s16 : ScoutSpace.s12,
+        ScoutSpace.s16,
+      ),
       child: ScoutLogo(
         compact: !extended,
         showTagline: false,
-        onSidebar: true,
-        iconSize: extended ? 38 : 36,
+        onSidebar: false,
+        iconSize: 40,
         onTap: onLogoTap ??
             () => context.go(widget.projectId == null
                 ? '/projects'
@@ -237,24 +243,144 @@ class _DashboardShellState extends State<DashboardShell> {
 
   Widget _sidebarFooter(BuildContext context, {required bool extended}) {
     if (widget.projectId == null) return const SizedBox.shrink();
+    const t = ScoutTokens.light;
     return Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(ScoutSpace.s16),
       child: extended
-          ? OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppTheme.onSidebar,
-                side: const BorderSide(color: AppTheme.sidebarBorder),
+          ? Container(
+              padding: const EdgeInsets.all(ScoutSpace.s12),
+              decoration: BoxDecoration(
+                color: t.soft,
+                borderRadius: BorderRadius.circular(ScoutRadii.r16),
               ),
-              onPressed: () => context.go('/projects'),
-              icon: const Icon(Icons.swap_horiz, size: 16),
-              label: const Text('Switch project'),
+              child: InkWell(
+                onTap: () => context.go('/projects'),
+                borderRadius: BorderRadius.circular(ScoutRadii.r16),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        gradient: t.brandGradient,
+                        borderRadius: BorderRadius.circular(ScoutRadii.r12),
+                      ),
+                      child: const Icon(Icons.apps_rounded, color: Colors.white, size: 16),
+                    ),
+                    const SizedBox(width: ScoutSpace.s8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _projectName ?? 'Project',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: ScoutType.uiLabel(color: t.ink),
+                          ),
+                          Text('Production', style: ScoutType.small(color: t.muted).copyWith(fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             )
           : IconButton(
               onPressed: () => context.go('/projects'),
-              icon:
-                  const Icon(Icons.swap_horiz, color: AppTheme.onSidebarMuted),
+              icon: Icon(Icons.swap_horiz_rounded, color: t.muted),
               tooltip: 'Switch project',
             ),
+    );
+  }
+
+  Widget _sidebarChrome({required bool extended, required Widget child}) {
+    const t = ScoutTokens.light;
+    return Container(
+      width: extended ? 208 : 72,
+      margin: const EdgeInsets.all(ScoutSpace.s16),
+      decoration: BoxDecoration(
+        color: t.card,
+        borderRadius: BorderRadius.circular(ScoutRadii.r24),
+        boxShadow: t.sh2,
+      ),
+      child: child,
+    );
+  }
+
+  Widget _bottomNav(BuildContext context, {required int selected}) {
+    const t = ScoutTokens.light;
+    final items = widget.projectId == null
+        ? const <({IconData icon, IconData active, String label})>[
+            (icon: Icons.folder_outlined, active: Icons.folder, label: 'Projects'),
+            (icon: Icons.notifications_outlined, active: Icons.notifications, label: 'Alerts'),
+          ]
+        : [
+            for (final item in _navItems())
+              if (item.group == ProjectNavGroup.primary)
+                (icon: item.icon, active: item.activeIcon, label: item.label),
+          ];
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        child: Container(
+          height: 72,
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.92),
+            borderRadius: BorderRadius.circular(ScoutRadii.r24),
+            boxShadow: const [
+              BoxShadow(color: Color(0x0F0F1222), offset: Offset(0, 1), blurRadius: 2),
+              BoxShadow(color: Color(0x470F1222), offset: Offset(0, 16), blurRadius: 40, spreadRadius: -12),
+            ],
+          ),
+          child: Row(
+            children: [
+              for (var i = 0; i < items.length; i++)
+                Expanded(
+                  child: Material(
+                    color: selected == i ? t.blueTint : Colors.transparent,
+                    borderRadius: BorderRadius.circular(ScoutRadii.r16),
+                    child: InkWell(
+                      onTap: () {
+                        if (widget.projectId == null) {
+                          context.go(i == 0 ? '/projects' : '/alerts');
+                        } else {
+                          _onNav(i, context);
+                        }
+                      },
+                      borderRadius: BorderRadius.circular(ScoutRadii.r16),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            selected == i ? items[i].active : items[i].icon,
+                            size: 22,
+                            color: selected == i ? t.blueInk : t.muted,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            items[i].label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: ScoutFonts.body,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: selected == i ? t.blueInk : t.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -282,21 +408,18 @@ class _DashboardShellState extends State<DashboardShell> {
     }
     _lastPath = path;
 
-    final drawerMode = useDrawerNav(context);
-    final wide = !drawerMode &&
-        MediaQuery.sizeOf(context).width >= Breakpoints.shellDrawer;
-    final extended = wide;
+    final compact = isCompact(context);
+    final extended = isExpanded(context);
     final selected = _selectedIndex(context);
-    final compact = isMobile(context);
 
     final topBar = ListenableBuilder(
       listenable: PeriodState.instance,
       builder: (context, _) => _TopBar(
         compact: compact,
-        drawerMode: drawerMode,
+        drawerMode: false,
         projectName: _projectName,
         period: PeriodState.instance.period,
-        onMenu: () => _scaffoldKey.currentState?.openDrawer(),
+        onMenu: () {},
         onProjects: () => context.go('/projects'),
         onPeriodChanged: (p) async {
           await PeriodState.instance.setPeriod(p);
@@ -308,136 +431,60 @@ class _DashboardShellState extends State<DashboardShell> {
       ),
     );
 
-    final content = DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFFF8FAFC), Color(0xFFF1F5F9)],
-        ),
-      ),
+    final content = ColoredBox(
+      color: ScoutTokens.light.bg,
       child: PageStorage(bucket: _pageBucket, child: widget.child),
     );
 
-    if (drawerMode) {
-      return Scaffold(
-        key: _scaffoldKey,
-        backgroundColor: AppTheme.bg,
-        drawer: widget.projectId == null
-            ? null
-            : Drawer(
-                backgroundColor: AppTheme.sidebar,
-                child: SafeArea(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _sidebarHeader(extended: true),
-                      if (_projectName != null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                          child: Text(
-                            _projectName!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                                color: AppTheme.onSidebar),
-                          ),
-                        ),
-                      Expanded(
-                        child: Column(
-                          children: [
-                            Expanded(
-                                child: SingleChildScrollView(
-                                    child: _sidebarNav(context,
-                                        extended: true, selected: selected))),
-                            _pinnedProjectNav(context,
-                                extended: true, selected: selected),
-                          ],
-                        ),
-                      ),
-                      _sidebarFooter(context, extended: true),
-                    ],
-                  ),
+    final sidebarColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sidebarHeader(extended: extended),
+        Expanded(
+          child: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  child: _sidebarNav(context, extended: extended, selected: selected),
                 ),
               ),
-        body: _mainColumn(context,
-            topBar: topBar, content: content, compact: compact),
+              _pinnedProjectNav(context, extended: extended, selected: selected),
+            ],
+          ),
+        ),
+        _sidebarFooter(context, extended: extended),
+      ],
+    );
+
+    if (compact) {
+      return Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: ScoutTokens.light.bg,
+        body: _mainColumn(
+          context,
+          topBar: topBar,
+          content: Padding(
+            padding: const EdgeInsets.only(bottom: 104),
+            child: content,
+          ),
+          compact: true,
+        ),
+        bottomNavigationBar: _bottomNav(context, selected: selected),
       );
     }
 
     return Scaffold(
-      backgroundColor: AppTheme.bg,
+      backgroundColor: ScoutTokens.light.bg,
       body: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            width: extended ? 232 : 76,
-            decoration: BoxDecoration(
-              color: AppTheme.sidebar,
-              border: const Border(
-                  right: BorderSide(color: AppTheme.sidebarBorder)),
-              boxShadow: [
-                BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.18),
-                    blurRadius: 16,
-                    offset: const Offset(2, 0))
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _sidebarHeader(extended: extended),
-                if (extended && _projectName != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: AppTheme.sidebarElevated,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppTheme.sidebarBorder),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.folder_outlined,
-                              size: 14, color: AppTheme.sidebarActive),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              _projectName!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 12,
-                                  color: AppTheme.onSidebar),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                Expanded(
-                  child: Column(
-                    children: [
-                      Expanded(
-                          child: SingleChildScrollView(
-                              child: _sidebarNav(context,
-                                  extended: extended, selected: selected))),
-                      _pinnedProjectNav(context,
-                          extended: extended, selected: selected),
-                    ],
-                  ),
-                ),
-                _sidebarFooter(context, extended: extended),
-              ],
+          _sidebarChrome(extended: extended, child: sidebarColumn),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(0, ScoutSpace.s16, ScoutSpace.s16, ScoutSpace.s16),
+              child: _mainColumn(context, topBar: topBar, content: content, compact: false),
             ),
           ),
-          Expanded(
-              child: _mainColumn(context,
-                  topBar: topBar, content: content, compact: compact)),
         ],
       ),
     );
@@ -630,83 +677,17 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-class _AdvancedToggle extends StatelessWidget {
-  const _AdvancedToggle(
-      {required this.extended,
-      required this.expanded,
-      required this.selected,
-      required this.onTap});
-
-  final bool extended;
-  final bool expanded;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = selected ? AppTheme.sidebarActive : AppTheme.onSidebarMuted;
-    final tile = Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        hoverColor: AppTheme.sidebarHover.withValues(alpha: 0.6),
-        child: Container(
-          margin:
-              EdgeInsets.symmetric(horizontal: extended ? 10 : 8, vertical: 2),
-          padding: EdgeInsets.symmetric(
-              horizontal: extended ? 12 : 0, vertical: 11),
-          decoration: BoxDecoration(
-            color: selected
-                ? AppTheme.sidebarActive.withValues(alpha: 0.14)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            border: selected
-                ? Border.all(color: AppTheme.sidebarActive.withValues(alpha: 0.35))
-                : null,
-          ),
-          child: Row(
-            mainAxisAlignment:
-                extended ? MainAxisAlignment.start : MainAxisAlignment.center,
-            children: [
-              Icon(expanded ? Icons.expand_less : Icons.layers_outlined,
-                  color: accent, size: 20),
-              if (extended) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                    child: Text('Advanced',
-                        style: TextStyle(
-                            color: accent,
-                            fontSize: 13,
-                            fontWeight:
-                                selected ? FontWeight.w600 : FontWeight.w500))),
-                Icon(expanded ? Icons.expand_less : Icons.expand_more,
-                    color: accent, size: 18),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-    return Semantics(
-      container: true,
-      button: true,
-      expanded: expanded,
-      label: 'Advanced',
-      onTap: onTap,
-      child: extended ? tile : Tooltip(message: 'Advanced', child: tile),
-    );
-  }
-}
-
 class _NavTile extends StatelessWidget {
-  const _NavTile(
-      {required this.icon,
-      required this.activeIcon,
-      required this.label,
-      required this.selected,
-      required this.extended,
-      required this.location,
-      required this.onTap});
+  const _NavTile({
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    required this.selected,
+    required this.extended,
+    required this.location,
+    required this.onTap,
+    this.badgeCount,
+  });
 
   final IconData icon;
   final IconData activeIcon;
@@ -715,53 +696,67 @@ class _NavTile extends StatelessWidget {
   final bool extended;
   final String location;
   final VoidCallback onTap;
+  final int? badgeCount;
 
   @override
   Widget build(BuildContext context) {
-    final accent = selected ? AppTheme.sidebarActive : AppTheme.onSidebarMuted;
-    return Link(
-      uri: Uri.parse(location),
-      builder: (context, _) => Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          hoverColor: AppTheme.sidebarHover.withValues(alpha: 0.6),
-          child: Container(
-            margin: EdgeInsets.symmetric(
-                horizontal: extended ? 10 : 8, vertical: 2),
-            padding: EdgeInsets.symmetric(
-                horizontal: extended ? 12 : 0, vertical: 11),
-            decoration: BoxDecoration(
-              color: selected
-                  ? AppTheme.sidebarActive.withValues(alpha: 0.14)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-              border: selected
-                  ? Border.all(
-                      color: AppTheme.sidebarActive.withValues(alpha: 0.35))
-                  : null,
-            ),
-            child: Row(
-              mainAxisAlignment:
-                  extended ? MainAxisAlignment.start : MainAxisAlignment.center,
-              children: [
-                Icon(selected ? activeIcon : icon, color: accent, size: 20),
-                if (extended) ...[
-                  const SizedBox(width: 12),
-                  Expanded(
-                      child: Text(label,
-                          style: TextStyle(
-                              color: accent,
-                              fontSize: 13,
-                              fontWeight: selected
-                                  ? FontWeight.w600
-                                  : FontWeight.w500))),
-                ],
-              ],
+    const t = ScoutTokens.light;
+    final accent = selected ? t.blueInk : t.muted;
+    final tile = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(ScoutRadii.r16),
+        hoverColor: t.soft,
+        child: Tooltip(
+          message: extended ? '' : label,
+          child: Semantics(
+            label: label,
+            selected: selected,
+            button: true,
+            child: Container(
+              height: extended ? 48 : 48,
+              margin: EdgeInsets.symmetric(
+                horizontal: extended ? ScoutSpace.s16 : ScoutSpace.s12,
+                vertical: 2,
+              ),
+              padding: EdgeInsets.symmetric(horizontal: extended ? ScoutSpace.s16 : 0),
+              decoration: BoxDecoration(
+                color: selected ? t.blueTint : Colors.transparent,
+                borderRadius: BorderRadius.circular(ScoutRadii.r16),
+              ),
+              child: extended
+                  ? Row(
+                      children: [
+                        Icon(selected ? activeIcon : icon, color: accent, size: 20),
+                        const SizedBox(width: ScoutSpace.s12),
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: ScoutType.body(color: accent).copyWith(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        if (badgeCount != null && badgeCount! > 0) CountBadge(count: badgeCount!),
+                      ],
+                    )
+                  : Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Icon(selected ? activeIcon : icon, color: accent, size: 22),
+                        if (badgeCount != null && badgeCount! > 0)
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: CountBadge(count: badgeCount!),
+                          ),
+                      ],
+                    ),
             ),
           ),
         ),
       ),
     );
+
+    return Link(uri: Uri.parse(location), builder: (context, _) => tile);
   }
 }

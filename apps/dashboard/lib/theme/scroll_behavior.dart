@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import 'app_theme.dart';
-
 /// Light viewport on web — no default grey overscroll / html bleed-through.
 class ScoutScrollBehavior extends MaterialScrollBehavior {
   const ScoutScrollBehavior();
@@ -21,16 +19,20 @@ class ScoutScrollBehavior extends MaterialScrollBehavior {
 }
 
 extension ScoutTheme on ThemeData {
-  ThemeData withScoutDefaults() => copyWith(
-        canvasColor: AppTheme.bg,
-        scaffoldBackgroundColor: AppTheme.bg,
-        colorScheme: colorScheme.copyWith(
-          surface: AppTheme.panel,
-          surfaceContainerHighest: AppTheme.panel,
-          surfaceContainerHigh: AppTheme.panel,
-          surfaceContainer: AppTheme.panel,
-          surfaceContainerLow: AppTheme.bg,
-          surfaceContainerLowest: AppTheme.bg,
-        ),
-      );
+  /// Keeps canvas/scaffold aligned with the active color scheme (light or dark).
+  ThemeData withScoutDefaults() {
+    final surface = colorScheme.surface;
+    final low = colorScheme.surfaceContainerLow;
+    return copyWith(
+      canvasColor: scaffoldBackgroundColor,
+      colorScheme: colorScheme.copyWith(
+        surface: surface,
+        surfaceContainerHighest: surface,
+        surfaceContainerHigh: surface,
+        surfaceContainer: surface,
+        surfaceContainerLow: low,
+        surfaceContainerLowest: low,
+      ),
+    );
+  }
 }

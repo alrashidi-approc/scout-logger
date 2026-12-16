@@ -161,6 +161,6 @@ Color chartTypeColor(String type) => switch (type.toLowerCase()) {
       'error' || 'crash' => AppTheme.error,
       'network' => AppTheme.warning,
       'session' => AppTheme.info,
-      'log' || 'span' => AppTheme.accentPurple,
+      'log' || 'span' => AppTheme.primary,
       _ => AppTheme.primary,
     };

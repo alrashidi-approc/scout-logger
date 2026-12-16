@@ -62,117 +62,144 @@ class AnalyticsStore {
   Future<Map<String, dynamic>> funnel(String projectId, List<String> steps, {int days = 30, TimeWindow? window}) async {
     if (steps.isEmpty) return {'steps': [], 'totalSessions': 0};
 
-    final conn = await db.connect();
-    final w = window ?? TimeWindow.lastDays(days);
-    final rows = await conn.execute(
-      Sql.named('''
-        SELECT session_id, payload->'screenTrail' AS trail
-        FROM (
-          SELECT DISTINCT ON (session_id) session_id, $_payload AS payload
-          FROM events
-          WHERE project_id = @pid
-            AND $sqlHideSessionHeartbeat
-            AND session_id IS NOT NULL
-            AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
-            AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
-            AND jsonb_typeof($_payload->'screenTrail') = 'array'
-            AND jsonb_array_length($_payload->'screenTrail') > 0
-          ORDER BY session_id, jsonb_array_length($_payload->'screenTrail') DESC, occurred_at DESC
-        ) t
-      '''),
-      parameters: {'pid': projectId, ...timeParams(w)},
-    );
-
-    final trails = <List<String>>[];
-    for (final r in rows) {
-      final routes = _routesFromTrail(_jsonField(r[1]));
-      if (routes.isNotEmpty) trails.add(routes);
-    }
-
-    final total = trails.length;
-    final stepCounts = List.generate(steps.length, (i) => 0);
-    for (final routes in trails) {
-      for (var i = 0; i < steps.length; i++) {
-        if (_reachedStep(routes, steps, i)) stepCounts[i]++;
+    return db.timed('5s', (conn) async {
+      final w = window ?? TimeWindow.lastDays(days);
+      // Prefer stored app_sessions.route_trail (migration 066); fall back to event trails.
+      Result rows;
+      try {
+        rows = await conn.execute(
+          Sql.named('''
+            SELECT session_id, route_trail
+            FROM app_sessions
+            WHERE project_id = @pid
+              AND route_trail IS NOT NULL
+              AND cardinality(route_trail) > 0
+              AND (@since::timestamptz IS NULL OR started_at >= @since::timestamptz)
+              AND (@until::timestamptz IS NULL OR started_at < @until::timestamptz)
+            ORDER BY started_at DESC
+            LIMIT 50000
+          '''),
+          parameters: {'pid': projectId, ...timeParams(w)},
+        );
+      } catch (_) {
+        rows = await conn.execute(
+          Sql.named('''
+            SELECT session_id, payload->'screenTrail' AS trail
+            FROM (
+              SELECT DISTINCT ON (session_id) session_id, $_payload AS payload
+              FROM events
+              WHERE project_id = @pid
+                AND $sqlHideSessionHeartbeat
+                AND session_id IS NOT NULL
+                AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
+                AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
+                AND jsonb_typeof($_payload->'screenTrail') = 'array'
+                AND jsonb_array_length($_payload->'screenTrail') > 0
+              ORDER BY session_id, jsonb_array_length($_payload->'screenTrail') DESC, occurred_at DESC
+              LIMIT 50000
+            ) t
+          '''),
+          parameters: {'pid': projectId, ...timeParams(w)},
+        );
       }
-    }
 
-    final base = stepCounts.isEmpty ? 0 : stepCounts.first;
-    return {
-      'days': w.approximateDays,
-      'totalSessions': total,
-      'steps': [
-        for (var i = 0; i < steps.length; i++)
-          {
-            'route': steps[i],
-            'sessions': stepCounts[i],
-            'conversionPct': base == 0 ? 0.0 : (stepCounts[i] / base * 100),
-            'dropOffPct': i == 0 || stepCounts[i - 1] == 0
-                ? 0.0
-                : ((stepCounts[i - 1] - stepCounts[i]) / stepCounts[i - 1] * 100),
-          },
-      ],
-    };
+      final trails = <List<String>>[];
+      for (final r in rows) {
+        final raw = r[1];
+        if (raw is List) {
+          final routes = [for (final e in raw) e.toString()].where((s) => s.isNotEmpty).toList();
+          if (routes.isNotEmpty) trails.add(routes);
+        } else {
+          final routes = _routesFromTrail(_jsonField(raw));
+          if (routes.isNotEmpty) trails.add(routes);
+        }
+      }
+
+      final total = trails.length;
+      final stepCounts = List.generate(steps.length, (i) => 0);
+      for (final routes in trails) {
+        for (var i = 0; i < steps.length; i++) {
+          if (_reachedStep(routes, steps, i)) stepCounts[i]++;
+        }
+      }
+
+      final base = stepCounts.isEmpty ? 0 : stepCounts.first;
+      return {
+        'days': w.approximateDays,
+        'totalSessions': total,
+        'steps': [
+          for (var i = 0; i < steps.length; i++)
+            {
+              'route': steps[i],
+              'sessions': stepCounts[i],
+              'conversionPct': base == 0 ? 0.0 : (stepCounts[i] / base * 100),
+              'dropOffPct': i == 0 || stepCounts[i - 1] == 0
+                  ? 0.0
+                  : ((stepCounts[i - 1] - stepCounts[i]) / stepCounts[i - 1] * 100),
+            },
+        ],
+      };
+    });
   }
 
   Future<Map<String, dynamic>> retention(String projectId, {int weeks = 8}) async {
-    final conn = await db.connect();
-    final since = utcTimestampDaysAgo(weeks * 7);
-    final rows = await conn.execute(
-      Sql.named('''
-        WITH         cohorts AS (
-          SELECT user_id, date_trunc('week', first_seen_at AT TIME ZONE 'utc')::date AS cohort_week
-          FROM user_first_seen
-          WHERE project_id = @pid
-            AND first_seen_at >= @since::timestamptz
-            AND EXISTS (
-              SELECT 1 FROM events e
-              WHERE e.project_id = @pid AND e.user_id = user_first_seen.user_id
-                AND ${identifiedUserSql(alias: 'e')}
-              LIMIT 1
-            )
-        ),
-        activity AS (
-          SELECT user_id, date_trunc('week', occurred_at AT TIME ZONE 'utc')::date AS active_week
-          FROM events
-          WHERE project_id = @pid AND $sqlHideSessionHeartbeat AND ${identifiedUserSql()}
-          GROUP BY user_id, active_week
-        )
-        SELECT
-          c.cohort_week,
-          ((a.active_week - c.cohort_week) / 7)::int AS period,
-          COUNT(DISTINCT c.user_id)::int AS users
-        FROM cohorts c
-        JOIN activity a ON a.user_id = c.user_id AND a.active_week >= c.cohort_week
-        GROUP BY c.cohort_week, period
-        ORDER BY c.cohort_week, period
-      '''),
-      parameters: {'pid': projectId, 'since': since},
-    );
-
-    final cohortSizes = <String, int>{};
-    final cells = <Map<String, dynamic>>[];
-    for (final r in rows) {
-      final week = (r[0] as DateTime).toIso8601String().substring(0, 10);
-      final period = r[1] as int;
-      final users = r[2] as int;
-      if (period == 0) cohortSizes[week] = users;
-      cells.add({'cohortWeek': week, 'period': period, 'users': users});
+    if (weeks > 12) {
+      throw const FormatException('period too large for retention — pick ≤ 12 weeks');
     }
+    return db.timed('5s', (conn) async {
+      final since = utcTimestampDaysAgo(weeks * 7);
+      final sinceDate = DateTime.tryParse(since)?.toUtc() ?? DateTime.now().toUtc().subtract(Duration(days: weeks * 7));
+      final rows = await conn.execute(
+        Sql.named('''
+          WITH cohorts AS (
+            SELECT user_id, date_trunc('week', first_seen_at AT TIME ZONE 'utc')::date AS cohort_week
+            FROM user_first_seen
+            WHERE project_id = @pid
+              AND first_seen_at >= @since::timestamptz
+          ),
+          activity AS (
+            SELECT user_id, date_trunc('week', date::timestamptz AT TIME ZONE 'utc')::date AS active_week
+            FROM user_daily_stats
+            WHERE project_id = @pid
+              AND date >= @sinceDate::date
+            GROUP BY user_id, active_week
+          )
+          SELECT
+            c.cohort_week,
+            ((a.active_week - c.cohort_week) / 7)::int AS period,
+            COUNT(DISTINCT c.user_id)::int AS users
+          FROM cohorts c
+          JOIN activity a ON a.user_id = c.user_id AND a.active_week >= c.cohort_week
+          GROUP BY c.cohort_week, period
+          ORDER BY c.cohort_week, period
+        '''),
+        parameters: {'pid': projectId, 'since': since, 'sinceDate': sinceDate},
+      );
 
-    for (final c in cells) {
-      final size = cohortSizes[c['cohortWeek'] as String] ?? 0;
-      c['retentionPct'] = size == 0 ? 0.0 : (c['users'] as int) / size * 100;
-    }
+      final cohortSizes = <String, int>{};
+      final cells = <Map<String, dynamic>>[];
+      for (final r in rows) {
+        final week = (r[0] as DateTime).toIso8601String().substring(0, 10);
+        final period = r[1] as int;
+        final users = r[2] as int;
+        if (period == 0) cohortSizes[week] = users;
+        cells.add({'cohortWeek': week, 'period': period, 'users': users});
+      }
 
-    return {
-      'weeks': weeks,
-      'cohorts': cohortSizes.entries
-          .map((e) => {'cohortWeek': e.key, 'size': e.value})
-          .toList()
-        ..sort((a, b) => (a['cohortWeek'] as String).compareTo(b['cohortWeek'] as String)),
-      'cells': cells,
-    };
+      for (final c in cells) {
+        final size = cohortSizes[c['cohortWeek'] as String] ?? 0;
+        c['retentionPct'] = size == 0 ? 0.0 : (c['users'] as int) / size * 100;
+      }
+
+      return {
+        'weeks': weeks,
+        'cohorts': cohortSizes.entries
+            .map((e) => {'cohortWeek': e.key, 'size': e.value})
+            .toList()
+          ..sort((a, b) => (a['cohortWeek'] as String).compareTo(b['cohortWeek'] as String)),
+        'cells': cells,
+      };
+    });
   }
 
   Future<List<Map<String, dynamic>>> releaseComparison(String projectId, {int days = 30, TimeWindow? window}) async {
@@ -784,9 +811,59 @@ class AnalyticsStore {
     );
     final sess = sessions.first;
 
-    final openIssues = await conn.execute(
+    final openIssuesAllTime = await conn.execute(
       Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND status = 'open'${hideNoise ? ' AND $sqlSignalIssue' : ''}"),
       parameters: {'pid': projectId},
+    );
+    final openIssuesInPeriod = await conn.execute(
+      Sql.named('''
+        SELECT COUNT(*)::int FROM issues
+        WHERE project_id = @pid AND status = 'open'
+          ${hideNoise ? ' AND $sqlSignalIssue' : ''}
+          AND (@since::timestamptz IS NULL OR last_seen_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR last_seen_at < @until::timestamptz)
+      '''),
+      parameters: {'pid': projectId, ...timeParams(w)},
+    );
+    final newIssuesInPeriod = await conn.execute(
+      Sql.named('''
+        SELECT COUNT(*)::int FROM issues
+        WHERE project_id = @pid
+          ${hideNoise ? ' AND $sqlSignalIssue' : ''}
+          AND (@since::timestamptz IS NULL OR first_seen_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR first_seen_at < @until::timestamptz)
+      '''),
+      parameters: {'pid': projectId, ...timeParams(w)},
+    );
+    final newIssuesPrev = await conn.execute(
+      Sql.named('''
+        SELECT COUNT(*)::int FROM issues
+        WHERE project_id = @pid
+          ${hideNoise ? ' AND $sqlSignalIssue' : ''}
+          AND (@since::timestamptz IS NULL OR first_seen_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR first_seen_at < @until::timestamptz)
+      '''),
+      parameters: {'pid': projectId, ...timeParams(prev)},
+    );
+    final usersAffected = await conn.execute(
+      Sql.named('''
+        SELECT COUNT(DISTINCT user_id)::int
+        FROM user_daily_stats
+        WHERE project_id = @pid AND error_count > 0
+          AND (@fromDate::date IS NULL OR date >= @fromDate::date)
+          AND (@untilDate::date IS NULL OR date < @untilDate::date)
+      '''),
+      parameters: {'pid': projectId, ...dateParams(w)},
+    );
+    final usersAffectedPrev = await conn.execute(
+      Sql.named('''
+        SELECT COUNT(DISTINCT user_id)::int
+        FROM user_daily_stats
+        WHERE project_id = @pid AND error_count > 0
+          AND (@fromDate::date IS NULL OR date >= @fromDate::date)
+          AND (@untilDate::date IS NULL OR date < @untilDate::date)
+      '''),
+      parameters: {'pid': projectId, ...dateParams(prev)},
     );
     final knownIssues = await conn.execute(
       Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND ($sqlKnownIssue)"),
@@ -882,6 +959,22 @@ class AnalyticsStore {
     final crashes = n(cur[2]);
     // Rollup path: approximate crash-free from crash events vs sessions (not distinct crash sessions).
     final crashed = useRollups ? crashes.clamp(0, totalSessions) : crashedSessions;
+    final crashFree = totalSessions == 0 ? 100.0 : ((totalSessions - crashed) / totalSessions * 100);
+    final errorRate = events == 0 ? 0.0 : (errors / events * 100);
+    final prevEvents = n(prevM[0]);
+    final prevErrors = n(prevM[1]);
+    final prevCrashes = n(prevM[2]);
+    final prevSessionsCount = n(prevM[8]);
+    final prevCrashed = useRollups ? prevCrashes.clamp(0, prevSessionsCount) : prevCrashes.clamp(0, prevSessionsCount);
+    final prevCrashFree = prevSessionsCount == 0 ? 100.0 : ((prevSessionsCount - prevCrashed) / prevSessionsCount * 100);
+    final prevErrorRate = prevEvents == 0 ? 0.0 : (prevErrors / prevEvents * 100);
+    final completed = n(totalSessions);
+    final prevCompleted = prevSessionsCount;
+    final usersAff = n(usersAffected.first[0]);
+    final usersAffPrev = n(usersAffectedPrev.first[0]);
+    final newIssues = n(newIssuesInPeriod.first[0]);
+    final newIssuesPrevious = n(newIssuesPrev.first[0]);
+    final hasPrev = prevEvents > 0 || prevCompleted > 0 || usersAffPrev > 0 || newIssuesPrevious > 0;
 
     return {
       'days': period,
@@ -894,18 +987,29 @@ class AnalyticsStore {
       'logs': n(cur[6]),
       'uniqueUsers': n(cur[7]),
       'uniqueSessions': n(cur[8]),
-      'completedSessions': n(totalSessions),
+      'completedSessions': completed,
       'avgSessionDurationMs': sess[1] == null ? null : n(sess[1]),
-      'openIssues': n(openIssues.first[0]),
+      'openIssues': n(openIssuesInPeriod.first[0]),
+      'openIssuesInPeriod': n(openIssuesInPeriod.first[0]),
+      'openIssuesAllTime': n(openIssuesAllTime.first[0]),
+      'usersAffectedByErrors': usersAff,
+      'newIssues': newIssues,
       'knownIssues': n(knownIssues.first[0]),
       'networkLogScope': networkLogScope,
-      'crashFreeRatePct': totalSessions == 0 ? 100.0 : ((totalSessions - crashed) / totalSessions * 100),
-      'errorRatePct': events == 0 ? 0.0 : (errors / events * 100),
+      'crashFreeRatePct': crashFree,
+      'errorRatePct': errorRate,
       'deltas': {
-        'events': delta(n(cur[0]), n(prevM[0])),
-        'errors': delta(n(cur[1]), n(prevM[1])),
-        'crashes': delta(n(cur[2]), n(prevM[2])),
+        'events': delta(n(cur[0]), prevEvents),
+        'errors': delta(n(cur[1]), prevErrors),
+        'crashes': delta(crashes, prevCrashes),
         'uniqueUsers': delta(n(cur[7]), n(prevM[7])),
+        if (hasPrev) ...{
+          'crashFreeRatePct': crashFree - prevCrashFree,
+          'errorRatePct': errorRate - prevErrorRate,
+          'completedSessions': delta(completed, prevCompleted),
+          'usersAffectedByErrors': delta(usersAff, usersAffPrev),
+          'newIssues': delta(newIssues, newIssuesPrevious),
+        },
       },
       'byType': byType.map((r) => {'type': r[0], 'count': r[1]}).toList(),
       'byPlatform': byPlatform.map((r) => {'platform': r[0], 'count': r[1]}).toList(),
@@ -2256,6 +2360,8 @@ class AnalyticsStore {
   }
 }
 
+/// Approximate p95 from coarse latency buckets (upper-bound with linear interpolation).
+/// Returns milliseconds; callers should label as estimate (`p95 ≈`).
 int _routeHistogramP95({
   required int lt100,
   required int lt300,
@@ -2263,13 +2369,25 @@ int _routeHistogramP95({
   required int lt3000,
   required int gte3000,
 }) {
-  final total = lt100 + lt300 + lt1000 + lt3000 + gte3000;
+  final buckets = [
+    (lt100, 0, 100),
+    (lt300, 100, 300),
+    (lt1000, 300, 1000),
+    (lt3000, 1000, 3000),
+    (gte3000, 3000, 10000),
+  ];
+  final total = buckets.fold<int>(0, (a, b) => a + b.$1);
   if (total <= 0) return 0;
-  final need = (total * 0.95).ceil();
-  var seen = 0;
-  for (final bucket in [(lt100, 100), (lt300, 300), (lt1000, 1000), (lt3000, 3000), (gte3000, 5000)]) {
-    seen += bucket.$1;
-    if (seen >= need) return bucket.$2;
+  final need = total * 0.95;
+  var seen = 0.0;
+  for (final b in buckets) {
+    final next = seen + b.$1;
+    if (next >= need) {
+      final inBucket = need - seen;
+      final frac = b.$1 == 0 ? 1.0 : (inBucket / b.$1).clamp(0.0, 1.0);
+      return (b.$2 + (b.$3 - b.$2) * frac).round();
+    }
+    seen = next;
   }
-  return 5000;
+  return 10000; // open-ended top bucket → "> 10s" in UI
 }

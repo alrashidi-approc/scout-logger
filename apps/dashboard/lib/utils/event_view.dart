@@ -2,9 +2,11 @@ import 'dart:convert';
 
 import 'package:scout_models/scout_models.dart';
 
+import 'display_safe.dart';
 import 'geo_source.dart';
 import 'id_mask.dart';
 import 'product_readable.dart';
+import 'user_identity.dart';
 
 Map<String, dynamic> asMap(dynamic v) => v is Map ? Map<String, dynamic>.from(v) : {};
 
@@ -72,11 +74,18 @@ class EventView {
   String get level => str(payload['level']) ?? (type == 'log' ? 'info' : type);
   String get category => str(payload['category']) ?? (type == 'network' ? 'network' : type == 'crash' ? 'crashing' : '');
   String get message {
+    String raw;
     if (network.isNotEmpty) {
       final title = str(networkReadable['title']);
-      if (title != null) return title;
+      if (title != null) {
+        raw = title;
+      } else {
+        raw = str(payload['message']) ?? str(asMap(payload['overview'])['title']) ?? str(event['message']) ?? type;
+      }
+    } else {
+      raw = str(payload['message']) ?? str(asMap(payload['overview'])['title']) ?? str(event['message']) ?? type;
     }
-    return str(payload['message']) ?? str(asMap(payload['overview'])['title']) ?? str(event['message']) ?? type;
+    return safeText(raw, maxLen: 120);
   }
   String get stack => str(payload['stack']) ?? str(payload['stackTrace']) ?? str(payload['stacktrace']) ?? '';
   String get release {
@@ -138,6 +147,7 @@ class EventView {
     return b.isEmpty ? null : b;
   }
   String get userId => str(user['id']) ?? str(user['userId']) ?? str(event['userId']) ?? '—';
+  String get userIdMasked => userId == '—' ? '—' : shortUserId(userId);
   String get userEmail => str(user['email']) ?? userEmailFromPayload(payload) ?? '—';
   String get installId => str(event['installId']) ?? installIdFromPayload(payload) ?? '—';
   bool get isGuestUser => isGuestAppUser(userId: userId == '—' ? null : userId, installId: installId == '—' ? null : installId);
@@ -255,7 +265,7 @@ class EventView {
       ];
 
   List<DetailField> userFields() => [
-        DetailField('User ID', userId, mono: true, highlight: true),
+        DetailField('User ID', userIdMasked, mono: true, highlight: true),
         if (userEmail != '—') DetailField('Email', userEmail, highlight: true),
         if (installId != '—') DetailField('Install ID', installId, mono: true),
         if (isGuestUser) DetailField('Account', 'Guest (device id)', highlight: true),
@@ -272,7 +282,7 @@ class EventView {
       payload['summary'] is Map ? Map<String, dynamic>.from(payload['summary'] as Map) : {};
 
   List<DetailField> screenFields() => [
-        DetailField('Current screen', route == '—' ? route : maskIdentifiers(route), highlight: true),
+        DetailField('Current screen', route == '—' ? route : safeText(route), highlight: true),
         if (screen['currentScreenMs'] != null) DetailField('Time on screen', '${screen['currentScreenMs']} ms'),
         DetailField('Level', level.toUpperCase(), highlight: true),
         if (category.isNotEmpty) DetailField('Category', category, highlight: true),
@@ -307,7 +317,7 @@ class EventView {
     final responseText = _networkResponseText();
     return [
       if (method.isNotEmpty) DetailField('Method', method, highlight: true),
-      if (url.isNotEmpty) DetailField('URL / path', maskIdentifiers(url), mono: true, highlight: true),
+      if (url.isNotEmpty) DetailField('URL / path', safeText(url), mono: true, highlight: true),
       if (statusCode.isNotEmpty) DetailField('Status code', statusCode, highlight: true),
       if (!hasResponse && type == 'network') DetailField('Response', 'No response received', highlight: true),
       if (network['errorType'] != null) DetailField('Error type', str(network['errorType'])!, highlight: true),
@@ -317,7 +327,7 @@ class EventView {
       if (network['slow'] == true)
         DetailField('Slow request', 'Yes (≥ ${network['slowThresholdMs'] ?? '—'} ms)', highlight: true),
       if (network['traceId'] != null) DetailField('Trace ID', str(network['traceId'])!, mono: true),
-      if (network['curl'] != null) DetailField('cURL', maskIdentifiers(str(network['curl'])!), mono: true),
+      if (network['curl'] != null) DetailField('cURL', safeText(str(network['curl'])!), mono: true),
     ];
   }
 
@@ -355,7 +365,7 @@ class EventView {
       DetailField('Issue title', str(i['title']) ?? '—', highlight: true),
       DetailField('Status', str(i['status']) ?? '—'),
       DetailField('Events in group', str(i['eventCount']) ?? '—'),
-      DetailField('Fingerprint', str(i['fingerprint']) ?? '—', mono: true),
+      DetailField('Issue group', str(i['fingerprint']) ?? '—', mono: true),
       DetailField('First seen', str(i['firstSeenAt']) ?? '—'),
       DetailField('Last seen', str(i['lastSeenAt']) ?? '—'),
     ];

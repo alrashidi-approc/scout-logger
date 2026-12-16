@@ -185,7 +185,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
         _writeCache();
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     }
   }
 

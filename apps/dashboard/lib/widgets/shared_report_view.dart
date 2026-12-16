@@ -8,7 +8,7 @@ import '../widgets/panel.dart';
 import '../widgets/stat_card.dart';
 
 const _series = [
-  AppTheme.accentPurple,
+  AppTheme.primary,
   AppTheme.error,
   AppTheme.success,
   AppTheme.warning
@@ -132,7 +132,7 @@ class SharedReportView extends StatelessWidget {
                 StatCard(
                     label: k.label,
                     value: k.value,
-                    color: AppTheme.accentPurple,
+                    color: AppTheme.primary,
                     delta: k.deltaPct,
                     deltaGoodWhenDown: true),
             ],
@@ -177,7 +177,7 @@ class SharedReportView extends StatelessWidget {
                             child: Text(row.cells[i],
                                 style: const TextStyle(
                                     fontSize: 12,
-                                    color: AppTheme.accentPurple,
+                                    color: AppTheme.primary,
                                     decoration: TextDecoration.underline)),
                           )
                         : Text(row.cells[i],

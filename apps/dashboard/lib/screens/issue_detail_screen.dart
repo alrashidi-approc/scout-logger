@@ -6,8 +6,11 @@ import '../services/dashboard_log_service.dart';
 import '../services/api_client.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
+import '../theme/scout_typography.dart';
 import '../widgets/event_card.dart';
 import '../widgets/level_badge.dart';
+import '../utils/display_safe.dart';
 import '../utils/id_mask.dart';
 import '../utils/issue_view.dart';
 import '../utils/labels.dart';
@@ -15,6 +18,7 @@ import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/share_link.dart';
 import '../widgets/notify_team_sheet.dart';
+import '../widgets/panel.dart';
 import '../widgets/similar_issues_panel.dart';
 import '../widgets/smart_summary_card.dart';
 import '../utils/screen_load.dart';
@@ -22,6 +26,9 @@ import '../utils/smart_issue_summary.dart';
 import '../utils/user_identity.dart';
 import '../widgets/affected_users_panel.dart';
 import '../widgets/page_header.dart';
+import '../widgets/ui/scout_button.dart';
+import '../widgets/ui/scout_chip.dart';
+import '../widgets/ui/severity_badge.dart';
 
 class IssueDetailScreen extends StatefulWidget {
   const IssueDetailScreen({super.key, required this.projectId, required this.issueId, this.shareUrl})
@@ -179,7 +186,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _updating = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
     }
   }
@@ -204,7 +211,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _updating = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
     }
   }
@@ -221,7 +228,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _updating = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
     }
   }
@@ -243,7 +250,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _addingNote = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
     }
   }
@@ -287,103 +294,110 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
           TextButton.icon(
             onPressed: () => popOrGo(context, '/p/${widget.projectId}/issues'),
             icon: const Icon(Icons.arrow_back, size: 18),
-            label: const Text('Back'),
+            label: const Text('← Issues'),
           ),
-        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          LevelBadge(type: issue['type'] as String? ?? 'error'),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(maskUrlOrPath(issue['title'] as String? ?? 'Issue'), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-              const SizedBox(height: 8),
-              Text(
-                '${issue['eventCount']} events · ${issue['affectedUsers'] ?? 0} logged-in · ${issue['status']}',
-                style: const TextStyle(color: AppTheme.muted),
+        DashboardPanel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: ScoutSpace.s8,
+                runSpacing: ScoutSpace.s8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  LevelBadge(type: issue['type'] as String? ?? 'error'),
+                  if (parseScoutSeverity(issue['severity']?.toString() ?? issue['level']?.toString()) != null)
+                    SeverityBadge(severity: parseScoutSeverity(issue['severity']?.toString() ?? issue['level']?.toString())!),
+                  ScoutChip(label: status),
+                ],
               ),
-              if (first != null && last != null)
-                Text(
-                  'First ${DateFormat.yMMMd().format(first)} · Last ${DateFormat.yMMMd().add_jm().format(last)}',
-                  style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+              const SizedBox(height: ScoutSpace.s16),
+              Text(
+                safeText(issue['title'] as String? ?? 'Issue', maxLen: 120),
+                style: ScoutType.detailH1(
+                  color: ScoutTokens.light.ink,
+                  size: isCompact(context) ? 28 : 36,
+                  height: isCompact(context) ? 34 : 44,
                 ),
-            ]),
-          ),
-          if (!shared)
-            PopupMenuButton<String>(
-              tooltip: 'More',
-              icon: const Icon(Icons.more_horiz),
-              onSelected: (value) {
-                switch (value) {
-                  case 'share':
-                    _share();
-                  case 'notify':
-                    showNotifyTeamSheet(
-                      context,
-                      projectId: widget.projectId,
-                      resourceType: 'issue',
-                      resourceId: widget.issueId,
-                    );
-                }
-              },
-              itemBuilder: (context) => [
-                PopupMenuItem(
-                  value: 'share',
-                  enabled: !_sharing,
-                  child: Row(children: [
-                    _sharing
-                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.link, size: 18),
-                    const SizedBox(width: 12),
-                    Text(_sharing ? 'Sharing…' : 'Share link'),
-                  ]),
-                ),
-                const PopupMenuItem(
-                  value: 'notify',
-                  child: Row(children: [
-                    Icon(Icons.campaign_outlined, size: 18),
-                    SizedBox(width: 12),
-                    Text('Notify team'),
-                  ]),
+              ),
+              const SizedBox(height: ScoutSpace.s8),
+              Text(
+                [
+                  if (first != null) 'First seen ${DateFormat.yMMMd().format(first)}',
+                  if (last != null) 'Last ${DateFormat.yMMMd().add_jm().format(last)}',
+                  '${issue['affectedUsers'] ?? 0} people',
+                  '${issue['eventCount']} events',
+                ].join(' · '),
+                style: ScoutType.uiLabel(color: ScoutTokens.light.muted).copyWith(fontWeight: FontWeight.w500),
+              ),
+              if (!shared) ...[
+                const SizedBox(height: ScoutSpace.s16),
+                Wrap(
+                  spacing: ScoutSpace.s8,
+                  runSpacing: ScoutSpace.s8,
+                  children: [
+                    if (status == 'open') ...[
+                      ScoutButton(
+                        label: 'Mark resolved',
+                        icon: Icons.check_circle_outline_rounded,
+                        onPressed: _updating ? null : () => _setStatus('resolved'),
+                      ),
+                      ScoutButton(
+                        label: 'Mute',
+                        variant: ScoutButtonVariant.secondary,
+                        icon: Icons.notifications_off_outlined,
+                        onPressed: _updating ? null : () => _setStatus('ignored'),
+                      ),
+                      ScoutButton(
+                        label: 'Not an issue',
+                        variant: ScoutButtonVariant.ghostLink,
+                        onPressed: _updating ? null : _markAsExpected,
+                      ),
+                    ] else if (status == 'resolved')
+                      ScoutButton(
+                        label: 'Reopen',
+                        variant: ScoutButtonVariant.secondary,
+                        icon: Icons.replay_rounded,
+                        onPressed: _updating ? null : () => _setStatus('open'),
+                      )
+                    else if (status == 'ignored')
+                      ScoutButton(
+                        label: 'Unmute',
+                        variant: ScoutButtonVariant.secondary,
+                        icon: Icons.notifications_active_outlined,
+                        onPressed: _updating ? null : () => _setStatus('open'),
+                      ),
+                    PopupMenuButton<String>(
+                      tooltip: 'More',
+                      onSelected: (value) {
+                        switch (value) {
+                          case 'share':
+                            _share();
+                          case 'notify':
+                            showNotifyTeamSheet(
+                              context,
+                              projectId: widget.projectId,
+                              resourceType: 'issue',
+                              resourceId: widget.issueId,
+                            );
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        PopupMenuItem(
+                          value: 'share',
+                          enabled: !_sharing,
+                          child: Text(_sharing ? 'Sharing…' : 'Share link'),
+                        ),
+                        const PopupMenuItem(value: 'notify', child: Text('Notify team')),
+                      ],
+                    ),
+                  ],
                 ),
               ],
-            ),
-          IconButton(onPressed: shared ? null : _load, icon: const Icon(Icons.refresh)),
-        ]),
-        if (!shared) ...[
-          const SizedBox(height: 8),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            if (status == 'open') ...[
-              FilledButton.icon(
-                onPressed: _updating ? null : () => _setStatus('resolved'),
-                icon: _updating
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.check_circle_outline, size: 18),
-                label: const Text('Resolve'),
-              ),
-              OutlinedButton.icon(
-                onPressed: _updating ? null : () => _setStatus('ignored'),
-                icon: const Icon(Icons.notifications_off_outlined, size: 18),
-                label: const Text('Mute'),
-              ),
-              OutlinedButton.icon(
-                onPressed: _updating ? null : _markAsExpected,
-                icon: const Icon(Icons.check_circle_outline, size: 18),
-                label: const Text('Not an issue'),
-              ),
-            ] else if (status == 'resolved')
-              OutlinedButton.icon(
-                onPressed: _updating ? null : () => _setStatus('open'),
-                icon: const Icon(Icons.replay, size: 18),
-                label: const Text('Reopen'),
-              )
-            else if (status == 'ignored')
-              OutlinedButton.icon(
-                onPressed: _updating ? null : () => _setStatus('open'),
-                icon: const Icon(Icons.notifications_active_outlined, size: 18),
-                label: const Text('Unmute'),
-              ),
-          ]),
-        ],
-        const SizedBox(height: 24),
+            ],
+          ),
+        ),
+        const SizedBox(height: ScoutSpace.s24),
         _whatHappened(issue, events),
         if (issue['networkBreakdown'] is Map &&
             _breakdownHasRows(Map<String, dynamic>.from(issue['networkBreakdown'] as Map))) ...[
@@ -496,12 +510,13 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('What happened', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
           const SizedBox(height: 12),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            _statChip('Events', '${issue['eventCount']}', Icons.repeat),
-            _statChip(Labels.usersAffected.label, '${issue['affectedUsers'] ?? 0}', Icons.people_outline),
-            _statChip('Country', issue['topCountry'] as String? ?? '—', Icons.public),
-            _statChip('Status', issue['status'] as String? ?? 'open', Icons.flag_outlined),
-          ]),
+          Text(
+            [
+              if ((issue['topCountry'] as String?)?.isNotEmpty == true) 'Mostly from ${issue['topCountry']}',
+              'Status: ${issue['status'] as String? ?? 'open'}',
+            ].join(' · '),
+            style: const TextStyle(fontSize: 13, color: AppTheme.muted),
+          ),
           if (route != null) ...[
             const SizedBox(height: 16),
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -543,23 +558,6 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
           childrenPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
           children: [child],
         ),
-      );
-
-  Widget _statChip(String label, String value, IconData icon) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: AppTheme.panelElevated,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: AppTheme.border),
-        ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 16, color: AppTheme.muted),
-          const SizedBox(width: 8),
-          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(label, style: const TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w600)),
-            Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
-          ]),
-        ]),
       );
 
   bool _breakdownHasRows(Map<String, dynamic> breakdown) {

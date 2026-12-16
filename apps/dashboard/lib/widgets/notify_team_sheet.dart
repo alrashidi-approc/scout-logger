@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 
 import '../services/api_client.dart';
 import '../theme/app_theme.dart';
+import 'page_header.dart';
 
 String _channelLabel(String ch) => switch (ch) {
       'slack' => 'Slack',
@@ -25,7 +26,7 @@ Future<void> showNotifyTeamSheet(
     ready = await api.fetchNotifyChannels(projectId);
   } catch (e) {
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
     }
     return;
   }
@@ -116,7 +117,7 @@ class _NotifyTeamSheetState extends State<_NotifyTeamSheet> {
     } catch (e) {
       if (mounted) {
         setState(() => _sending = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
       }
     }
   }

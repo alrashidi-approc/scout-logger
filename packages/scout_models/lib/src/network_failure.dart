@@ -82,10 +82,21 @@ String? inferNetworkFailureKind(Map network) {
   if (text.contains('failed host lookup')) return 'dns_lookup_failed';
   if (text.contains('connection refused')) return 'connection_refused';
   if (text.contains('connection reset')) return 'connection_reset';
-  if (text.contains('handshake') || text.contains('certificate_verify_failed') || text.contains('certificate')) {
+  if (text.contains('handshake') ||
+      text.contains('handshakeexception') ||
+      text.contains('certificate_verify_failed') ||
+      text.contains('certificate')) {
     return 'tls_handshake_failed';
   }
-  if (text.contains('connection closed')) return 'socket_closed_mid_response';
+  if (text.contains('connection closed') || text.contains('before full header')) {
+    return 'socket_closed_mid_response';
+  }
+  if (text.contains('broken pipe') || text.contains('software caused connection abort')) {
+    return 'connection_reset';
+  }
+  if (text.contains('connection timed out') || text.contains('errno 110') || text.contains('os error')) {
+    return 'connect_timeout';
+  }
   if (text.contains('network is unreachable') || text.contains('no route')) return 'no_route';
   if (text.contains('network is down') || text.contains('offline')) return 'device_offline';
 
@@ -115,7 +126,7 @@ String networkFailureLabel(String kind, {int? statusCode, String? reason}) {
     'no_route' => 'No route',
     'request_cancelled' => 'Request cancelled',
     'socket_closed_mid_response' => 'Connection closed',
-    _ => 'Transport failure',
+    _ => 'No response (unclassified)',
   };
 }
 

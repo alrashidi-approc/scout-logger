@@ -36,11 +36,22 @@ class ScoutApi {
   final http.Client _client;
   final _rollupCache = RollupGetCache();
 
+  static bool _isHeavyPath(String path) {
+    final p = path.toLowerCase();
+    return p.contains('funnel') ||
+        p.contains('retention') ||
+        p.contains('insights') ||
+        p.contains('api-hits') ||
+        p.contains('apihits') ||
+        p.contains('waf');
+  }
+
   Future<http.Response> _timedGet(Uri uri, {Map<String, String>? headers}) async {
+    final timeout = _isHeavyPath(uri.path) ? heavyScreenLoadTimeout : screenLoadTimeout;
     try {
-      return await _client.get(uri, headers: headers ?? _headers).timeout(screenLoadTimeout);
+      return await _client.get(uri, headers: headers ?? _headers).timeout(timeout);
     } on TimeoutException {
-      throw const ScreenLoadTimeout();
+      throw ScreenLoadTimeout(timeout);
     }
   }
 

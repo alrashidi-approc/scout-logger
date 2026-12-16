@@ -28,9 +28,7 @@ else
 fi
 
 WEB="${DASH}/build/web"
-if [[ -f "${DASH}/web/bootstrap.json" ]]; then
-  cp "${DASH}/web/bootstrap.json" "${WEB}/bootstrap.json"
-fi
+# bootstrap.json removed (L14) — dashboard uses page origin / SCOUT_API_BASE.
 INDEX="${WEB}/index.html"
 BOOT="${WEB}/flutter_bootstrap.js"
 

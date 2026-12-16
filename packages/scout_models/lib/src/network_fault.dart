@@ -245,7 +245,7 @@ NetworkFaultInfo classifyNetworkFault(
       );
     }
     final kind = failureKind ?? 'unknown';
-    final label = failureLabel ?? 'Transport failure';
+    final label = failureLabel ?? 'No response (unclassified)';
     if (isClientSideFailureKind(kind)) {
       return NetworkFaultInfo(
         faultClass: NetworkFaultClass.user,
@@ -263,7 +263,7 @@ NetworkFaultInfo classifyNetworkFault(
     return NetworkFaultInfo(
       faultClass: NetworkFaultClass.critical,
       kind: 'transport',
-      label: kind == 'unknown' ? 'Transport failure' : label,
+      label: kind == 'unknown' ? 'No response (unclassified)' : label,
       actionHint: config
           ? 'DNS, TLS, or certificate problem — check host config and trust store.'
           : 'No usable HTTP response — check connectivity, TLS, timeouts, or client config.',
@@ -271,7 +271,7 @@ NetworkFaultInfo classifyNetworkFault(
       issueWorthy: true,
       operationalError: true,
       failureKind: kind,
-      failureLabel: kind == 'unknown' ? 'Transport failure' : label,
+      failureLabel: kind == 'unknown' ? 'No response (unclassified)' : label,
     );
   }
 

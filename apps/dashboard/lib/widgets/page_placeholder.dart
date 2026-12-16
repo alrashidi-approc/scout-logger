@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../theme/scout_typography.dart';
 import '../utils/responsive.dart';
 import 'scout_logo.dart';
 
@@ -17,13 +18,7 @@ enum PlaceholderLayout {
   generic,
 }
 
-BoxDecoration dashboardPageDecoration() => const BoxDecoration(
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [Color(0xFFF8FAFC), Color(0xFFF1F5F9)],
-      ),
-    );
+BoxDecoration dashboardPageDecoration() => const BoxDecoration(color: AppTheme.bg);
 
 /// First paint while Flutter boots — branded pulse, no skeleton shimmer.
 class ScoutBootstrapView extends StatefulWidget {
@@ -57,7 +52,16 @@ class _ScoutBootstrapViewState extends State<ScoutBootstrapView> with SingleTick
                 const SizedBox(height: 28),
                 const _LoadingDots(),
                 const SizedBox(height: 16),
-                Text('Loading dashboard…', style: TextStyle(color: AppTheme.muted.withValues(alpha: 0.9), fontSize: 13, fontWeight: FontWeight.w600)),
+                Text(
+                  'Loading dashboard…',
+                  style: TextStyle(
+                    fontFamily: ScoutFonts.body,
+                    fontFamilyFallback: ScoutFonts.fallback,
+                    color: AppTheme.muted.withValues(alpha: 0.9),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ],
             ),
           ),
@@ -99,7 +103,10 @@ class _LoadingDotsState extends State<_LoadingDots> with SingleTickerProviderSta
               child: Container(
                 width: 7,
                 height: 7,
-                decoration: BoxDecoration(color: AppTheme.primary.withValues(alpha: 0.35 + t * 0.45), shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2563EB).withValues(alpha: 0.35 + t * 0.45),
+                  shape: BoxShape.circle,
+                ),
               ),
             ),
           );

@@ -17,9 +17,13 @@ import 'widgets/web_copy_scope.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   usePathUrlStrategy();
-  await AppConfig.load();
-  await AuthService.instance.load();
-  await PeriodState.instance.load();
+
+  runApp(const _BootSplash());
+  await Future.wait([
+    AppConfig.load(),
+    AuthService.instance.load(),
+    PeriodState.instance.load(),
+  ]);
 
   final prevFlutter = FlutterError.onError;
   FlutterError.onError = (details) {
@@ -49,6 +53,8 @@ Future<void> main() async {
   runApp(MaterialApp.router(
     title: Brand.name,
     theme: AppTheme.light().withScoutDefaults(),
+    darkTheme: AppTheme.dark().withScoutDefaults(),
+    themeMode: ThemeMode.light,
     scrollBehavior: const ScoutScrollBehavior(),
     routerConfig: createRouter(),
     restorationScopeId: kIsWeb ? null : 'scout-dashboard',
@@ -57,4 +63,20 @@ Future<void> main() async {
       child: ScoutSelectionShell(child: child ?? const ScoutBootstrapView()),
     ),
   ));
+}
+
+class _BootSplash extends StatelessWidget {
+  const _BootSplash();
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light().withScoutDefaults(),
+      home: const Scaffold(
+        backgroundColor: AppTheme.bg,
+        body: ScoutBootstrapView(),
+      ),
+    );
+  }
 }

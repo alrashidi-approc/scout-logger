@@ -3,6 +3,7 @@ import '../utils/clipboard.dart';
 import 'package:intl/intl.dart';
 
 import '../services/api_client.dart';
+import '../widgets/page_header.dart';
 
 /// Returns chosen expiry in days, or null if cancelled.
 Future<int?> pickShareExpiry(BuildContext context) => showDialog<int>(
@@ -47,6 +48,6 @@ Future<void> copyShareLink(
       SnackBar(content: Text('Share link copied · expires $expiryLabel')),
     );
   } catch (e) {
-    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
   }
 }

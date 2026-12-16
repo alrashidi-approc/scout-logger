@@ -3,10 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
 
-const chartEventsColor = AppTheme.primary;
-const chartErrorColor = AppTheme.error;
-const chartSuccessColor = AppTheme.success;
+const chartEventsColor = Color(0xFF1E4DFF);
+const chartErrorColor = Color(0xFFE5482F);
+const chartSuccessColor = Color(0xFF12A06A);
 
 /// Total events vs error-level vs success-level outcomes over time.
 class EventOutcomeChart extends StatelessWidget {
@@ -82,7 +83,25 @@ List<double> _series(List<Map<String, dynamic>> points, String key) =>
 
 Widget _empty(double height) => SizedBox(
       height: height,
-      child: const Center(child: Text('No trend data yet', style: TextStyle(color: AppTheme.muted))),
+      child: Container(
+        margin: const EdgeInsets.all(ScoutSpace.s8),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(ScoutRadii.r16),
+          border: Border.all(color: ScoutTokens.light.line, style: BorderStyle.solid, width: 1.5),
+        ),
+        child: Text(
+          'Your chart appears here after the first events arrive',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontFamily: 'Figtree',
+            fontFamilyFallback: const ['NotoSansArabic'],
+            color: ScoutTokens.light.muted,
+            fontSize: 14,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ),
     );
 
 class _Series {
@@ -113,7 +132,7 @@ LineChartData _lineData({
     gridData: FlGridData(
       show: true,
       drawVerticalLine: false,
-      getDrawingHorizontalLine: (_) => FlLine(color: AppTheme.border.withValues(alpha: 0.6), strokeWidth: 1),
+      getDrawingHorizontalLine: (_) => const FlLine(color: Color(0xFFE4E7F0), strokeWidth: 1),
     ),
     titlesData: FlTitlesData(
       topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
@@ -122,7 +141,10 @@ LineChartData _lineData({
         sideTitles: SideTitles(
           showTitles: true,
           reservedSize: 36,
-          getTitlesWidget: (v, _) => Text(v.toInt().toString(), style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
+          getTitlesWidget: (v, _) => Text(
+            v.toInt().toString(),
+            style: const TextStyle(fontFamily: 'GeistMono', fontSize: 10.5, color: Color(0xFF5B6178)),
+          ),
         ),
       ),
       bottomTitles: AxisTitles(
@@ -137,7 +159,10 @@ LineChartData _lineData({
             if (d == null) return const SizedBox.shrink();
             return Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text(hourly ? hourFmt.format(clock(d)) : dayFmt.format(d), style: const TextStyle(fontSize: 10, color: AppTheme.muted)),
+              child: Text(
+                hourly ? hourFmt.format(clock(d)) : dayFmt.format(d),
+                style: const TextStyle(fontFamily: 'GeistMono', fontSize: 10.5, color: Color(0xFF5B6178)),
+              ),
             );
           },
         ),
@@ -149,6 +174,7 @@ LineChartData _lineData({
         LineChartBarData(
           spots: [for (var i = 0; i < s.values.length; i++) FlSpot(i.toDouble(), s.values[i])],
           isCurved: true,
+          preventCurveOverShooting: true,
           color: s.color,
           barWidth: s.width,
           dashArray: s.dashed ? [6, 4] : null,

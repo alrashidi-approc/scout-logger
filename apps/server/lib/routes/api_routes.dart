@@ -53,6 +53,8 @@ Future<Response> _api(Future<Response> Function() run) async {
     return jsonErr('$e', status: 503);
   } on PeriodTimeoutException catch (e) {
     return jsonErr('$e', status: 422);
+  } on FormatException catch (e) {
+    return jsonErr(e.message, status: 422);
   } on PendingMigrationException catch (e) {
     return Response(
       503,

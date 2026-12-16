@@ -328,7 +328,9 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
             sliver: SliverToBoxAdapter(
               child: PageHeader(
                 title: 'Issues',
-                subtitle: '${period.displayLabel()} · ${_issues.length} issues · $totalEvents events',
+                subtitle: loading
+                    ? '${period.displayLabel()} · Loading…'
+                    : '${period.displayLabel()} · ${_issues.length} issues · $totalEvents events',
                 period: period,
                 actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
               ),
@@ -342,7 +344,15 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
                 searchValue: search,
                 onSearch: (q) => _apply(search: q),
                 collapseAdvanced: true,
-                advancedActiveCount: _firstRelease == null ? 0 : 1,
+                advancedActiveCount: [
+                  if (_typeFilter != null) 1,
+                  if (environment != null) 1,
+                  if (appVersion != null) 1,
+                  if (deviceName != null) 1,
+                  if (search.trim().isNotEmpty) 1,
+                  if (_firstRelease != null && _firstRelease!.isNotEmpty) 1,
+                  if (_statusFilter != 'open') 1,
+                ].fold<int>(0, (a, b) => a + b),
                 typeOptions: const [null, 'error', 'crash', 'network'],
                 typeSelected: _typeFilter,
                 onTypeSelected: (t) => _apply(type: t, reloadType: true),
@@ -375,9 +385,26 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
                     spacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      FilterChip(label: const Text('Open'), selected: _statusFilter == 'open', onSelected: (_) => _apply(status: 'open', reloadStatus: true)),
-                      FilterChip(label: const Text('Resolved'), selected: _statusFilter == 'resolved', onSelected: (_) => _apply(status: 'resolved', reloadStatus: true)),
-                      FilterChip(label: const Text('Muted'), selected: _statusFilter == 'ignored', onSelected: (_) => _apply(status: 'ignored', reloadStatus: true)),
+                      SizedBox(
+                        width: 140,
+                        child: DropdownButtonFormField<String>(
+                          value: _statusFilter,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Status',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 'open', child: Text('Open', style: TextStyle(fontSize: 13))),
+                            DropdownMenuItem(value: 'resolved', child: Text('Resolved', style: TextStyle(fontSize: 13))),
+                            DropdownMenuItem(value: 'ignored', child: Text('Muted', style: TextStyle(fontSize: 13))),
+                          ],
+                          onChanged: (next) {
+                            if (next != null) _apply(status: next, reloadStatus: true);
+                          },
+                        ),
+                      ),
                       SizedBox(
                         width: 168,
                         child: DropdownButtonFormField<_IssueSort>(
@@ -426,7 +453,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
               child: EmptyState(
                 icon: Icons.check_circle_outline,
                 title: 'No issues match filters',
-                subtitle: 'When your app sends errors, they appear here grouped by fingerprint.',
+                subtitle: 'When your app sends errors, they appear here grouped by issue group.',
               ),
             )
           else

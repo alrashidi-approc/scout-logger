@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../theme/scout_tokens.dart';
+import 'ui/scout_segmented.dart';
+
 /// Hub chrome: horizontal tabs driven by `?tab=` on the current path.
 class TabHub extends StatelessWidget {
   const TabHub({
@@ -8,12 +11,16 @@ class TabHub extends StatelessWidget {
     required this.tabs,
     required this.builder,
     this.defaultTab,
+    this.counts,
+    this.alertTabIds = const {},
   });
 
   /// Stable tab ids used in the URL (`?tab=`).
   final List<({String id, String label})> tabs;
   final Widget Function(BuildContext context, String tabId) builder;
   final String? defaultTab;
+  final Map<String, int>? counts;
+  final Set<String> alertTabIds;
 
   String _resolveTab(BuildContext context) {
     final q = GoRouterState.of(context).uri.queryParameters['tab'];
@@ -42,22 +49,23 @@ class TabHub extends StatelessWidget {
           color: Theme.of(context).scaffoldBackgroundColor,
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Row(
-              children: [
-                for (var i = 0; i < tabs.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 8),
-                  ChoiceChip(
-                    label: Text(tabs[i].label),
-                    selected: selected == tabs[i].id,
-                    onSelected: (_) => _select(context, tabs[i].id),
+            padding: const EdgeInsets.fromLTRB(ScoutSpace.s16, ScoutSpace.s8, ScoutSpace.s16, 0),
+            child: ScoutSegmented<String>(
+              value: selected,
+              options: [
+                for (final t in tabs)
+                  ScoutSegmentOption(
+                    value: t.id,
+                    label: t.label,
+                    count: counts?[t.id],
+                    countAlert: alertTabIds.contains(t.id),
                   ),
-                ],
               ],
+              onChanged: (id) => _select(context, id),
             ),
           ),
         ),
-        const Divider(height: 1),
+        const SizedBox(height: ScoutSpace.s8),
         Expanded(child: builder(context, selected)),
       ],
     );

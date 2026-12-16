@@ -136,7 +136,7 @@ class SearchTimeoutException implements Exception {
 
 class PeriodTimeoutException implements Exception {
   @override
-  String toString() => 'narrow the period';
+  String toString() => 'Period too large — try 3 days';
 }
 
 class MigrationLockTimeoutException implements Exception {

@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 
-import '../theme/app_theme.dart';
+import '../theme/scout_tokens.dart';
+import '../theme/scout_typography.dart';
 import '../utils/kpi_context.dart';
+import 'ui/delta_pill.dart';
+import 'ui/icon_chip.dart';
+import 'ui/sparkline.dart';
 
-/// Home KPI with value, delta vs prior, usual/target, meaning color, and so-what.
+/// Home KPI with value, sparkline, delta, meaning, and optional "See …" link.
 class KpiCard extends StatelessWidget {
   const KpiCard({
     super.key,
@@ -18,6 +22,12 @@ class KpiCard extends StatelessWidget {
     this.deltaUnit = KpiDeltaUnit.percent,
     this.deltaGoodWhenDown = false,
     this.hint,
+    this.sparkline,
+    this.usualLow,
+    this.usualHigh,
+    this.seeLabel,
+    this.unit,
+    this.empty = false,
   });
 
   final String id;
@@ -31,71 +41,146 @@ class KpiCard extends StatelessWidget {
   final KpiDeltaUnit deltaUnit;
   final bool deltaGoodWhenDown;
   final String? hint;
+  final List<double>? sparkline;
+  final double? usualLow;
+  final double? usualHigh;
+  final String? seeLabel;
+  final String? unit;
+  final bool empty;
 
   @override
   Widget build(BuildContext context) {
+    const t = ScoutTokens.light;
     final meaning = kpiMeaning(id: id, value: numericValue, delta: delta);
-    final accent = meaning.color;
-    final deltaLabel = formatKpiDelta(delta, unit: deltaUnit);
+    final tone = empty ? KpiTone.neutral : meaning.tone;
+    final (stroke, tintEnd, chipBg, chipFg) = switch (tone) {
+      KpiTone.bad => (t.redLine, t.redTint, t.redTint, t.red),
+      KpiTone.good => (t.greenLine, t.greenTint, t.greenTint, t.green),
+      KpiTone.watch => (t.amberLine, t.amberTint, t.amberTint, t.amber),
+      KpiTone.neutral => (t.slateLine, t.card, t.slateTint, t.slate),
+    };
 
-    Widget card = Container(
+    final deltaLabel = empty ? 'Waiting' : formatKpiDelta(delta, unit: deltaUnit);
+    final deltaTone = empty
+        ? DeltaTone.neutral
+        : deltaLabel == null
+            ? DeltaTone.neutral
+            : () {
+                final d = delta ?? 0;
+                final up = d >= 0;
+                final good = deltaGoodWhenDown ? !up : up;
+                if (d == 0) return DeltaTone.neutral;
+                return good ? DeltaTone.ok : DeltaTone.bad;
+              }();
+
+    final soWhat = empty ? 'no data yet' : (hint ?? meaning.soWhat);
+    final link = empty ? 'Connect SDK' : (seeLabel ?? 'See details');
+
+    Widget card = AnimatedContainer(
+      duration: ScoutMotion.duration,
+      curve: ScoutMotion.curve,
+      padding: const EdgeInsets.all(ScoutSpace.s16),
       decoration: BoxDecoration(
-        color: AppTheme.panel,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: accent.withValues(alpha: 0.22)),
+        borderRadius: BorderRadius.circular(ScoutRadii.r24),
+        boxShadow: t.sh2,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          transform: const GradientRotation(165 * 3.141592653589793 / 180),
+          colors: tone == KpiTone.bad
+              ? [t.card, Color.lerp(t.card, tintEnd, 0.55)!]
+              : tone == KpiTone.good
+                  ? [t.card, Color.lerp(t.card, tintEnd, 0.45)!]
+                  : [t.card, t.card],
+          stops: const [0.45, 1],
+        ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              if (icon != null)
+                IconChip(icon: icon!, foreground: chipFg, background: chipBg)
+              else
+                const SizedBox(width: 32, height: 32),
+              const SizedBox(width: ScoutSpace.s8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: ScoutType.uiLabel(color: t.muted).copyWith(height: 32 / 14),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: ScoutSpace.s8),
+          SizedBox(
+            height: 40,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                if (icon != null) ...[
-                  Icon(icon, color: accent, size: 14),
-                  const SizedBox(width: 6),
-                ],
-                Expanded(
-                  child: Text(
-                    label,
-                    style: const TextStyle(color: AppTheme.muted, fontSize: 11, fontWeight: FontWeight.w500, height: 1.2),
-                    maxLines: 2,
+                Flexible(
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: empty ? '—' : value,
+                          style: ScoutType.kpiNumber(color: t.ink),
+                        ),
+                        if (unit != null && !empty)
+                          TextSpan(text: ' $unit', style: ScoutType.kpiUnit(color: t.muted)),
+                      ],
+                    ),
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                _DeltaChip(label: deltaLabel, delta: delta, goodWhenDown: deltaGoodWhenDown),
+                const SizedBox(width: ScoutSpace.s8),
+                Sparkline(
+                  values: sparkline ?? const [],
+                  stroke: stroke,
+                  usualLow: usualLow,
+                  usualHigh: usualHigh,
+                  empty: empty || sparkline == null || sparkline!.length < 2,
+                ),
               ],
             ),
-            const SizedBox(height: 5),
-            Text(
-              value,
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: accent, height: 1),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              meaning.usual,
-              style: const TextStyle(fontSize: 10, color: AppTheme.muted, height: 1.2),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            if (meaning.soWhat.isNotEmpty) ...[
-              const SizedBox(height: 2),
-              Text(
-                meaning.soWhat,
-                style: TextStyle(fontSize: 10, color: accent.withValues(alpha: 0.9), fontWeight: FontWeight.w600, height: 1.25),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: ScoutSpace.s8),
+          Row(
+            children: [
+              DeltaPill(
+                label: deltaLabel ?? 'no previous data (period too new)',
+                tone: deltaTone,
+              ),
+              const SizedBox(width: ScoutSpace.s8),
+              Expanded(
+                child: Text(
+                  soWhat,
+                  style: ScoutType.small(color: t.muted),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
-            if (hint != null) ...[
-              const SizedBox(height: 2),
-              Text(hint!, style: const TextStyle(fontSize: 10, color: AppTheme.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
-            ],
+          ),
+          if (onTap != null) ...[
+            const SizedBox(height: ScoutSpace.s8),
+            Row(
+              children: [
+                Text(
+                  link,
+                  style: ScoutType.small(color: t.blueInk).copyWith(fontSize: 13.5, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(width: 4),
+                Icon(Icons.arrow_forward_rounded, size: 13, color: t.blueInk),
+              ],
+            ),
           ],
-        ),
+        ],
       ),
     );
 
@@ -104,42 +189,26 @@ class KpiCard extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
-          hoverColor: accent.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(ScoutRadii.r24),
           child: card,
         ),
       );
     }
-    final tip = tooltip;
-    if (tip == null || tip.isEmpty) return card;
-    return Tooltip(message: tip, child: card);
-  }
-}
 
-class _DeltaChip extends StatelessWidget {
-  const _DeltaChip({required this.label, required this.delta, required this.goodWhenDown});
-
-  final String? label;
-  final double? delta;
-  final bool goodWhenDown;
-
-  @override
-  Widget build(BuildContext context) {
-    if (label == null) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-        decoration: BoxDecoration(color: AppTheme.muted.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(5)),
-        child: const Text('no comparison yet', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w600, color: AppTheme.muted)),
-      );
-    }
-    final d = delta ?? 0;
-    final up = d >= 0;
-    final good = goodWhenDown ? !up : up;
-    final color = d == 0 ? AppTheme.muted : (good ? AppTheme.success : AppTheme.error);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(color: color.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(5)),
-      child: Text(label!, style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: color)),
+    final semantics = Semantics(
+      button: onTap != null,
+      label: [
+        label,
+        empty ? 'no data' : value,
+        if (deltaLabel != null) deltaLabel,
+        soWhat,
+        if (onTap != null) link,
+      ].join(', '),
+      child: card,
     );
+
+    final tip = tooltip;
+    if (tip == null || tip.isEmpty) return semantics;
+    return Tooltip(message: tip, child: semantics);
   }
 }

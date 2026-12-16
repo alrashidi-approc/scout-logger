@@ -16,14 +16,15 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
   echo "Deploy order:"
   echo "  1. build dashboard + Linux server/migrate binaries"
   echo "  2. rsync to the VPS"
-  echo "  3. compose build server"
-  echo "  4. compose down; compose up -d db"
-  echo "  5. backup-db.sh pre-deploy-<sha>          # abort on failure unless SKIP_PREDEPLOY_BACKUP=1"
-  echo "  6. compose run --rm server /app/migrate   # schema + concurrent indexes; abort on failure"
-  echo "  7. compose down"
-  echo "  8. compose.sh up -d                       # restart only after migrate succeeds"
-  echo "  9. wait for /health"
-  echo " 10. compose run --rm server /app/migrate --backfills"
+  echo "  3. rsync; ssh bash scripts/deploy-on-server.sh"
+  echo "  4. compose build server"
+  echo "  5. compose down; compose up -d db"
+  echo "  6. backup-db.sh pre-deploy-<sha>          # reuse dump ≤24h; full pg_dump otherwise (SKIP_PREDEPLOY_BACKUP=1 to skip)"
+  echo "  7. compose run --rm server /app/migrate   # schema + concurrent indexes; abort on failure"
+  echo "  8. compose down"
+  echo "  9. compose.sh up -d                       # restart only after migrate succeeds"
+  echo " 10. wait for /health"
+  echo " 11. compose exec server /app/migrate --backfills; compose up -d"
   exit 0
 fi
 
@@ -133,52 +134,17 @@ fi
 
 PREDEPLOY_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "==> Bootstrap + build + start on server..."
-ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" bash -s <<EOF
-set -euo pipefail
-cd '${HETZNER_DIR}'
-bash scripts/server-bootstrap.sh
-bash scripts/pg-tune.sh
-# The watchdog would recreate the stack (killing migrations) while /health is down.
-systemctl stop scout-watchdog.timer 2>/dev/null || true
-trap 'systemctl start scout-watchdog.timer 2>/dev/null || true' EXIT
-if [[ "${RESET_DB:-0}" == "1" ]]; then
-  bash scripts/compose.sh down -v 2>/dev/null || true
-fi
-# Migrate with the new image; a failed migration aborts before the new server starts.
-# podman-compose can't recreate db while the old server container depends on it, so stop all first.
-bash scripts/compose.sh build server
-bash scripts/compose.sh down 2>/dev/null || true
-bash scripts/compose.sh up -d db
-if [[ "\${SKIP_PREDEPLOY_BACKUP:-0}" == "1" ]]; then
-  echo "==> Skipping pre-deploy backup (SKIP_PREDEPLOY_BACKUP=1)"
-else
-  echo "==> Pre-deploy backup (pre-deploy-${PREDEPLOY_SHA})..."
-  BACKUP_LABEL="pre-deploy-${PREDEPLOY_SHA}" bash scripts/backup-db.sh
-fi
-bash scripts/compose.sh run --rm server /app/migrate </dev/null
-bash scripts/compose.sh down 2>/dev/null || true
-bash scripts/compose.sh up -d
-podman image prune -af >/dev/null 2>&1 || docker image prune -af >/dev/null 2>&1 || true
-for i in \$(seq 1 60); do
-  if curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
-    curl -fsS -o /dev/null -w "dashboard:%{http_code}\n" "http://127.0.0.1:${PORT}/${DASHBOARD_WEB_PATH}/"
-    # One-time backfills need the new server live; idempotent, so a failure only warns.
-    bash scripts/compose.sh run --rm server /app/migrate --backfills </dev/null \
-      || echo "Warning: backfills failed — rerun: bash scripts/compose.sh run --rm server /app/migrate --backfills"
-    exit 0
-  fi
-  sleep 1
-done
-echo "Server did not become healthy within 60s"
-bash scripts/compose.sh ps
-bash scripts/compose.sh logs --tail=60 server
-if bash scripts/compose.sh logs --tail=20 server 2>&1 | grep -q 'password authentication failed'; then
-  echo ""
-  echo "Postgres password mismatch — the data volume was initialized with a different POSTGRES_PASSWORD."
-  echo "Fresh deploy (wipes scout data): RESET_DB=1 ./deploy"
-fi
-exit 1
-EOF
+# Run a real script file (rsynced above) — never `ssh bash -s <<EOF`.
+# pg_dump/podman exec inherit stdin and would eat the rest of a heredoc,
+# so migrate + compose up -d never ran after backup.
+ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" \
+  "cd '${HETZNER_DIR}' && \
+   RESET_DB='${RESET_DB:-0}' \
+   SKIP_PREDEPLOY_BACKUP='${SKIP_PREDEPLOY_BACKUP:-0}' \
+   PREDEPLOY_SHA='${PREDEPLOY_SHA}' \
+   PORT='${PORT}' \
+   DASHBOARD_WEB_PATH='${DASHBOARD_WEB_PATH}' \
+   bash scripts/deploy-on-server.sh"
 
 IP="${HETZNER_HOST#*@}"
 PUBLIC="${PUBLIC_URL:-http://${IP}:${PORT}}"
