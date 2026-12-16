@@ -15,10 +15,8 @@ import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
 import '../utils/ui_visibility.dart';
 import '../widgets/analytics_charts.dart';
-import '../widgets/event_card.dart';
 import '../widgets/filter_bar.dart';
 import '../widgets/page_header.dart';
-import '../widgets/period_picker.dart';
 import '../widgets/panel.dart';
 import '../utils/kpi_context.dart';
 import '../utils/what_changed.dart';
@@ -194,8 +192,6 @@ class _OverviewScreenState extends State<OverviewScreen> {
 
   double _delta(String key) => _deltaOrNull(key) ?? 0;
 
-  void _openPeriodPicker() => showPeriodPicker(context, current: _period, onSelected: _setPeriod);
-
   @override
   Widget build(BuildContext context) {
     final pid = widget.projectId;
@@ -209,8 +205,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
           child: PageHeader(
             title: title,
             subtitle: 'Project dashboard · ${_period.comparisonLabel()}',
-            period: _period,
-            onPeriodTap: _openPeriodPicker,
+            // Period lives in FilterBar (+ shell) — avoid a third control here.
             actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
           ),
         ),
@@ -295,28 +290,31 @@ class _OverviewScreenState extends State<OverviewScreen> {
     ].where((h) => h).length;
     final reveal = _revealHiddenPanels;
 
+    final issuesQuery = _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'});
+
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
-        padding: pageInsets(context, top: ScoutSpace.s16, bottom: pagePad(context)),
+        padding: pageInsets(context, top: ScoutSpace.s12, bottom: pagePad(context)),
         children: [
           StatusStrip(
             status: status,
             onPrimary: () => context.go(
               status.empty
                   ? '/p/$pid/settings'
-                  : Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'})).toString(),
+                  : Uri(path: '/p/$pid/issues', queryParameters: issuesQuery).toString(),
             ),
           ),
           if (_uptimeBadge != null) ...[
-            const SizedBox(height: ScoutSpace.s16),
+            const SizedBox(height: ScoutSpace.s12),
             _UptimeHomeBadge(
               badge: _uptimeBadge!,
               onTap: () => context.go('/p/$pid/health'),
             ),
           ],
-          const SizedBox(height: ScoutSpace.s16),
+          const SizedBox(height: ScoutSpace.s12),
           KpiWrap(
+            gap: ScoutSpace.s12,
             children: [
               KpiCard(
                 id: 'crashFree',
@@ -353,7 +351,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                 deltaGoodWhenDown: true,
                 hint: 'open in period',
                 tooltip: 'Open issues seen in this period',
-                onTap: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'})).toString()),
+                onTap: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: issuesQuery).toString()),
               ),
               KpiCard(
                 id: 'newSinceRelease',
@@ -393,42 +391,66 @@ class _OverviewScreenState extends State<OverviewScreen> {
               ),
             ],
           ),
-          const SizedBox(height: ScoutSpace.s16),
-          DashboardPanel(
-            title: 'Needs attention',
-            trailing: TextButton(
-              onPressed: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'})).toString()),
-              child: const Text('View all'),
-            ),
-            child: _recentIssues.isEmpty
-                ? const EmptyState(
-                    icon: Icons.check_circle_outline_rounded,
-                    title: 'Nothing needs you',
-                    subtitle: 'Set up alerts when you want a nudge.',
-                  )
-                : Column(
-                    children: [
-                      for (final issue in _recentIssues.take(4))
-                        AttentionItem(
-                          title: issue['title']?.toString() ?? issue['fingerprint']?.toString() ?? 'Issue',
-                          severity: parseScoutSeverity(issue['severity']?.toString() ?? issue['level']?.toString()) ?? ScoutSeverity.medium,
-                          typeLabel: issue['type']?.toString(),
-                          meta: issue['lastSeenAt']?.toString(),
-                          onTap: () {
-                            final id = issue['id']?.toString();
-                            if (id != null) context.go('/p/$pid/issues/$id');
-                          },
-                        ),
-                    ],
+          const SizedBox(height: ScoutSpace.s12),
+          LayoutBuilder(builder: (context, c) {
+            final narrow = c.maxWidth < ScoutBreakpoints.compact;
+            return responsiveRow(
+              maxWidth: c.maxWidth,
+              flex: const [5, 7],
+              children: [
+                DashboardPanel(
+                  title: 'Needs attention',
+                  trailing: TextButton(
+                    onPressed: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: issuesQuery).toString()),
+                    child: const Text('View all'),
                   ),
-          ),
-          const SizedBox(height: ScoutSpace.s16),
+                  child: _recentIssues.isEmpty
+                      ? const EmptyState(
+                          icon: Icons.check_circle_outline_rounded,
+                          title: 'Nothing needs you',
+                          subtitle: 'Set up alerts when you want a nudge.',
+                        )
+                      : Column(
+                          children: [
+                            for (final issue in _recentIssues.take(5))
+                              AttentionItem(
+                                title: issue['title']?.toString() ?? issue['fingerprint']?.toString() ?? 'Issue',
+                                severity: parseScoutSeverity(issue['severity']?.toString() ?? issue['level']?.toString()) ??
+                                    ScoutSeverity.medium,
+                                typeLabel: issue['type']?.toString(),
+                                meta: issue['lastSeenAt']?.toString(),
+                                onTap: () {
+                                  final id = issue['id']?.toString();
+                                  if (id != null) context.go('/p/$pid/issues/$id');
+                                },
+                              ),
+                          ],
+                        ),
+                ),
+                DashboardPanel(
+                  title: 'Event volume & outcomes',
+                  subtitle: 'Events vs errors vs success',
+                  trailing: chartLegend([
+                    _legend(AppTheme.primary, 'All'),
+                    _legend(AppTheme.error, 'Errors'),
+                    _legend(AppTheme.success, 'Success'),
+                  ]),
+                  child: EventOutcomeChart(
+                    points: trend,
+                    hourly: hourlyTrend,
+                    height: narrow ? 160 : 200,
+                  ),
+                ),
+              ],
+            );
+          }),
+          const SizedBox(height: ScoutSpace.s12),
           _WhatChangedSection(
             insights: buildWhatChanged(overview: d, recentIssues: _recentIssues),
             projectId: pid,
             period: _period,
           ),
-          const SizedBox(height: ScoutSpace.s16),
+          const SizedBox(height: ScoutSpace.s12),
           ExpansionTile(
             initiallyExpanded: false,
             tilePadding: EdgeInsets.zero,
@@ -536,21 +558,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
               onOpenSettings: () => context.go('/p/$pid/settings'),
             ),
           ],
-          const SizedBox(height: 12),
-          LayoutBuilder(builder: (context, c) {
-            final compact = c.maxWidth < ScoutBreakpoints.compact;
-            return DashboardPanel(
-              title: 'Event volume & outcomes',
-              subtitle: 'Total events vs error-level and success-level (subsets — not separate traffic)',
-              trailing: chartLegend([
-                _legend(AppTheme.primary, 'All events'),
-                _legend(AppTheme.error, 'Errors'),
-                _legend(AppTheme.success, 'Success'),
-              ]),
-              child: EventOutcomeChart(points: trend, hourly: hourlyTrend, height: compact ? 200 : 240),
-            );
-          }),
-          const SizedBox(height: 12),
+          const SizedBox(height: ScoutSpace.s12),
           LayoutBuilder(builder: (context, c) {
             return responsiveRow(
               maxWidth: c.maxWidth,
@@ -576,21 +584,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
               ],
             );
           }),
-          const SizedBox(height: 12),
-          DashboardPanel(
-            title: Labels.needsAttention.label,
-            subtitle: 'Top 5 open issues',
-            hide: _recentIssues.isEmpty && !reveal,
-            trailing: TextButton(
-              onPressed: () => context.go(Uri(path: '/p/$pid/issues', queryParameters: _period.mergeQuery({'noise': _hideNoise ? 'hide' : 'all'})).toString()),
-              child: const Text('View all'),
-            ),
-            child: _recentIssues.isEmpty
-                ? const Text('No open issues in this period', style: TextStyle(color: AppTheme.muted))
-                : Column(children: _recentIssues.map((i) => IssueCard(issue: i, onTap: () => context.push('/p/$pid/issues/${i['id']}'))).toList()),
-          ),
           HiddenWidgetsHint(
-            count: autoHidden + (_recentIssues.isEmpty ? 1 : 0),
+            count: autoHidden,
             revealed: reveal,
             onToggle: () => setState(() => _revealHiddenPanels = !_revealHiddenPanels),
           ),

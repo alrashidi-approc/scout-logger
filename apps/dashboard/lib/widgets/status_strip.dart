@@ -120,11 +120,17 @@ class StatusStrip extends StatelessWidget {
       StatusHeroKind.healthy => 'Everything is running smoothly.',
       StatusHeroKind.empty => 'Waiting for your first event.',
     };
+    // Dense hero shows one message line — skip duplicate subtitle when title is the message.
+    final subtitle = switch (kind) {
+      StatusHeroKind.problem when title == status.message => '',
+      StatusHeroKind.empty => status.message,
+      _ => status.message,
+    };
 
     return StatusHero(
       kind: kind,
       title: title,
-      subtitle: status.message,
+      subtitle: subtitle,
       chipLabel: switch (kind) {
         StatusHeroKind.problem => 'Needs attention',
         StatusHeroKind.healthy => 'Healthy',
