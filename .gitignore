@@ -7,8 +7,15 @@ infra/ca-certificates.crt
 **/.dart_tool/
 **/.packages
 **/build/
-# Flutter golden failure dumps (auto-written on mismatch; not fixtures)
+# Flutter golden failure dumps / local screenshots — never commit or ship
 **/test/goldens/failures/
+**/*_isolatedDiff.png
+**/*_maskedDiff.png
+**/*_masterImage.png
+**/*_testImage.png
+**/Screenshot*.png
+**/Screenshot*.jpg
+**/Screenshot*.jpeg
 apps/server/server
 apps/server/migrate
 **/.flutter-plugins

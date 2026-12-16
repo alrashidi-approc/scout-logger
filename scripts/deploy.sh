@@ -117,6 +117,11 @@ RSYNC_EXCLUDES=(
   --exclude packages/scout_logger_plus
   --exclude node_modules
   --exclude agent-transcripts
+  # Tests + golden fixtures/failure dumps — not needed on the VPS
+  --exclude apps/dashboard/test
+  --exclude apps/server/test
+  --exclude packages/scout_models/test
+  --exclude '**/test/goldens/failures'
 )
 
 echo "==> Uploading to ${HETZNER_HOST}:${HETZNER_DIR}..."
