@@ -161,6 +161,18 @@ class AuthService extends ChangeNotifier {
     if (!silent) notifyListeners();
   }
 
+  /// Test-only: seed a session without hitting the network.
+  @visibleForTesting
+  void debugPrimeSession({
+    required String token,
+    Map<String, dynamic>? user,
+    bool ready = true,
+  }) {
+    _token = token;
+    _user = user ?? {'email': 'test@example.com', 'globalRole': 'user'};
+    _ready = ready;
+  }
+
   Future<void> _persist(String token, Map<String, dynamic> user, {required bool rememberMe}) async {
     _token = token;
     _user = user;

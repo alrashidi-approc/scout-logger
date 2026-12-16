@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../services/auth_service.dart';
 import '../services/project_access_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/scout_logo.dart';
@@ -89,7 +90,12 @@ class AccessDeniedScreen extends StatelessWidget {
                             children: [
                               Expanded(
                                 child: OutlinedButton(
-                                  onPressed: () => context.go('/login'),
+                                  onPressed: () async {
+                                    // Must logout first — router sends logged-in users
+                                    // away from /login straight to /projects.
+                                    await AuthService.instance.logout();
+                                    if (context.mounted) context.go('/login');
+                                  },
                                   child: const Text('Switch account'),
                                 ),
                               ),

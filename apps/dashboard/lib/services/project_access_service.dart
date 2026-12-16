@@ -3,6 +3,22 @@ import 'package:flutter/foundation.dart';
 import 'api_client.dart';
 import 'auth_service.dart';
 
+/// Build membership map from `/api/projects` payload (id may be non-String JSON).
+@visibleForTesting
+Map<String, String> rolesFromProjects(List<Map<String, dynamic>> projects) {
+  final out = <String, String>{};
+  for (final p in projects) {
+    final id = p['id']?.toString();
+    if (id == null || id.isEmpty) continue;
+    out[id] = (p['role'] as String?) ?? 'member';
+  }
+  return out;
+}
+
+/// Whether [loaded] should stay true after a membership fetch failure.
+@visibleForTesting
+bool accessLoadedAfterFetchFailure({required bool hadRoles}) => hadRoles;
+
 /// Cached project membership for router guards.
 class ProjectAccessService extends ChangeNotifier {
   ProjectAccessService._();
@@ -32,16 +48,14 @@ class ProjectAccessService extends ChangeNotifier {
       final projects = await _api.fetchProjects();
       _roles
         ..clear()
-        ..addEntries(projects.map((p) {
-          final id = p['id']?.toString();
-          if (id == null || id.isEmpty) return null;
-          return MapEntry(id, (p['role'] as String?) ?? 'member');
-        }).whereType<MapEntry<String, String>>());
+        ..addAll(rolesFromProjects(projects));
       _loaded = true;
     } catch (_) {
       // Keep prior roles if any; never treat a fetch failure as "no membership".
       // Router only denies when loaded==true and canAccess==false.
-      if (_roles.isEmpty) _loaded = false;
+      if (!accessLoadedAfterFetchFailure(hadRoles: _roles.isNotEmpty)) {
+        _loaded = false;
+      }
     } finally {
       _loading = false;
       notifyListeners();
@@ -53,6 +67,15 @@ class ProjectAccessService extends ChangeNotifier {
     _loaded = false;
     _loading = false;
     notifyListeners();
+  }
+
+  @visibleForTesting
+  void debugReplaceRoles(Map<String, String> roles, {required bool loaded}) {
+    _roles
+      ..clear()
+      ..addAll(roles);
+    _loaded = loaded;
+    _loading = false;
   }
 
   bool canAccess(String projectId) => AuthService.instance.isAdmin || _roles.containsKey(projectId);

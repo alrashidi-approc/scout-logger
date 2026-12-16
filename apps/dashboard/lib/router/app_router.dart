@@ -44,6 +44,7 @@ import '../services/project_access_service.dart';
 import '../utils/date_range.dart';
 import '../utils/issue_view.dart';
 import '../widgets/shell.dart';
+import 'auth_redirect.dart';
 import 'scout_page.dart';
 
 
@@ -91,49 +92,18 @@ GoRouter createRouter() {
         ),
       ),
     ),
-    redirect: (context, state) {
-      final loc = state.matchedLocation;
-      final public = loc.startsWith('/login') ||
-          loc.startsWith('/signup') ||
-          loc.startsWith('/verify-email') ||
-          loc.startsWith('/share/') ||
-          loc.startsWith('/access-denied') ||
-          loc.startsWith('/link-unavailable');
-      if (!auth.isReady) return null;
-      if (!auth.isLoggedIn && !public) {
-        final dest = '${state.uri.path}${state.uri.hasQuery ? '?${state.uri.query}' : ''}';
-        if (dest.isNotEmpty && dest != '/login') {
-          return '/login?from=${Uri.encodeComponent(dest)}';
-        }
-        return '/login';
-      }
-      if (auth.isLoggedIn && (loc.startsWith('/login') || loc.startsWith('/signup') || loc.startsWith('/verify-email'))) {
-        final from = state.uri.queryParameters['from'];
-        if (from != null && from.startsWith('/') && !from.startsWith('/login')) return from;
-        return '/projects';
-      }
-      if (loc.startsWith('/admin/users') && !auth.isAdmin) return '/projects';
-      if (loc.startsWith('/admin/notifications') && !auth.isPlatformOwner) return '/projects';
-
-      // Leave /access-denied once membership loads successfully for that project.
-      if (loc.startsWith('/access-denied') && auth.isLoggedIn) {
-        final deniedPid = state.uri.queryParameters['project'];
-        if (deniedPid != null && access.loaded && access.canAccess(deniedPid)) {
-          return '/p/$deniedPid';
-        }
-      }
-
-      final pid = state.pathParameters['projectId'];
-      if (pid != null && auth.isLoggedIn && access.loaded) {
-        if (!access.canAccess(pid)) {
-          return '/access-denied?project=${Uri.encodeComponent(pid)}';
-        }
-        if (loc.contains('/notifications') && !access.canManageNotifications(pid)) {
-          return '/access-denied?project=${Uri.encodeComponent(pid)}&reason=role';
-        }
-      }
-      return null;
-    },
+    redirect: (context, state) => resolveAuthRedirect(
+      matchedLocation: state.matchedLocation,
+      uri: state.uri,
+      pathParameters: state.pathParameters,
+      authReady: auth.isReady,
+      loggedIn: auth.isLoggedIn,
+      isAdmin: auth.isAdmin,
+      isPlatformOwner: auth.isPlatformOwner,
+      accessLoaded: access.loaded,
+      canAccess: access.canAccess,
+      canManageNotifications: access.canManageNotifications,
+    ),
     routes: [
       GoRoute(
         path: '/login',
