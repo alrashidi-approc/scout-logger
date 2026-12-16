@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../services/project_access_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/scout_logo.dart';
 
@@ -95,8 +96,17 @@ class AccessDeniedScreen extends StatelessWidget {
                               const SizedBox(width: 12),
                               Expanded(
                                 child: FilledButton(
-                                  onPressed: () => context.go('/projects'),
-                                  child: const Text('My projects'),
+                                  onPressed: () async {
+                                    await ProjectAccessService.instance.load();
+                                    if (!context.mounted) return;
+                                    final pid = projectId;
+                                    if (pid != null && ProjectAccessService.instance.canAccess(pid)) {
+                                      context.go('/p/$pid');
+                                    } else {
+                                      context.go('/projects');
+                                    }
+                                  },
+                                  child: const Text('Try again'),
                                 ),
                               ),
                             ],

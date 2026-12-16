@@ -115,6 +115,14 @@ GoRouter createRouter() {
       if (loc.startsWith('/admin/users') && !auth.isAdmin) return '/projects';
       if (loc.startsWith('/admin/notifications') && !auth.isPlatformOwner) return '/projects';
 
+      // Leave /access-denied once membership loads successfully for that project.
+      if (loc.startsWith('/access-denied') && auth.isLoggedIn) {
+        final deniedPid = state.uri.queryParameters['project'];
+        if (deniedPid != null && access.loaded && access.canAccess(deniedPid)) {
+          return '/p/$deniedPid';
+        }
+      }
+
       final pid = state.pathParameters['projectId'];
       if (pid != null && auth.isLoggedIn && access.loaded) {
         if (!access.canAccess(pid)) {

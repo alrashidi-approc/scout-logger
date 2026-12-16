@@ -19,8 +19,10 @@ Future<void> main() async {
   usePathUrlStrategy();
 
   runApp(const _BootSplash());
+  // AppConfig must finish first — AuthService/ProjectAccess hit AppConfig.I.apiBaseUrl.
+  // Parallel load raced and left membership empty → false "access denied" after refresh.
+  await AppConfig.load();
   await Future.wait([
-    AppConfig.load(),
     AuthService.instance.load(),
     PeriodState.instance.load(),
   ]);

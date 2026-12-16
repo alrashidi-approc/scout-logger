@@ -12,32 +12,46 @@ class ProjectAccessService extends ChangeNotifier {
   final _api = ScoutApi();
   final Map<String, String> _roles = {};
   bool _loaded = false;
+  bool _loading = false;
 
   bool get loaded => _loaded;
+  bool get loading => _loading;
 
   Future<void> load() async {
     final auth = AuthService.instance;
     if (!auth.isLoggedIn) {
       _roles.clear();
       _loaded = true;
+      _loading = false;
       notifyListeners();
       return;
     }
+    if (_loading) return;
+    _loading = true;
     try {
       final projects = await _api.fetchProjects();
       _roles
         ..clear()
-        ..addEntries(projects.map((p) => MapEntry(p['id'] as String, (p['role'] as String?) ?? 'member')));
+        ..addEntries(projects.map((p) {
+          final id = p['id']?.toString();
+          if (id == null || id.isEmpty) return null;
+          return MapEntry(id, (p['role'] as String?) ?? 'member');
+        }).whereType<MapEntry<String, String>>());
+      _loaded = true;
     } catch (_) {
-      _roles.clear();
+      // Keep prior roles if any; never treat a fetch failure as "no membership".
+      // Router only denies when loaded==true and canAccess==false.
+      if (_roles.isEmpty) _loaded = false;
+    } finally {
+      _loading = false;
+      notifyListeners();
     }
-    _loaded = true;
-    notifyListeners();
   }
 
   void clear() {
     _roles.clear();
     _loaded = false;
+    _loading = false;
     notifyListeners();
   }
 

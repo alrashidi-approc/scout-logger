@@ -41,9 +41,10 @@ class AuthService extends ChangeNotifier {
       final ok = await _restoreSession();
       if (!ok) await logout(silent: true);
     }
+    // Membership before ready — router must not see logged-in + empty roles.
+    if (isLoggedIn) await ProjectAccessService.instance.load();
     _ready = true;
     notifyListeners();
-    if (isLoggedIn) await ProjectAccessService.instance.load();
   }
 
   Future<bool> _restoreSession() async {
@@ -167,8 +168,10 @@ class AuthService extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_tokenKey, token);
     await prefs.setBool(_rememberKey, rememberMe);
-    notifyListeners();
+    // Load membership before notifying so login?from=/p/... redirect does not
+    // evaluate canAccess against an empty (or stale unloaded) map.
     await ProjectAccessService.instance.load();
+    notifyListeners();
   }
 
   Uri _uri(String path) {

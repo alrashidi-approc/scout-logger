@@ -121,11 +121,10 @@ RSYNC_EXCLUDES=(
   --exclude apps/dashboard/test
   --exclude apps/server/test
   --exclude packages/scout_models/test
-  --exclude '**/test/goldens/failures'
 )
 
 echo "==> Uploading to ${HETZNER_HOST}:${HETZNER_DIR}..."
-ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" "mkdir -p '${HETZNER_DIR}'"
+ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" "mkdir -p ${HETZNER_DIR}"
 # shellcheck disable=SC2086
 rsync -az --delete -e "${RSYNC_SSH}" "${RSYNC_EXCLUDES[@]}" "${ROOT}/" "${HETZNER_HOST}:${HETZNER_DIR}/"
 
@@ -142,14 +141,9 @@ echo "==> Bootstrap + build + start on server..."
 # Run a real script file (rsynced above) — never `ssh bash -s <<EOF`.
 # pg_dump/podman exec inherit stdin and would eat the rest of a heredoc,
 # so migrate + compose up -d never ran after backup.
+# Pass env via ssh env= so we avoid nested quote bugs on bash 3.2 / macOS.
 ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" \
-  "cd '${HETZNER_DIR}' && \
-   RESET_DB='${RESET_DB:-0}' \
-   SKIP_PREDEPLOY_BACKUP='${SKIP_PREDEPLOY_BACKUP:-0}' \
-   PREDEPLOY_SHA='${PREDEPLOY_SHA}' \
-   PORT='${PORT}' \
-   DASHBOARD_WEB_PATH='${DASHBOARD_WEB_PATH}' \
-   bash scripts/deploy-on-server.sh"
+  "export RESET_DB=${RESET_DB:-0} SKIP_PREDEPLOY_BACKUP=${SKIP_PREDEPLOY_BACKUP:-0} PREDEPLOY_SHA=${PREDEPLOY_SHA} PORT=${PORT} DASHBOARD_WEB_PATH=${DASHBOARD_WEB_PATH}; cd ${HETZNER_DIR} && bash scripts/deploy-on-server.sh"
 
 IP="${HETZNER_HOST#*@}"
 PUBLIC="${PUBLIC_URL:-http://${IP}:${PORT}}"
@@ -158,14 +152,15 @@ echo ""
 echo "Deploy finished."
 echo "  Health     ${PUBLIC}/health"
 echo "  Dashboard  ${PUBLIC}/${DASHBOARD_WEB_PATH}/"
-echo "  Logs       ssh ${HETZNER_HOST} 'cd ${HETZNER_DIR} && bash scripts/compose.sh logs -f server'"
-echo "  Restart    ssh ${HETZNER_HOST} 'cd ${HETZNER_DIR} && bash scripts/compose.sh restart server'"
-echo "  Watchdog   ssh ${HETZNER_HOST} 'systemctl status scout-watchdog.timer'"
+echo "  Logs       ssh ${HETZNER_HOST} \"cd ${HETZNER_DIR} && bash scripts/compose.sh logs -f server\""
+echo "  Restart    ssh ${HETZNER_HOST} \"cd ${HETZNER_DIR} && bash scripts/compose.sh restart server\""
+echo "  Watchdog   ssh ${HETZNER_HOST} \"systemctl status scout-watchdog.timer\""
 
-HEALTH="$(ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" "curl -sf -o /dev/null -w '%{http_code}' http://127.0.0.1:${PORT}/health" || echo "000")"
+HEALTH="$(ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" "curl -sf -o /dev/null -w %{http_code} http://127.0.0.1:${PORT}/health" || true)"
+HEALTH="${HEALTH:-000}"
 if [[ "$HEALTH" != "200" ]]; then
   echo ""
   echo "Health check failed (${HEALTH}). Logs:"
-  ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" "cd '${HETZNER_DIR}' && bash scripts/compose.sh logs --tail=40 server" || true
+  ssh "${SSH_OPTS[@]}" "$HETZNER_HOST" "cd ${HETZNER_DIR} && bash scripts/compose.sh logs --tail=40 server" || true
   exit 1
 fi
