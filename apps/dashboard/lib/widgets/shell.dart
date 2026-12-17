@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:scout_models/scout_models.dart';
@@ -6,8 +8,8 @@ import 'package:url_launcher/link.dart';
 import '../services/dashboard_scope.dart';
 import '../services/api_client.dart';
 import '../services/auth_service.dart';
+import '../services/environment_state.dart';
 import '../services/period_state.dart';
-import '../services/project_access_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/scout_tokens.dart';
 import '../theme/scout_typography.dart';
@@ -59,6 +61,7 @@ class _DashboardShellState extends State<DashboardShell> {
 
   Future<void> _loadProject() async {
     final id = widget.projectId;
+    EnvironmentState.instance.bindProject(id);
     if (id == null) {
       if (mounted) {
         setState(() {
@@ -69,21 +72,10 @@ class _DashboardShellState extends State<DashboardShell> {
       }
       return;
     }
+    unawaited(_loadEnvFacets(id));
     try {
-      final results = await Future.wait([
-        _api.fetchProjects(),
-        _api.fetchProjectSettings(id),
-      ]);
-      final projects = results[0] as List<Map<String, dynamic>>;
-      final settings = results[1] as Map<String, dynamic>;
-      ProjectAccessService.instance.mergeFromProjects(projects);
-      String? name;
-      for (final p in projects) {
-        if (p['id'] == id) {
-          name = p['name'] as String?;
-          break;
-        }
-      }
+      final settings = await _api.fetchProjectSettings(id);
+      final name = settings['projectName'] as String?;
       if (mounted) {
         setState(() {
           _projectName = name ?? id;
@@ -97,6 +89,24 @@ class _DashboardShellState extends State<DashboardShell> {
           _wafVisible = true;
         });
       }
+    }
+  }
+
+  Future<void> _loadEnvFacets(String projectId) async {
+    try {
+      final facets = await _api.fetchFilterFacets(
+        projectId,
+        period: PeriodState.instance.period,
+      );
+      final envs = (facets['environments'] as List?)
+              ?.map((e) => e.toString())
+              .where((e) => e.trim().isNotEmpty)
+              .toList() ??
+          [];
+      if (EnvironmentState.instance.projectId != projectId) return;
+      await EnvironmentState.instance.setOptions(envs);
+    } catch (_) {
+      // Keep saved selection; options fill in on the next successful facets load.
     }
   }
 
@@ -133,7 +143,11 @@ class _DashboardShellState extends State<DashboardShell> {
     if (i < 0 || i >= items.length) return '/projects';
     final suffix = items[i].suffix;
     final path = suffix.isEmpty ? '/p/$id' : '/p/$id$suffix';
-    return Uri(path: path, queryParameters: periodQ).toString();
+    final q = EnvironmentState.replaceInQuery(
+      Map<String, String>.from(periodQ),
+      EnvironmentState.instance.environment,
+    );
+    return Uri(path: path, queryParameters: q.isEmpty ? null : q).toString();
   }
 
   void _onNav(int i, BuildContext context) {
@@ -415,22 +429,47 @@ class _DashboardShellState extends State<DashboardShell> {
     final selected = _selectedIndex(context);
 
     final topBar = ListenableBuilder(
-      listenable: PeriodState.instance,
-      builder: (context, _) => _TopBar(
+      listenable: Listenable.merge([PeriodState.instance, EnvironmentState.instance]),
+      builder: (context, _) {
+        final env = EnvironmentState.instance.environment;
+        final envOpts = EnvironmentState.instance.options;
+        final envChoices = [
+          ...envOpts,
+          if (env != null && !envOpts.contains(env)) env,
+        ];
+        return _TopBar(
         compact: compact,
         drawerMode: false,
         projectName: _projectName,
         period: PeriodState.instance.period,
+        environment: env,
+        environmentOptions: envChoices,
         onMenu: () {},
         onProjects: () => context.go('/projects'),
         onPeriodChanged: (p) async {
           await PeriodState.instance.setPeriod(p);
+          final id = widget.projectId;
+          if (id != null) unawaited(_loadEnvFacets(id));
           if (!context.mounted) return;
           final uri = GoRouterState.of(context).uri;
           if (!uri.path.startsWith('/p/')) return;
           context.go(uri.replace(queryParameters: PeriodFilter.replaceInQuery(uri.queryParameters, p)).toString());
         },
-      ),
+        onEnvironmentChanged: (next) async {
+          await EnvironmentState.instance.setEnvironment(next);
+          if (!context.mounted) return;
+          final uri = GoRouterState.of(context).uri;
+          if (!uri.path.startsWith('/p/')) return;
+          context.go(
+            uri
+                .replace(
+                  queryParameters: EnvironmentState.replaceInQuery(uri.queryParameters, next),
+                )
+                .toString(),
+          );
+        },
+      );
+      },
     );
 
     final content = ColoredBox(
@@ -499,18 +538,24 @@ class _TopBar extends StatelessWidget {
     required this.drawerMode,
     required this.projectName,
     required this.period,
+    required this.environment,
+    required this.environmentOptions,
     required this.onMenu,
     required this.onProjects,
     required this.onPeriodChanged,
+    required this.onEnvironmentChanged,
   });
 
   final bool compact;
   final bool drawerMode;
   final String? projectName;
   final PeriodFilter period;
+  final String? environment;
+  final List<String> environmentOptions;
   final VoidCallback onMenu;
   final VoidCallback onProjects;
   final ValueChanged<PeriodFilter> onPeriodChanged;
+  final ValueChanged<String?> onEnvironmentChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -561,17 +606,42 @@ class _TopBar extends StatelessWidget {
                       color: AppTheme.text),
                 ),
               ),
-              if (compact)
+              if (compact) ...[
+                PopupMenuButton<String?>(
+                  tooltip: 'Environment · ${environment ?? 'All'}',
+                  initialValue: environment,
+                  onSelected: onEnvironmentChanged,
+                  itemBuilder: (_) => [
+                    const PopupMenuItem<String?>(value: null, child: Text('All')),
+                    for (final e in environmentOptions)
+                      PopupMenuItem<String?>(value: e, child: Text(e)),
+                  ],
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4),
+                    child: Icon(Icons.layers_outlined, size: 20),
+                  ),
+                ),
                 IconButton(
                   tooltip: 'Time range · ${period.label()}',
                   onPressed: () => showPeriodPicker(context, current: period, onSelected: onPeriodChanged),
                   icon: const Icon(Icons.date_range, size: 20),
-                )
-              else
+                ),
+              ] else ...[
+                SizedBox(
+                  width: 160,
+                  child: FacetDropdown(
+                    label: 'Environment',
+                    options: environmentOptions,
+                    selected: environment,
+                    onSelected: onEnvironmentChanged,
+                  ),
+                ),
+                const SizedBox(width: 8),
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 420),
                   child: PeriodFilterBar(value: period, onChanged: onPeriodChanged),
                 ),
+              ],
             ] else ...[
               if (!drawerMode) ...[
                 ScoutLogo(

@@ -57,7 +57,9 @@ Future<void> main() async {
 
     expect(listed['eventCount'], overview['eventsToday']);
     expect(row!['eventCount'], isNot(stored), reason: 'received totals keep purged days in daily_stats');
+    // storedEventCount is estimated from daily_stats + retention (no events COUNT(*)).
     expect(row['storedEventCount'], stored);
+    expect(listed['storedEventCount'], stored);
     expect(row['retentionRoutineDays'], 14);
     expect(row['retentionErrorDays'], 45);
 

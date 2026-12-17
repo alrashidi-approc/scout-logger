@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../services/api_client.dart';
+import '../../services/environment_state.dart';
 import '../../services/period_state.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/date_range.dart';
@@ -189,7 +190,7 @@ class _ActivityHubScreenState extends State<ActivityHubScreen> {
                   initialCategory: q['category'],
                   initialQuery: q['q'],
                   initialCountry: q['country'],
-                  initialEnvironment: q['environment'],
+                  initialEnvironment: EnvironmentState.instance.resolve(widget.projectId, q),
                   initialAppVersion: q['appVersion'],
                   initialDeviceName: q['device'] ?? q['deviceName'],
                   initialView: q['view'] ?? 'focus',

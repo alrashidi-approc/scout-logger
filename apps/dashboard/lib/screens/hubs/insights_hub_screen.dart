@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/environment_state.dart';
 import '../../services/period_state.dart';
 import '../../utils/date_range.dart';
 import '../../utils/ui_visibility.dart';
@@ -71,7 +72,11 @@ class _InsightsHubScreenState extends State<InsightsHubScreen> {
               const Divider(height: 32),
               SizedBox(
                 height: MediaQuery.sizeOf(context).height * 0.85,
-                child: WafRejectsScreen(projectId: widget.projectId, initialPeriod: widget.initialPeriod),
+                child: WafRejectsScreen(
+                  projectId: widget.projectId,
+                  initialPeriod: widget.initialPeriod,
+                  initialEnvironment: EnvironmentState.instance.resolve(widget.projectId, const {}),
+                ),
               ),
             ],
           ),

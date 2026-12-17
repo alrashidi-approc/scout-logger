@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:scout_models/scout_models.dart';
@@ -324,22 +326,14 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     });
     try {
       await ProjectAccessService.instance.ensureAccess(widget.projectId);
+      // Don't block on facets or the full projects catalog — both used to dominate TTFB.
       final results = await Future.wait([
         _api.fetchProjectSettings(widget.projectId),
         _api.fetchSdkHealth(widget.projectId),
-        _api.fetchFilterFacets(widget.projectId,
-            period: const PeriodFilter.days(90)),
-        _api.fetchProjects(),
       ]);
       final settings = results[0] as Map<String, dynamic>;
       final health = results[1] as Map<String, dynamic>;
-      final facets = results[2] as Map<String, dynamic>;
-      final projects = results[3] as List<Map<String, dynamic>>;
-      ProjectAccessService.instance.mergeFromProjects(projects);
-      final projectName = projects
-          .where((p) => p['id'] == widget.projectId)
-          .map((p) => p['name'] as String?)
-          .firstOrNull;
+      final projectName = settings['projectName'] as String?;
       String? role = AuthService.instance.isAdmin
           ? 'owner'
           : ProjectAccessService.instance.role(widget.projectId);
@@ -405,14 +399,6 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
               ).visible ??
               ApiHitsConfig.defaultVisible;
           _uiVisibility = uiVisibilityFromSettings(settings);
-          _facetEnvironments = (facets['environments'] as List?)
-                  ?.map((e) => e.toString())
-                  .toList() ??
-              [];
-          _facetAppVersions = (facets['appVersions'] as List?)
-                  ?.map((e) => e.toString())
-                  .toList() ??
-              [];
           _sdkHealth = health;
           _setIssueRules(IssueRules.fromJson(settings['issueRules']));
           _hasData = true;
@@ -424,6 +410,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
         UiVisibilityStore.instance.applySettings(widget.projectId, {'uiVisibility': uiVisibilityToJson(_uiVisibility)});
         _writeCache();
       }
+      unawaited(_enrichFacets());
     } catch (e) {
       DashboardLogService.record(
           projectId: widget.projectId, message: formatLoadError(e));
@@ -435,6 +422,23 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           _refreshing = false;
         });
       }
+    }
+  }
+
+  Future<void> _enrichFacets() async {
+    try {
+      final facets = await _api.fetchFilterFacets(
+        widget.projectId,
+        period: const PeriodFilter.days(90),
+      );
+      if (!mounted) return;
+      setState(() {
+        _facetEnvironments = (facets['environments'] as List?)?.map((e) => e.toString()).toList() ?? [];
+        _facetAppVersions = (facets['appVersions'] as List?)?.map((e) => e.toString()).toList() ?? [];
+      });
+      _writeCache();
+    } catch (_) {
+      // Facets only enrich WAF env/version chips.
     }
   }
 
@@ -533,10 +537,11 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     };
   }
 
-  Map<int, String> _faultOverridesToSave() {
-    final out = <int, String>{};
+  /// JSON object keys must be strings — int keys blow up jsonEncode.
+  Map<String, String> _faultOverridesToSave() {
+    final out = <String, String>{};
     for (final e in _faultEdits.entries) {
-      if (e.value != defaultNetworkFaultClassName(e.key)) out[e.key] = e.value;
+      if (e.value != defaultNetworkFaultClassName(e.key)) out['${e.key}'] = e.value;
     }
     return out;
   }

@@ -8,6 +8,7 @@ import 'router/app_router.dart';
 import 'services/auth_service.dart';
 import 'services/dashboard_log_service.dart';
 import 'services/dashboard_scope.dart';
+import 'services/environment_state.dart';
 import 'services/period_state.dart';
 import 'theme/app_theme.dart';
 import 'theme/scroll_behavior.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
   await Future.wait([
     AuthService.instance.load(),
     PeriodState.instance.load(),
+    EnvironmentState.instance.load(),
   ]);
 
   final prevFlutter = FlutterError.onError;
