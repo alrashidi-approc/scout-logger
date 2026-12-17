@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 
 import '../services/api_client.dart';
 import '../services/auth_service.dart';
+import '../services/project_access_service.dart';
 import '../services/screen_cache.dart';
 import '../utils/labels.dart';
 import '../theme/app_theme.dart';
@@ -73,6 +74,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     });
     try {
       final projects = await _api.fetchProjects();
+      ProjectAccessService.instance.mergeFromProjects(projects);
       ScreenCache.instance.write(_cacheKey, projects);
       if (mounted) setState(() {
         _projects = projects;

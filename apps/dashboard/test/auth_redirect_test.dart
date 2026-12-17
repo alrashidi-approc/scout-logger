@@ -11,7 +11,7 @@ void main() {
     bool loggedIn = false,
     bool isAdmin = false,
     bool isPlatformOwner = false,
-    bool accessLoaded = false,
+    Set<String> resolved = const {},
     Set<String> memberOf = const {},
     Set<String> canNotify = const {},
   }) {
@@ -24,7 +24,7 @@ void main() {
       loggedIn: loggedIn,
       isAdmin: isAdmin,
       isPlatformOwner: isPlatformOwner,
-      accessLoaded: accessLoaded,
+      accessResolved: resolved.contains,
       canAccess: memberOf.contains,
       canManageNotifications: canNotify.contains,
     );
@@ -55,37 +55,37 @@ void main() {
     );
   });
 
-  test('membership not loaded yet → do not deny project', () {
+  test('project access not resolved yet → do not deny', () {
     expect(
       redirect(
         loc: '/p/pid-1',
         pathParameters: {'projectId': 'pid-1'},
         loggedIn: true,
-        accessLoaded: false,
+        resolved: {},
       ),
       isNull,
     );
   });
 
-  test('loaded + not a member → access-denied', () {
+  test('resolved + not a member → access-denied', () {
     expect(
       redirect(
         loc: '/p/pid-1',
         pathParameters: {'projectId': 'pid-1'},
         loggedIn: true,
-        accessLoaded: true,
+        resolved: {'pid-1'},
       ),
       '/access-denied?project=pid-1',
     );
   });
 
-  test('loaded + member → stay', () {
+  test('resolved + member → stay', () {
     expect(
       redirect(
         loc: '/p/pid-1',
         pathParameters: {'projectId': 'pid-1'},
         loggedIn: true,
-        accessLoaded: true,
+        resolved: {'pid-1'},
         memberOf: {'pid-1'},
       ),
       isNull,
@@ -99,7 +99,7 @@ void main() {
         path: '/access-denied',
         query: {'project': 'pid-1'},
         loggedIn: true,
-        accessLoaded: true,
+        resolved: {'pid-1'},
         memberOf: {'pid-1'},
       ),
       '/p/pid-1',
@@ -113,7 +113,7 @@ void main() {
         path: '/access-denied',
         query: {'project': 'pid-1'},
         loggedIn: true,
-        accessLoaded: true,
+        resolved: {'pid-1'},
       ),
       isNull,
     );
@@ -125,7 +125,7 @@ void main() {
         loc: '/p/pid-1/notifications',
         pathParameters: {'projectId': 'pid-1'},
         loggedIn: true,
-        accessLoaded: true,
+        resolved: {'pid-1'},
         memberOf: {'pid-1'},
       ),
       '/access-denied?project=pid-1&reason=role',
@@ -135,7 +135,7 @@ void main() {
         loc: '/p/pid-1/notifications',
         pathParameters: {'projectId': 'pid-1'},
         loggedIn: true,
-        accessLoaded: true,
+        resolved: {'pid-1'},
         memberOf: {'pid-1'},
         canNotify: {'pid-1'},
       ),

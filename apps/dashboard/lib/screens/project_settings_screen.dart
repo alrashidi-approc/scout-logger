@@ -323,9 +323,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       );
     });
     try {
-      if (!ProjectAccessService.instance.loaded) {
-        await ProjectAccessService.instance.load();
-      }
+      await ProjectAccessService.instance.ensureAccess(widget.projectId);
       final results = await Future.wait([
         _api.fetchProjectSettings(widget.projectId),
         _api.fetchSdkHealth(widget.projectId),
@@ -337,6 +335,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       final health = results[1] as Map<String, dynamic>;
       final facets = results[2] as Map<String, dynamic>;
       final projects = results[3] as List<Map<String, dynamic>>;
+      ProjectAccessService.instance.mergeFromProjects(projects);
       final projectName = projects
           .where((p) => p['id'] == widget.projectId)
           .map((p) => p['name'] as String?)

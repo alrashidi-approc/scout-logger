@@ -125,6 +125,13 @@ class ScoutApi {
     return jsonListMaps(json['projects']);
   }
 
+  /// Lightweight membership check — no analytics aggregates.
+  Future<Map<String, dynamic>> fetchProjectAccess(String projectId) async {
+    final res = await _client.get(_uri('/api/projects/$projectId/access'), headers: _headers);
+    _ok(res, projectId: projectId);
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
   Future<Map<String, dynamic>> createProject(String name) async {
     final res = await _client.post(
       _uri('/api/projects'),

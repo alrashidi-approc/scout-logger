@@ -7,6 +7,7 @@ import '../services/dashboard_scope.dart';
 import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../services/period_state.dart';
+import '../services/project_access_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/scout_tokens.dart';
 import '../theme/scout_typography.dart';
@@ -75,6 +76,7 @@ class _DashboardShellState extends State<DashboardShell> {
       ]);
       final projects = results[0] as List<Map<String, dynamic>>;
       final settings = results[1] as Map<String, dynamic>;
+      ProjectAccessService.instance.mergeFromProjects(projects);
       String? name;
       for (final p in projects) {
         if (p['id'] == id) {

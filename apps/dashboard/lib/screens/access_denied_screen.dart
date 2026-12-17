@@ -103,14 +103,16 @@ class AccessDeniedScreen extends StatelessWidget {
                               Expanded(
                                 child: FilledButton(
                                   onPressed: () async {
-                                    await ProjectAccessService.instance.load();
-                                    if (!context.mounted) return;
                                     final pid = projectId;
-                                    if (pid != null && ProjectAccessService.instance.canAccess(pid)) {
-                                      context.go('/p/$pid');
-                                    } else {
-                                      context.go('/projects');
+                                    if (pid != null) {
+                                      final ok = await ProjectAccessService.instance.ensureAccess(pid, force: true);
+                                      if (!context.mounted) return;
+                                      if (ok) {
+                                        context.go('/p/$pid');
+                                        return;
+                                      }
                                     }
+                                    if (context.mounted) context.go('/projects');
                                   },
                                   child: const Text('Try again'),
                                 ),

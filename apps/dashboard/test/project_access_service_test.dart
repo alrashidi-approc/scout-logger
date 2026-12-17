@@ -22,42 +22,69 @@ void main() {
     expect(roles, {'abc': 'owner', '42': 'member'});
   });
 
-  test('fetch failure with empty roles must not mark loaded (avoids false deny)', () {
-    expect(accessLoadedAfterFetchFailure(hadRoles: false), isFalse);
-    expect(accessLoadedAfterFetchFailure(hadRoles: true), isTrue);
+  test('isAccessDeniedStatus treats 404/403 as no membership', () {
+    expect(isAccessDeniedStatus(404), isTrue);
+    expect(isAccessDeniedStatus(403), isTrue);
+    expect(isAccessDeniedStatus(401), isFalse);
+    expect(isAccessDeniedStatus(500), isFalse);
+    expect(isAccessDeniedStatus(null), isFalse);
   });
 
   test('canAccess uses seeded membership; clear wipes it', () {
     final access = ProjectAccessService.instance;
     AuthService.instance.debugPrimeSession(token: 't');
-    access.debugReplaceRoles({'pid-1': 'member'}, loaded: true);
+    access.debugReplaceRoles({'pid-1': 'member'});
 
-    expect(access.loaded, isTrue);
+    expect(access.isResolved('pid-1'), isTrue);
     expect(access.canAccess('pid-1'), isTrue);
+    expect(access.isResolved('other'), isFalse);
     expect(access.canAccess('other'), isFalse);
 
     access.clear();
-    expect(access.loaded, isFalse);
+    expect(access.isResolved('pid-1'), isFalse);
     expect(access.canAccess('pid-1'), isFalse);
   });
 
-  test('admin bypasses membership map', () {
+  test('denied project is resolved but not accessible', () {
+    final access = ProjectAccessService.instance;
+    AuthService.instance.debugPrimeSession(token: 't');
+    access.debugMarkDenied('pid-1');
+
+    expect(access.isResolved('pid-1'), isTrue);
+    expect(access.canAccess('pid-1'), isFalse);
+  });
+
+  test('admin bypasses membership map and is always resolved', () {
     AuthService.instance.debugPrimeSession(
       token: 't',
       user: {'email': 'a@b.c', 'globalRole': 'admin'},
     );
-    ProjectAccessService.instance.debugReplaceRoles({}, loaded: true);
+    ProjectAccessService.instance.clear();
+    expect(ProjectAccessService.instance.isResolved('any-project'), isTrue);
     expect(ProjectAccessService.instance.canAccess('any-project'), isTrue);
   });
 
   test('logout clears membership cache', () async {
     AuthService.instance.debugPrimeSession(token: 't');
-    ProjectAccessService.instance.debugReplaceRoles({'pid-1': 'owner'}, loaded: true);
+    ProjectAccessService.instance.debugReplaceRoles({'pid-1': 'owner'});
 
     await AuthService.instance.logout();
 
     expect(AuthService.instance.isLoggedIn, isFalse);
-    expect(ProjectAccessService.instance.loaded, isFalse);
+    expect(ProjectAccessService.instance.isResolved('pid-1'), isFalse);
     expect(ProjectAccessService.instance.canAccess('pid-1'), isFalse);
+  });
+
+  test('mergeFromProjects warms role cache without marking others denied', () {
+    final access = ProjectAccessService.instance;
+    AuthService.instance.debugPrimeSession(token: 't');
+    access.mergeFromProjects([
+      {'id': 'a', 'role': 'owner'},
+      {'id': 'b', 'role': 'member'},
+    ]);
+
+    expect(access.canAccess('a'), isTrue);
+    expect(access.role('a'), 'owner');
+    expect(access.isResolved('missing'), isFalse);
   });
 }

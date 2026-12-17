@@ -8,7 +8,7 @@ String? resolveAuthRedirect({
   required bool loggedIn,
   required bool isAdmin,
   required bool isPlatformOwner,
-  required bool accessLoaded,
+  required bool Function(String projectId) accessResolved,
   required bool Function(String projectId) canAccess,
   required bool Function(String projectId) canManageNotifications,
 }) {
@@ -39,16 +39,16 @@ String? resolveAuthRedirect({
   if (loc.startsWith('/admin/users') && !isAdmin) return '/projects';
   if (loc.startsWith('/admin/notifications') && !isPlatformOwner) return '/projects';
 
-  // Leave /access-denied once membership loads successfully for that project.
+  // Leave /access-denied once membership resolves successfully for that project.
   if (loc.startsWith('/access-denied') && loggedIn) {
     final deniedPid = uri.queryParameters['project'];
-    if (deniedPid != null && accessLoaded && canAccess(deniedPid)) {
+    if (deniedPid != null && accessResolved(deniedPid) && canAccess(deniedPid)) {
       return '/p/$deniedPid';
     }
   }
 
   final pid = pathParameters['projectId'];
-  if (pid != null && loggedIn && accessLoaded) {
+  if (pid != null && loggedIn && accessResolved(pid)) {
     if (!canAccess(pid)) {
       return '/access-denied?project=${Uri.encodeComponent(pid)}';
     }

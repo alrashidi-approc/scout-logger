@@ -180,9 +180,7 @@ class _ProjectNotificationsScreenState extends State<ProjectNotificationsScreen>
       );
     });
     try {
-      if (!ProjectAccessService.instance.loaded) {
-        await ProjectAccessService.instance.load();
-      }
+      await ProjectAccessService.instance.ensureAccess(widget.projectId);
       // Don't wait on facets — that endpoint used to scan 30d of events (~25s).
       final results = await Future.wait([
         _api.fetchProjectNotifications(widget.projectId),

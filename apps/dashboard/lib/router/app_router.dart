@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -92,18 +94,27 @@ GoRouter createRouter() {
         ),
       ),
     ),
-    redirect: (context, state) => resolveAuthRedirect(
-      matchedLocation: state.matchedLocation,
-      uri: state.uri,
-      pathParameters: state.pathParameters,
-      authReady: auth.isReady,
-      loggedIn: auth.isLoggedIn,
-      isAdmin: auth.isAdmin,
-      isPlatformOwner: auth.isPlatformOwner,
-      accessLoaded: access.loaded,
-      canAccess: access.canAccess,
-      canManageNotifications: access.canManageNotifications,
-    ),
+    redirect: (context, state) {
+      final pid = state.pathParameters['projectId'] ??
+          (state.matchedLocation.startsWith('/access-denied')
+              ? state.uri.queryParameters['project']
+              : null);
+      if (auth.isReady && auth.isLoggedIn && pid != null && !access.isResolved(pid)) {
+        unawaited(access.ensureAccess(pid));
+      }
+      return resolveAuthRedirect(
+        matchedLocation: state.matchedLocation,
+        uri: state.uri,
+        pathParameters: state.pathParameters,
+        authReady: auth.isReady,
+        loggedIn: auth.isLoggedIn,
+        isAdmin: auth.isAdmin,
+        isPlatformOwner: auth.isPlatformOwner,
+        accessResolved: access.isResolved,
+        canAccess: access.canAccess,
+        canManageNotifications: access.canManageNotifications,
+      );
+    },
     routes: [
       GoRoute(
         path: '/login',

@@ -16,7 +16,7 @@ void main() {
       token: 'tok',
       user: {'email': 'user@example.com', 'globalRole': 'user'},
     );
-    ProjectAccessService.instance.debugReplaceRoles({'other': 'member'}, loaded: true);
+    ProjectAccessService.instance.debugReplaceRoles({'other': 'member'});
   });
 
   tearDown(() async {
@@ -62,7 +62,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(AuthService.instance.isLoggedIn, isFalse);
-    expect(ProjectAccessService.instance.loaded, isFalse);
+    expect(ProjectAccessService.instance.isResolved('other'), isFalse);
     expect(find.text('LOGIN_PAGE'), findsOneWidget);
     expect(find.text('PROJECTS_PAGE'), findsNothing);
   });
