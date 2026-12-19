@@ -142,7 +142,12 @@ class _UserDetailScreenState extends State<UserDetailScreen> {
     return ListView(
       padding: pageInsets(context, top: 16, bottom: pagePad(context)),
       children: [
-        TextButton.icon(onPressed: () => popOrGo(context, '/p/${widget.projectId}/users'), icon: const Icon(Icons.arrow_back, size: 18), label: const Text('Users')),
+        if (!isCompact(context))
+          TextButton.icon(
+            onPressed: () => popOrGo(context, '/p/${widget.projectId}/users'),
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: const Text('Users'),
+          ),
         PageHeader(
           title: title,
           subtitle: _revealed

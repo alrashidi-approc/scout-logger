@@ -20,7 +20,7 @@ class ProjectNavItem {
   final ProjectNavGroup group;
 }
 
-/// Six primary destinations — hubs host the former Advanced screens via `?tab=`.
+/// Six primary hubs, plus optional WAF / API hits (settings toggles → drawer/sidebar).
 List<ProjectNavItem> projectNavItems({
   required bool wafVisible,
   required bool apiHitsVisible,
@@ -62,9 +62,23 @@ List<ProjectNavItem> projectNavItems({
           label: 'Settings',
           suffix: '/settings',
           group: ProjectNavGroup.primary),
+      if (apiHitsVisible)
+        const ProjectNavItem(
+            icon: Icons.api_outlined,
+            activeIcon: Icons.api,
+            label: 'API hits',
+            suffix: '/api-hits',
+            group: ProjectNavGroup.footer),
+      if (wafVisible)
+        const ProjectNavItem(
+            icon: Icons.security_outlined,
+            activeIcon: Icons.security,
+            label: 'WAF rejects',
+            suffix: '/waf',
+            group: ProjectNavGroup.footer),
     ];
 
-/// Maps current and legacy paths onto the six hub nav items.
+/// Maps current and legacy paths onto nav items (footer extras win over Insights).
 int projectNavIndexForPath(List<ProjectNavItem> items, String path) {
   int indexFor(String suffix) {
     for (var i = 0; i < items.length; i++) {
@@ -76,6 +90,15 @@ int projectNavIndexForPath(List<ProjectNavItem> items, String path) {
   if (path.contains('/settings') || path.contains('/notifications')) return indexFor('/settings');
   if (path.contains('/uptime') || path.contains('/health-check') || path.contains('/health')) {
     return indexFor('/uptime');
+  }
+  // Prefer dedicated footer entries when the settings toggle added them.
+  if (path.contains('/waf')) {
+    final waf = indexFor('/waf');
+    if (items[waf].suffix == '/waf') return waf;
+  }
+  if (path.contains('/api-hits')) {
+    final api = indexFor('/api-hits');
+    if (items[api].suffix == '/api-hits') return api;
   }
   if (path.contains('/insights') ||
       path.contains('/analytics') ||

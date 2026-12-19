@@ -31,11 +31,14 @@ class PageHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compact = isCompact(context);
+    // Shell top bar already owns the period control on compact — a second
+    // chip here stacks into a third sticky header and steals scroll space.
+    final showPeriod = period != null && !compact;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(title, style: TextStyle(fontSize: compact ? 20 : 26, fontWeight: FontWeight.w800, color: AppTheme.text)),
-        if (subtitle != null || period != null) ...[
+        if (subtitle != null || showPeriod) ...[
           const SizedBox(height: 6),
           Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
@@ -43,7 +46,7 @@ class PageHeader extends StatelessWidget {
             runSpacing: 6,
             children: [
               if (subtitle != null) Text(subtitle!, style: TextStyle(color: AppTheme.muted, fontSize: compact ? 12 : 13)),
-              if (period != null) PeriodChip(period: period!, onTap: onPeriodTap),
+              if (showPeriod) PeriodChip(period: period!, onTap: onPeriodTap),
             ],
           ),
         ],

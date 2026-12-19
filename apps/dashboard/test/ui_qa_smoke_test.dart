@@ -158,14 +158,21 @@ void main() {
 
   test('feature parity: six primary nav hubs still present', () {
     final items = projectNavItems(wafVisible: true, apiHitsVisible: true);
-    expect(items.map((e) => e.suffix).toList(), [
-      '',
-      '/issues',
-      '/activity',
-      '/insights',
-      '/uptime',
-      '/settings',
-    ]);
+    expect(
+      items.where((e) => e.group == ProjectNavGroup.primary).map((e) => e.suffix).toList(),
+      [
+        '',
+        '/issues',
+        '/activity',
+        '/insights',
+        '/uptime',
+        '/settings',
+      ],
+    );
+    expect(
+      items.where((e) => e.group == ProjectNavGroup.footer).map((e) => e.suffix).toList(),
+      ['/api-hits', '/waf'],
+    );
   });
 
   test('feature parity: Labs visibility catalog is non-empty', () {

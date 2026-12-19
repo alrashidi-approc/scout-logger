@@ -2,6 +2,7 @@
 library;
 
 import 'package:flutter/foundation.dart';
+import 'package:scout_models/scout_models.dart';
 
 /// Stable keys stored under project `settings.uiVisibility`.
 abstract final class UiVisibilityKeys {
@@ -71,15 +72,33 @@ class UiVisibilityStore extends ChangeNotifier {
 
   String? _projectId;
   Map<String, bool> _flags = defaultUiVisibility();
+  bool _wafVisible = WafRejectConfig.defaultVisible;
+  bool _apiHitsVisible = ApiHitsConfig.defaultVisible;
 
   String? get projectId => _projectId;
   Map<String, bool> get flags => Map.unmodifiable(_flags);
+  bool get wafVisible => _wafVisible;
+  bool get apiHitsVisible => _apiHitsVisible;
 
   bool isShown(String key) => _flags[key] == true;
 
   void applySettings(String projectId, Map<String, dynamic> settings) {
     _projectId = projectId;
-    _flags = uiVisibilityFromSettings(settings);
+    if (settings.containsKey('uiVisibility') || _flags.isEmpty) {
+      _flags = uiVisibilityFromSettings(settings);
+    }
+    Map<String, dynamic>? section(String key) =>
+        settings[key] is Map ? Map<String, dynamic>.from(settings[key] as Map) : null;
+    // Only overwrite when the payload includes these sections (settings save
+    // sometimes patches Labs flags alone).
+    if (settings.containsKey('waf')) {
+      _wafVisible =
+          WafRejectConfig.fromJson(section('waf')).visible ?? WafRejectConfig.defaultVisible;
+    }
+    if (settings.containsKey('apiHits')) {
+      _apiHitsVisible =
+          ApiHitsConfig.fromJson(section('apiHits')).visible ?? ApiHitsConfig.defaultVisible;
+    }
     notifyListeners();
   }
 
@@ -98,6 +117,8 @@ class UiVisibilityStore extends ChangeNotifier {
   void clear() {
     _projectId = null;
     _flags = defaultUiVisibility();
+    _wafVisible = WafRejectConfig.defaultVisible;
+    _apiHitsVisible = ApiHitsConfig.defaultVisible;
     notifyListeners();
   }
 }

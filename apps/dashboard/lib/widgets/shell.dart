@@ -12,6 +12,7 @@ import '../theme/app_theme.dart';
 import '../theme/scout_tokens.dart';
 import '../theme/scout_typography.dart';
 import '../utils/date_range.dart';
+import '../utils/nav.dart';
 import '../utils/project_nav.dart';
 import '../utils/ui_visibility.dart';
 import 'dashboard_footer.dart';
@@ -395,7 +396,9 @@ class _DashboardShellState extends State<DashboardShell> {
       children: [
         topBar,
         Expanded(child: content),
-        DashboardFooter(compact: compact),
+        // Brand footer is desktop-only. On compact, bottom nav already owns
+        // the chrome — stacking both leaves almost no scroll viewport.
+        if (!compact) DashboardFooter(compact: compact),
       ],
     );
   }
@@ -413,15 +416,28 @@ class _DashboardShellState extends State<DashboardShell> {
     final compact = isCompact(context);
     final extended = isExpanded(context);
     final selected = _selectedIndex(context);
+    final projectId = widget.projectId;
+    final crumb = projectId == null ? null : detailParentCrumb(path, projectId);
 
     final topBar = ListenableBuilder(
       listenable: PeriodState.instance,
       builder: (context, _) => _TopBar(
         compact: compact,
-        drawerMode: false,
+        // Compact: menu drawer for switch-project (not a second "Back to Projects").
+        // Detail routes: one contextual back in this bar — pages must not repeat it.
+        drawerMode: compact,
         projectName: _projectName,
         period: PeriodState.instance.period,
-        onMenu: () {},
+        detailBackLabel: compact ? crumb?.label : null,
+        onDetailBack: crumb == null
+            ? null
+            : () => popOrGo(context, crumb.location),
+        onMenu: () async {
+          // Settings toggles (WAF / API hits) may have changed since last load.
+          await _refreshNavVisibility();
+          if (!mounted) return;
+          _scaffoldKey.currentState?.openDrawer();
+        },
         onProjects: () => context.go('/projects'),
         onPeriodChanged: (p) async {
           await PeriodState.instance.setPeriod(p);
@@ -459,14 +475,51 @@ class _DashboardShellState extends State<DashboardShell> {
     );
 
     if (compact) {
+      // Floating bottom nav overlays the body; keep one clearance pad so
+      // scroll content is not trapped under the pill (no second sticky footer).
       return Scaffold(
         key: _scaffoldKey,
         backgroundColor: ScoutTokens.light.bg,
+        extendBody: true,
+        drawer: Drawer(
+          child: SafeArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _sidebarHeader(
+                  extended: true,
+                  onLogoTap: () {
+                    Navigator.of(context).pop();
+                    context.go(projectId == null ? '/projects' : '/p/$projectId');
+                  },
+                ),
+                Expanded(
+                  child: ListView(
+                    children: [
+                      _sidebarNav(context, extended: true, selected: selected),
+                      _pinnedProjectNav(context, extended: true, selected: selected),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.swap_horiz_rounded),
+                  title: const Text('Switch project'),
+                  subtitle: _projectName == null ? null : Text(_projectName!),
+                  onTap: () {
+                    Navigator.of(context).pop();
+                    context.go('/projects');
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
         body: _mainColumn(
           context,
           topBar: topBar,
           content: Padding(
-            padding: const EdgeInsets.only(bottom: 104),
+            padding: const EdgeInsets.only(bottom: 96),
             child: content,
           ),
           compact: true,
@@ -502,6 +555,8 @@ class _TopBar extends StatelessWidget {
     required this.onMenu,
     required this.onProjects,
     required this.onPeriodChanged,
+    this.detailBackLabel,
+    this.onDetailBack,
   });
 
   final bool compact;
@@ -511,9 +566,12 @@ class _TopBar extends StatelessWidget {
   final VoidCallback onMenu;
   final VoidCallback onProjects;
   final ValueChanged<PeriodFilter> onPeriodChanged;
+  final String? detailBackLabel;
+  final VoidCallback? onDetailBack;
 
   @override
   Widget build(BuildContext context) {
+    final showDetailBack = compact && detailBackLabel != null && onDetailBack != null;
     return Material(
       color: AppTheme.panel,
       elevation: 0,
@@ -532,7 +590,17 @@ class _TopBar extends StatelessWidget {
         ),
         child: Row(
           children: [
-            if (drawerMode && projectName != null)
+            if (showDetailBack)
+              TextButton.icon(
+                onPressed: onDetailBack,
+                icon: const Icon(Icons.arrow_back, size: 18),
+                label: Text(detailBackLabel!),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  visualDensity: VisualDensity.compact,
+                ),
+              )
+            else if (drawerMode && projectName != null)
               IconButton(
                   onPressed: onMenu,
                   icon: const Icon(Icons.menu, size: 22),
@@ -542,7 +610,7 @@ class _TopBar extends StatelessWidget {
                   padding: EdgeInsets.only(right: 4),
                   child: ScoutLogo(compact: true, iconSize: 32)),
             if (projectName != null) ...[
-              if (!drawerMode)
+              if (!drawerMode && !showDetailBack)
                 TextButton.icon(
                   onPressed: onProjects,
                   icon: const Icon(Icons.arrow_back, size: 16),

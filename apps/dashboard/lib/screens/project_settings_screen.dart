@@ -421,7 +421,11 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           _dirty = false;
           _dirtyTabs.clear();
         });
-        UiVisibilityStore.instance.applySettings(widget.projectId, {'uiVisibility': uiVisibilityToJson(_uiVisibility)});
+        UiVisibilityStore.instance.applySettings(widget.projectId, {
+          'uiVisibility': uiVisibilityToJson(_uiVisibility),
+          'waf': {'visible': _wafVisible},
+          'apiHits': {'visible': _apiHitsVisible},
+        });
         _writeCache();
       }
     } catch (e) {
@@ -500,7 +504,11 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           _dirtyTabs.clear();
           _dirty = false;
         });
-        UiVisibilityStore.instance.applySettings(widget.projectId, {'uiVisibility': uiVisibilityToJson(_uiVisibility)});
+        UiVisibilityStore.instance.applySettings(widget.projectId, {
+          'uiVisibility': uiVisibilityToJson(_uiVisibility),
+          'waf': {'visible': _wafVisible},
+          'apiHits': {'visible': _apiHitsVisible},
+        });
         _writeCache();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(

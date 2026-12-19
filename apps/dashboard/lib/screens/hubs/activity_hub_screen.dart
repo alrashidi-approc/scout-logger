@@ -111,8 +111,12 @@ class _ActivityHubScreenState extends State<ActivityHubScreen> {
       initial = 'events';
     }
 
+    // Nested under DashboardShell — primary: false avoids a second app-bar /
+    // geometry layer fighting the shell chrome on mobile.
     return Scaffold(
       key: _scaffoldKey,
+      primary: false,
+      backgroundColor: Colors.transparent,
       endDrawer: showAdvanced
           ? Drawer(
               width: MediaQuery.sizeOf(context).width.clamp(320, 520).toDouble(),

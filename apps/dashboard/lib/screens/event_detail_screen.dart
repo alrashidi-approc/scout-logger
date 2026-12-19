@@ -15,6 +15,7 @@ import '../widgets/notify_team_sheet.dart';
 import '../widgets/event_detail_widgets.dart';
 import '../widgets/smart_summary_card.dart';
 import '../utils/screen_load.dart';
+import '../utils/labels.dart';
 import '../utils/smart_issue_summary.dart';
 import '../widgets/page_header.dart';
 
@@ -170,6 +171,9 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     final countryCode = v.event['country'] as String?;
     final pad = pagePad(context);
     final summary = SmartIssueSummary.fromEvent(v);
+    final eventId = '${v.event['id'] ?? widget.eventId}';
+    final shortId =
+        eventId.length > 12 ? '${eventId.substring(0, 8)}…' : eventId;
 
     return Material(
       color: AppTheme.bg,
@@ -181,11 +185,20 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (!shared)
+              if (!shared && !isCompact(context))
                 TextButton.icon(
                   onPressed: () => popOrGo(context, '/p/$pid/events'),
                   icon: const Icon(Icons.arrow_back, size: 18),
-                  label: const Text('Back'),
+                  label: const Text('Events'),
+                ),
+              if (!shared)
+                FilledButton.tonalIcon(
+                  onPressed: () => context.push(
+                    '/p/$pid/events/${widget.eventId}/enhanced',
+                    extra: _event,
+                  ),
+                  icon: const Icon(Icons.auto_awesome, size: 16),
+                  label: Text(Labels.enhancedDetails.label),
                 ),
               if (!shared)
                 PopupMenuButton<String>(
@@ -220,7 +233,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          PageHeader(title: 'Event inspector', subtitle: '${v.event['id']}'),
+          PageHeader(title: v.message, subtitle: '$time · $shortId'),
           const SizedBox(height: 12),
           EventErrorHeader(view: v, timeLabel: time),
           const SizedBox(height: 12),

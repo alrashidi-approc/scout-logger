@@ -11,6 +11,7 @@ import '../screens/alerts_screen.dart';
 import '../screens/shared_detail_screen.dart';
 import '../screens/link_fallback_screen.dart';
 import '../screens/auth_screen.dart';
+import '../screens/enhanced_event_detail_screen.dart';
 import '../screens/event_detail_screen.dart';
 import '../screens/events_screen.dart';
 import '../screens/friction_screen.dart';
@@ -325,6 +326,21 @@ GoRouter createRouter() {
                 ),
               ),
             ],
+          ),
+          GoRoute(
+            path: '/p/:projectId/events/:eventId/enhanced',
+            pageBuilder: (c, s) {
+              final extra = s.extra;
+              final initial = extra is Map<String, dynamic> ? extra : null;
+              return scoutPage(
+                s,
+                EnhancedEventDetailScreen(
+                  projectId: s.pathParameters['projectId']!,
+                  eventId: s.pathParameters['eventId']!,
+                  initialEvent: initial,
+                ),
+              );
+            },
           ),
           GoRoute(
             path: '/p/:projectId/events/:eventId',

@@ -57,6 +57,10 @@ abstract final class Labels {
     'Summary',
     'Short likely-cause summary when a matching rule applies.',
   );
+  static const enhancedDetails = UiLabel(
+    'Enhanced details',
+    'Plain-language verdict, evidence, and next checks for this event.',
+  );
   static const onlyOneInstall = UiLabel(
     'Only 1 install affected',
     'Whether the problem is on one device or widespread.',

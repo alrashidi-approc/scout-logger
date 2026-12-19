@@ -290,11 +290,12 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     return ListView(
       padding: pageInsets(context, top: 16, bottom: pagePad(context)),
       children: [
-        if (!shared)
+        // Compact: shell top bar owns "← Issues". Desktop keeps the crumb here.
+        if (!shared && !isCompact(context))
           TextButton.icon(
             onPressed: () => popOrGo(context, '/p/${widget.projectId}/issues'),
             icon: const Icon(Icons.arrow_back, size: 18),
-            label: const Text('← Issues'),
+            label: const Text('Issues'),
           ),
         DashboardPanel(
           child: Column(
@@ -413,6 +414,76 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
             shared: shared,
           ),
         ],
+        if (!shared) ...[
+          const SizedBox(height: 20),
+          Card(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              _assigneeCard(issue, embedded: true),
+              const Divider(height: 1),
+              _notesCard(issue, embedded: true),
+            ]),
+          ),
+        ],
+        if (issue['insights'] is Map) ...[
+          const SizedBox(height: 20),
+          _collapsedCard(
+            title: 'Insights',
+            subtitle: _insightsPeek(Map<String, dynamic>.from(issue['insights'] as Map)),
+            child: _insightsReady
+                ? _insightsCard(Map<String, dynamic>.from(issue['insights'] as Map))
+                : const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 24),
+                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                  ),
+          ),
+        ],
+        if (devices.isNotEmpty) ...[
+          const SizedBox(height: 20),
+          _collapsedCard(
+            title: 'Affected devices',
+            subtitle: _devicesPeek(devices),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Tap a device to see its error events',
+                    style: TextStyle(fontSize: 12, color: AppTheme.muted)),
+                const SizedBox(height: 10),
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  for (final d in devices)
+                    ActionChip(
+                      avatar: const Icon(Icons.phone_android_outlined, size: 16),
+                      label: Text(
+                        (d['installs'] as int? ?? 0) > 0
+                            ? '${d['device']} · ${d['installs']} devices · ${d['count']} ev'
+                            : '${d['device']} · ${d['count']} ev',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      onPressed: shared
+                          ? null
+                          : () => context.go(Uri(
+                                path: '/p/${widget.projectId}/events',
+                                queryParameters: {'device': '${d['device']}', 'type': 'errors'},
+                              ).toString()),
+                    ),
+                ]),
+              ],
+            ),
+          ),
+        ],
+        if (geo.isNotEmpty) ...[
+          const SizedBox(height: 20),
+          _collapsedCard(
+            title: 'Affected countries',
+            subtitle: _countriesPeek(geo),
+            child: Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final g in geo)
+                Chip(
+                  avatar: CircleAvatar(child: Text('${g['country']}', style: const TextStyle(fontSize: 10))),
+                  label: Text('${g['count']} events'),
+                ),
+            ]),
+          ),
+        ],
         if (events.isNotEmpty) ...[
           const SizedBox(height: 20),
           const Text('Latest event', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
@@ -433,67 +504,9 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
         ],
         if (!shared) ...[
           const SizedBox(height: 20),
-          Card(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              _assigneeCard(issue, embedded: true),
-              const Divider(height: 1),
-              _notesCard(issue, embedded: true),
-            ]),
-          ),
-          const SizedBox(height: 20),
           SimilarIssuesPanel(
             load: () => _api.fetchSimilarIssues(widget.projectId, widget.issueId),
             onOpen: (i) => context.push('/p/${widget.projectId}/issues/${i['id']}'),
-          ),
-        ],
-        if (issue['insights'] is Map) ...[
-          const SizedBox(height: 20),
-          _collapsedCard(
-            title: 'Insights',
-            child: _insightsReady
-                ? _insightsCard(Map<String, dynamic>.from(issue['insights'] as Map))
-                : const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 24),
-                    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-                  ),
-          ),
-        ],
-        if (devices.isNotEmpty) ...[
-          const SizedBox(height: 20),
-          _collapsedCard(
-            title: 'Affected devices',
-            subtitle: 'Tap a device to see its error events',
-            child: Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final d in devices)
-                ActionChip(
-                  avatar: const Icon(Icons.phone_android_outlined, size: 16),
-                  label: Text(
-                    (d['installs'] as int? ?? 0) > 0
-                        ? '${d['device']} · ${d['installs']} devices · ${d['count']} ev'
-                        : '${d['device']} · ${d['count']} ev',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                  onPressed: shared
-                      ? null
-                      : () => context.go(Uri(
-                            path: '/p/${widget.projectId}/events',
-                            queryParameters: {'device': '${d['device']}', 'type': 'errors'},
-                          ).toString()),
-                ),
-            ]),
-          ),
-        ],
-        if (geo.isNotEmpty) ...[
-          const SizedBox(height: 20),
-          _collapsedCard(
-            title: 'Affected countries',
-            child: Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final g in geo)
-                Chip(
-                  avatar: CircleAvatar(child: Text('${g['country']}', style: const TextStyle(fontSize: 10))),
-                  label: Text('${g['count']} events'),
-                ),
-            ]),
           ),
         ],
       ],
@@ -554,11 +567,38 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
         clipBehavior: Clip.antiAlias,
         child: ExpansionTile(
           title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-          subtitle: subtitle == null ? null : Text(subtitle, style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+          subtitle: subtitle == null || subtitle.isEmpty
+              ? null
+              : Text(subtitle, style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
           childrenPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
           children: [child],
         ),
       );
+
+  String _insightsPeek(Map<String, dynamic> insights) {
+    final severity = (insights['severity'] as String?)?.trim();
+    final culprit = insights['culprit'] as String?;
+    final correlations = (insights['correlations'] as List?) ?? const [];
+    return [
+      if (severity != null && severity.isNotEmpty) '${severity.toUpperCase()} severity',
+      if (culprit != null && culprit.isNotEmpty) 'source known',
+      if (correlations.isNotEmpty) '${correlations.length} factors',
+    ].join(' · ');
+  }
+
+  String _devicesPeek(List<Map<String, dynamic>> devices) {
+    final top = devices.first['device']?.toString();
+    final n = devices.length;
+    if (top == null || top.isEmpty) return n == 1 ? '1 device' : '$n devices';
+    return n == 1 ? top : '$n devices · top $top';
+  }
+
+  String _countriesPeek(List<Map<String, dynamic>> geo) {
+    final top = geo.first['country']?.toString();
+    final n = geo.length;
+    if (top == null || top.isEmpty) return n == 1 ? '1 country' : '$n countries';
+    return n == 1 ? top : '$n countries · top $top';
+  }
 
   bool _breakdownHasRows(Map<String, dynamic> breakdown) {
     for (final key in ['kinds', 'statuses', 'connectivity', 'countries']) {
@@ -619,7 +659,7 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
             .where((m) => m['userId'] == suggested || '${m['email']}'.toLowerCase() == suggested.toLowerCase())
             .firstOrNull?['userId'] as String?;
     final body = Padding(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.fromLTRB(16, embedded ? 12 : 16, 16, embedded ? 12 : 16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             const Icon(Icons.person_outline, size: 20, color: AppTheme.muted),
@@ -657,10 +697,10 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
   Widget _notesCard(Map<String, dynamic> issue, {bool embedded = false}) {
     final notes = (issue['notes'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
     final body = Padding(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.fromLTRB(16, embedded ? 12 : 16, 16, embedded ? 12 : 16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Notes', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           if (notes.isEmpty)
             const Text('No notes yet', style: TextStyle(color: AppTheme.muted, fontSize: 13))
           else
@@ -672,13 +712,18 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
               ),
               const Divider(height: 20),
             ],
+          if (notes.isEmpty) const SizedBox(height: 8),
           Row(children: [
             Expanded(
               child: TextField(
                 controller: _noteCtrl,
                 minLines: 1,
                 maxLines: 4,
-                decoration: const InputDecoration(hintText: 'Add a note…', isDense: true),
+                decoration: const InputDecoration(
+                  labelText: 'Note',
+                  hintText: 'Add a note…',
+                  isDense: true,
+                ),
                 onSubmitted: (_) => _addNote(),
               ),
             ),

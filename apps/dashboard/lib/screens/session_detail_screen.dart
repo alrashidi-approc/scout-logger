@@ -130,11 +130,12 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
       child: ListView(
         padding: pageInsets(context, top: 16, bottom: pagePad(context)),
         children: [
-          TextButton.icon(
-            onPressed: () => popOrGo(context, '/p/${widget.projectId}/sessions'),
-            icon: const Icon(Icons.arrow_back, size: 18),
-            label: const Text('Back'),
-          ),
+          if (!isCompact(context))
+            TextButton.icon(
+              onPressed: () => popOrGo(context, '/p/${widget.projectId}/sessions'),
+              icon: const Icon(Icons.arrow_back, size: 18),
+              label: const Text('Sessions'),
+            ),
           PageHeader(
             title: 'Session replay',
             subtitle: started != null ? DateFormat('EEEE, MMM d · HH:mm').format(started.toLocal()) : widget.sessionId,

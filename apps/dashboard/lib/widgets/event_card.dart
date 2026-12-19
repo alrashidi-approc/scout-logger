@@ -113,19 +113,22 @@ class EventCard extends StatelessWidget {
                         if (device != '—' || appVer != '—' || release != '—' || route != '—' || endpointLabel != null) ...[
                           const SizedBox(height: 8),
                           Wrap(spacing: 5, runSpacing: 5, children: [
-                            if (device != '—') _metaTag(Icons.phone_android_outlined, _shortLabel(device)),
+                            if (device != '—') _metaTag(Icons.phone_android_outlined, device),
                             if (appVer != '—') _metaTag(Icons.layers_outlined, appVer),
-                            if (release != '—') _metaTag(Icons.verified_outlined, _shortLabel(release)),
-                            if (route != '—') _metaTag(Icons.route_outlined, _shortLabel(route)),
-                            if (endpointLabel != null) _metaTag(Icons.lan_outlined, endpointLabel),
+                            if (release != '—') _metaTag(Icons.verified_outlined, release),
+                            if (route != '—') _metaTag(Icons.route_outlined, route),
+                            if (endpointLabel != null) _metaTag(Icons.lan_outlined, endpointLabel, max: 40),
                           ]),
                         ],
                       ]),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                      child: Text('Environment: $env', style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
-                    ),
+                    if (env != '—' && env.trim().isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                        child: Text('Environment: $env', style: const TextStyle(fontSize: 11, color: AppTheme.muted)),
+                      )
+                    else
+                      const SizedBox(height: 12),
                   ],
                 ),
               ),
@@ -144,30 +147,40 @@ class EventCard extends StatelessWidget {
     return '${s.substring(0, max - 1)}…';
   }
 
-  static Widget _metaTag(IconData icon, String text) => Container(
-        constraints: const BoxConstraints(maxWidth: 148),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-        decoration: BoxDecoration(
-          color: AppTheme.bg,
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(color: AppTheme.border.withValues(alpha: 0.75)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 11, color: AppTheme.muted),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppTheme.muted),
-              ),
+  static Widget _metaTag(IconData icon, String text, {int max = 28}) {
+    final short = _shortLabel(text, max: max);
+    final truncated = short != text;
+    final tag = Container(
+      constraints: const BoxConstraints(maxWidth: 148),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: AppTheme.bg,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: AppTheme.border.withValues(alpha: 0.75)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: AppTheme.muted),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              short,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: AppTheme.muted),
             ),
-          ],
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+    if (!truncated) return tag;
+    return Tooltip(
+      message: text,
+      waitDuration: const Duration(milliseconds: 250),
+      child: tag,
+    );
+  }
 
   static Widget _pill(String label, Color color) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

@@ -45,18 +45,32 @@ class _InsightsHubScreenState extends State<InsightsHubScreen> {
     if (mounted) setState(() {});
   }
 
-  List<({String id, String label})> get _tabs => [
-        (id: 'usage', label: 'Usage'),
-        (id: 'api', label: 'API & WAF'),
-        (id: 'where', label: 'Where'),
-        if (UiVisibilityStore.instance.isShown(UiVisibilityKeys.reportsPage))
-          (id: 'reports', label: 'Reports'),
-      ];
+  List<({String id, String label})> get _tabs {
+    final vis = UiVisibilityStore.instance;
+    final showApi = vis.apiHitsVisible;
+    final showWaf = vis.wafVisible;
+    final apiLabel = showApi && showWaf
+        ? 'API & WAF'
+        : showWaf
+            ? 'WAF'
+            : 'API hits';
+    return [
+      (id: 'usage', label: 'Usage'),
+      if (showApi || showWaf) (id: 'api', label: apiLabel),
+      (id: 'where', label: 'Where'),
+      if (vis.isShown(UiVisibilityKeys.reportsPage)) (id: 'reports', label: 'Reports'),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
-    final showReports = UiVisibilityStore.instance.isShown(UiVisibilityKeys.reportsPage);
-    final initial = widget.initialTab == 'reports' && !showReports ? 'usage' : widget.initialTab;
+    final vis = UiVisibilityStore.instance;
+    final showReports = vis.isShown(UiVisibilityKeys.reportsPage);
+    final showApi = vis.apiHitsVisible;
+    final showWaf = vis.wafVisible;
+    var initial = widget.initialTab;
+    if (initial == 'reports' && !showReports) initial = 'usage';
+    if (initial == 'api' && !showApi && !showWaf) initial = 'usage';
 
     return TabHub(
       tabs: _tabs,
@@ -64,15 +78,17 @@ class _InsightsHubScreenState extends State<InsightsHubScreen> {
       builder: (context, tab) => switch (tab) {
         'api' => ListView(
             children: [
-              SizedBox(
-                height: MediaQuery.sizeOf(context).height * 0.85,
-                child: ApiHitsScreen(projectId: widget.projectId, initialPeriod: widget.initialPeriod),
-              ),
-              const Divider(height: 32),
-              SizedBox(
-                height: MediaQuery.sizeOf(context).height * 0.85,
-                child: WafRejectsScreen(projectId: widget.projectId, initialPeriod: widget.initialPeriod),
-              ),
+              if (showApi)
+                SizedBox(
+                  height: MediaQuery.sizeOf(context).height * 0.85,
+                  child: ApiHitsScreen(projectId: widget.projectId, initialPeriod: widget.initialPeriod),
+                ),
+              if (showApi && showWaf) const Divider(height: 32),
+              if (showWaf)
+                SizedBox(
+                  height: MediaQuery.sizeOf(context).height * 0.85,
+                  child: WafRejectsScreen(projectId: widget.projectId, initialPeriod: widget.initialPeriod),
+                ),
             ],
           ),
         'where' => GeoScreen(projectId: widget.projectId, initialPeriod: widget.initialPeriod),
