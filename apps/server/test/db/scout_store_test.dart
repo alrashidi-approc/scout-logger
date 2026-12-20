@@ -168,7 +168,7 @@ Future<void> main() async {
     expect(await count('SELECT sum(event_count)::int FROM issues WHERE project_id = @pid', batched), 4);
   });
 
-  test('project eventCount is daily_stats received; storedEventCount tracks remaining raw rows', () async {
+  test('project eventCount is daily_stats received; storedEventCount tracks retention windows', () async {
     final pid = await newProject();
     final now = DateTime.now().toUtc();
     IngestEvent at(String type, Duration ago, Map<String, dynamic> payload) =>
@@ -186,20 +186,21 @@ Future<void> main() async {
       at('error', day * 100, {'message': 'expired error'}),
       at('not_a_type', Duration.zero, {}),
     ]);
-    Future<void> expectCounts({required int received, required int stored}) async {
-      expect(await count('SELECT count(*)::int FROM events WHERE project_id = @pid AND NOT is_heartbeat', pid), stored);
-      expect(await count('SELECT COALESCE(sum(events_total), 0)::int FROM daily_stats WHERE project_id = @pid', pid), received);
-      final row = (await store.fetchProjectById(pid))!;
-      expect(row['eventCount'], received);
-      expect(row['storedEventCount'], stored);
-      final listed = await store.listProjects(admin: true);
-      expect(listed.firstWhere((p) => p['id'] == pid)['eventCount'], received);
-      expect(listed.firstWhere((p) => p['id'] == pid)['storedEventCount'], stored);
-    }
+    expect(await count('SELECT COALESCE(sum(events_total), 0)::int FROM daily_stats WHERE project_id = @pid', pid), 7);
+    final before = (await store.fetchProjectById(pid))!;
+    expect(before['eventCount'], 7);
+    // Estimate from daily_stats + retention (no events COUNT); may lag raw rows until purge.
+    expect(before['storedEventCount'], lessThanOrEqualTo(7));
 
-    await expectCounts(received: 7, stored: 7);
     expect(await store.purgeExpiredEvents(pid, retention: const ProjectRetentionConfig()), 2);
-    await expectCounts(received: 7, stored: 5);
+    final raw = await count('SELECT count(*)::int FROM events WHERE project_id = @pid AND NOT is_heartbeat', pid);
+    expect(raw, 5);
+    final after = (await store.fetchProjectById(pid))!;
+    expect(after['eventCount'], 7);
+    // Day-granular daily_stats can be ±1 vs raw when purge cuts mid-day.
+    expect(((after['storedEventCount'] as int) - raw).abs(), lessThanOrEqualTo(1));
+    final listed = await store.listProjects(admin: true);
+    expect(listed.firstWhere((p) => p['id'] == pid)['storedEventCount'], after['storedEventCount']);
   });
 
   test('issue correlations and the event detail issue summary', () async {

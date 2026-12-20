@@ -5,6 +5,7 @@ import 'package:printing/printing.dart';
 import '../services/api_client.dart';
 import '../services/dashboard_log_service.dart';
 import '../services/facets_cache.dart';
+import '../services/environment_state.dart';
 import '../services/period_state.dart';
 import '../services/screen_cache.dart';
 import '../utils/labels.dart';
@@ -64,6 +65,7 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
   Map<String, dynamic>? _waf;
   bool _exporting = false;
   bool _ignoreGlobalPeriod = false;
+  bool _ignoreGlobalEnv = false;
 
   String get _cacheKey => screenCacheKey(
         'waf-rejects',
@@ -81,14 +83,21 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
     super.initState();
     _period = widget.initialPeriod;
     _search = widget.initialQuery ?? '';
-    _environment = widget.initialEnvironment;
+    _environment = widget.initialEnvironment ?? EnvironmentState.instance.resolve(widget.projectId, {});
     _appVersion = widget.initialAppVersion;
     _scroll.addListener(_onScroll);
     PeriodState.instance.addListener(_onGlobalPeriod);
+    EnvironmentState.instance.addListener(_onGlobalEnvironment);
     if (_period != PeriodState.instance.period) {
       _ignoreGlobalPeriod = true;
       PeriodState.instance.setPeriod(_period);
       _ignoreGlobalPeriod = false;
+    }
+    if (_environment != EnvironmentState.instance.environment) {
+      _ignoreGlobalEnv = true;
+      EnvironmentState.instance.bindProject(widget.projectId);
+      EnvironmentState.instance.setEnvironment(_environment);
+      _ignoreGlobalEnv = false;
     }
     final restored = _restore();
     _load(silent: restored);
@@ -97,6 +106,7 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
   @override
   void dispose() {
     PeriodState.instance.removeListener(_onGlobalPeriod);
+    EnvironmentState.instance.removeListener(_onGlobalEnvironment);
     _scroll.dispose();
     super.dispose();
   }
@@ -107,6 +117,21 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
     if (next == _period) return;
     setState(() {
       _period = next;
+      _offset = 0;
+      _cursor = null;
+    });
+    _syncUrl();
+    final restored = _restore();
+    _load(silent: restored);
+  }
+
+  void _onGlobalEnvironment() {
+    if (!mounted || _ignoreGlobalEnv) return;
+    if (EnvironmentState.instance.projectId != widget.projectId) return;
+    final next = EnvironmentState.instance.environment;
+    if (next == _environment) return;
+    setState(() {
+      _environment = next;
       _offset = 0;
       _cursor = null;
     });
@@ -260,6 +285,12 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
       if (setEnvironment) _environment = environment;
       if (setAppVersion) _appVersion = appVersion;
     });
+    if (setEnvironment) {
+      _ignoreGlobalEnv = true;
+      EnvironmentState.instance.bindProject(widget.projectId);
+      EnvironmentState.instance.setEnvironment(environment);
+      _ignoreGlobalEnv = false;
+    }
     _syncUrl();
     _load();
   }
@@ -364,12 +395,6 @@ class _WafRejectsScreenState extends State<WafRejectsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                FacetDropdown(
-                  label: 'Environment',
-                  options: _environments,
-                  selected: _environment,
-                  onSelected: (v) => _apply(setEnvironment: true, environment: v),
-                ),
                 FacetDropdown(
                   label: 'App version',
                   options: _appVersions,

@@ -38,9 +38,50 @@ const _sqlEventsReceivedWindow = '''
     AND (@fromDate::date IS NULL OR d.date >= @fromDate::date)
     AND (@untilDate::date IS NULL OR d.date < @untilDate::date))''';
 
+/// Approximate raw rows still on disk from daily_stats + retention windows.
+/// Avoids COUNT(*) over events (multi-second on busy projects). Slightly undercounts
+/// issue-linked non-errors kept past routineDays (rare; not in daily_stats.errors).
 const _sqlStoredRawEvents = '''
-(SELECT COUNT(*)::int FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat)''';
+(SELECT COALESCE((
+  WITH r AS (
+    SELECT
+      COALESCE((p.settings->'retention'->>'enabled')::boolean, true) AS en,
+      COALESCE((p.settings->'retention'->>'routineDays')::int, 30) AS routine_days,
+      COALESCE((p.settings->'retention'->>'errorDays')::int, 90) AS error_days
+  ),
+  today AS (
+    SELECT (timezone('UTC', now()))::date AS d
+  )
+  SELECT CASE
+    WHEN NOT r.en THEN (
+      SELECT COALESCE(SUM(d.events_total), 0)::bigint FROM daily_stats d WHERE d.project_id = p.id
+    )
+    WHEN r.error_days = 0 THEN (
+      SELECT COALESCE(SUM(d.events_total), 0)::bigint FROM daily_stats d, today t
+      WHERE d.project_id = p.id AND d.date >= t.d - r.routine_days
+    ) + (
+      SELECT COALESCE(SUM(d.errors), 0)::bigint FROM daily_stats d, today t
+      WHERE d.project_id = p.id AND d.date < t.d - r.routine_days
+    )
+    ELSE (
+      SELECT COALESCE(SUM(d.events_total), 0)::bigint FROM daily_stats d, today t
+      WHERE d.project_id = p.id AND d.date >= t.d - r.routine_days
+    ) + (
+      SELECT COALESCE(SUM(d.errors), 0)::bigint FROM daily_stats d, today t
+      WHERE d.project_id = p.id
+        AND d.date >= t.d - r.error_days
+        AND d.date < t.d - r.routine_days
+    )
+  END
+  FROM r
+), 0)::int)''';
 
+/// Index seek via events_project_time_nohb — not a full project scan.
+const _sqlLastEventAt = '''
+(SELECT e.occurred_at FROM events e
+ WHERE e.project_id = p.id AND NOT e.is_heartbeat
+ ORDER BY e.occurred_at DESC
+ LIMIT 1)''';
 /// Production-like release current at resolve time.
 const _sqlResolvedInRelease = '''
 (SELECT release FROM releases
@@ -521,7 +562,7 @@ class ScoutStore {
                $received,
                $_sqlStoredRawEvents,
                (SELECT COUNT(*)::int FROM issues i WHERE i.project_id = p.id),
-               (SELECT MAX(occurred_at) FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat),
+               $_sqlLastEventAt,
                p.settings,
                NULL::text
         FROM projects p
@@ -536,7 +577,7 @@ class ScoutStore {
                $received,
                $_sqlStoredRawEvents,
                (SELECT COUNT(*)::int FROM issues i WHERE i.project_id = p.id),
-               (SELECT MAX(occurred_at) FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat),
+               $_sqlLastEventAt,
                p.settings,
                m.role
         FROM projects p
@@ -603,7 +644,7 @@ class ScoutStore {
                $_sqlEventsReceivedAll,
                $_sqlStoredRawEvents,
                (SELECT COUNT(*)::int FROM issues i WHERE i.project_id = p.id),
-               (SELECT MAX(occurred_at) FROM events e WHERE e.project_id = p.id AND NOT e.is_heartbeat),
+               $_sqlLastEventAt,
                p.settings
         FROM projects p WHERE p.id = @id
       '''),
@@ -4211,11 +4252,12 @@ class ScoutStore {
   Future<Map<String, dynamic>> getProjectSettings(String projectId) async {
     final conn = await db.connect();
     final rows = await conn.execute(
-      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      Sql.named('SELECT name, settings FROM projects WHERE id = @id'),
       parameters: {'id': projectId},
     );
     if (rows.isEmpty) throw ArgumentError('Project not found');
-    final raw = rows.first[0];
+    final name = rows.first[0] as String?;
+    final raw = rows.first[1];
     final settings = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
     final remote = ProjectRemoteConfig.fromSettings(settings);
     final waf = WafRejectConfig.fromJson(
@@ -4223,6 +4265,7 @@ class ScoutStore {
     );
     return {
       ...remote.toClientResponse(),
+      if (name != null) 'projectName': name,
       'retention': retentionFromSettings(settings).toClientJson(),
       'waf': waf.resolved().toJson(),
       'apiHits': _apiHitsConfig(settings).toJson(),

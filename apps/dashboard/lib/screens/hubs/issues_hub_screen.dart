@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/environment_state.dart';
 import '../../services/period_state.dart';
 import '../../utils/date_range.dart';
 import '../../utils/issue_view.dart';
@@ -42,7 +43,7 @@ class IssuesHubScreen extends StatelessWidget {
             initialType: issuesQuery['type'],
             initialStatus: issuesQuery['status'] ?? 'open',
             initialQuery: issuesQuery['q'],
-            initialEnvironment: issuesQuery['environment'],
+            initialEnvironment: EnvironmentState.instance.resolve(projectId, issuesQuery),
             initialAppVersion: issuesQuery['appVersion'],
             initialDeviceName: issuesQuery['device'] ?? issuesQuery['deviceName'],
             initialHideNoise: issuesHideNoiseFromQuery(issuesQuery),

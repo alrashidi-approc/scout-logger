@@ -6,6 +6,7 @@ import '../widgets/event_card.dart';
 import '../widgets/route_link.dart';
 import '../widgets/filter_bar.dart';
 import '../theme/app_theme.dart';
+import '../services/environment_state.dart';
 import '../services/period_state.dart';
 import '../utils/project_list_filters.dart';
 import '../widgets/page_header.dart';
@@ -123,6 +124,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
       );
 
   bool _ignoreGlobalPeriod = false;
+  bool _ignoreGlobalEnv = false;
 
   @override
   void initState() {
@@ -136,10 +138,17 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     deviceName = widget.initialDeviceName;
     _scroll.addListener(_onScroll);
     PeriodState.instance.addListener(_onGlobalPeriod);
+    EnvironmentState.instance.addListener(_onGlobalEnvironment);
     if (period != PeriodState.instance.period) {
       _ignoreGlobalPeriod = true;
       PeriodState.instance.setPeriod(period);
       _ignoreGlobalPeriod = false;
+    }
+    if (environment != EnvironmentState.instance.environment) {
+      _ignoreGlobalEnv = true;
+      EnvironmentState.instance.bindProject(widget.projectId);
+      EnvironmentState.instance.setEnvironment(environment);
+      _ignoreGlobalEnv = false;
     }
     if (!_restore()) _load();
   }
@@ -147,6 +156,7 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
   @override
   void dispose() {
     PeriodState.instance.removeListener(_onGlobalPeriod);
+    EnvironmentState.instance.removeListener(_onGlobalEnvironment);
     _scroll.dispose();
     super.dispose();
   }
@@ -156,6 +166,20 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     final next = PeriodState.instance.period;
     if (next == period) return;
     setState(() => period = next);
+    _syncUrl();
+    if (_restore()) {
+      setState(() {});
+    } else {
+      _load();
+    }
+  }
+
+  void _onGlobalEnvironment() {
+    if (!mounted || _ignoreGlobalEnv) return;
+    if (EnvironmentState.instance.projectId != widget.projectId) return;
+    final next = EnvironmentState.instance.environment;
+    if (next == environment) return;
+    setState(() => environment = next);
     _syncUrl();
     if (_restore()) {
       setState(() {});
@@ -287,6 +311,12 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
       if (setDeviceName) this.deviceName = deviceName;
       if (clearDeviceName) this.deviceName = null;
     });
+    if (setEnvironment || clearEnvironment) {
+      _ignoreGlobalEnv = true;
+      EnvironmentState.instance.bindProject(widget.projectId);
+      EnvironmentState.instance.setEnvironment(clearEnvironment ? null : environment);
+      _ignoreGlobalEnv = false;
+    }
     _syncUrl();
     if (_restore()) {
       setState(() {});
@@ -346,7 +376,6 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
                 collapseAdvanced: true,
                 advancedActiveCount: [
                   if (_typeFilter != null) 1,
-                  if (environment != null) 1,
                   if (appVersion != null) 1,
                   if (deviceName != null) 1,
                   if (search.trim().isNotEmpty) 1,
@@ -356,9 +385,6 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
                 typeOptions: const [null, 'error', 'crash', 'network'],
                 typeSelected: _typeFilter,
                 onTypeSelected: (t) => _apply(type: t, reloadType: true),
-                environmentOptions: environments,
-                environmentSelected: environment,
-                onEnvironmentSelected: (e) => _apply(environment: e, setEnvironment: true, clearEnvironment: e == null),
                 appVersionOptions: appVersions,
                 appVersionSelected: appVersion,
                 onAppVersionSelected: (v) => _apply(appVersion: v, setAppVersion: true, clearAppVersion: v == null),

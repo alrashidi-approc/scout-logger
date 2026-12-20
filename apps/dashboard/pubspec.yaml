@@ -1,11 +1,7 @@
 name: scout_dashboard
 description: Scout Logger — Flutter Web dashboard
 publish_to: none
-<<<<<<< Updated upstream
-version: 0.1.1+100
-=======
-version: 0.1.1+102
->>>>>>> Stashed changes
+version: 0.1.1+103
 
 environment:
   sdk: ^3.5.0

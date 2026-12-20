@@ -168,8 +168,6 @@ class _OverviewScreenState extends State<OverviewScreen> {
     }
   }
 
-  void _setPeriod(PeriodFilter p) => _applyPeriod(p, persistGlobal: true);
-
   void _applyPeriod(PeriodFilter p, {required bool persistGlobal}) {
     if (p == _period) return;
     _applyingGlobalPeriod = true;
@@ -205,15 +203,13 @@ class _OverviewScreenState extends State<OverviewScreen> {
           child: PageHeader(
             title: title,
             subtitle: 'Project dashboard · ${_period.comparisonLabel()}',
-            // Period lives in FilterBar (+ shell) — avoid a third control here.
             actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
           ),
         ),
         Padding(
           padding: pageInsets(context, top: 12),
           child: FilterBar(
-            period: _period,
-            onPeriodChanged: _setPeriod,
+            // Period lives in the shell top bar (PeriodState).
             extra: [
               FilterChip(
                 avatar: const Icon(Icons.graphic_eq, size: 16),
