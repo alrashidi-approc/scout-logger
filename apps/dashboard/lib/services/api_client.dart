@@ -307,6 +307,139 @@ class ScoutApi {
     return jsonMap((jsonDecode(res.body) as Map)['problem']);
   }
 
+  Future<Map<String, dynamic>> fetchScreens(String projectId, {String? q}) async {
+    final path = q == null || q.isEmpty
+        ? '/api/projects/$projectId/screens'
+        : '/api/projects/$projectId/screens?q=${Uri.encodeQueryComponent(q)}';
+    final res = await _client.get(_uri(path), headers: _headers);
+    _ok(res);
+    return jsonMap(jsonDecode(res.body));
+  }
+
+  Future<void> mergeScreens(String projectId, {required String keep, required String alias}) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/screens/merge'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'keep': keep, 'alias': alias}),
+    );
+    _ok(res);
+  }
+
+  Future<void> unmergeScreen(String projectId, String alias) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/screens/unmerge'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'alias': alias}),
+    );
+    _ok(res);
+  }
+
+  Future<List<String>> fetchCriticalScreens(String projectId) async {
+    final res = await _client.get(_uri('/api/projects/$projectId/patterns/critical-screens'), headers: _headers);
+    _ok(res);
+    final raw = (jsonDecode(res.body) as Map)['criticalScreens'];
+    return [if (raw is List) for (final s in raw) s.toString()];
+  }
+
+  Future<Map<String, dynamic>> fetchRoles(String projectId) async {
+    final res = await _client.get(_uri('/api/projects/$projectId/roles'), headers: _headers);
+    _ok(res);
+    return Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+  }
+
+  Future<void> saveRoles(String projectId, List<Map<String, String>> roles) async {
+    final res = await _client.put(
+      _uri('/api/projects/$projectId/roles'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'roles': roles}),
+    );
+    _ok(res);
+  }
+
+  Future<void> saveCriticalScreens(String projectId, List<String> keys) async {
+    final res = await _client.put(
+      _uri('/api/projects/$projectId/patterns/critical-screens'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'criticalScreens': keys}),
+    );
+    _ok(res);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchPatterns(String projectId) async {
+    final res = await _client.get(_uri('/api/projects/$projectId/patterns'), headers: _headers);
+    _ok(res);
+    return jsonListMaps((jsonDecode(res.body) as Map)['patterns']);
+  }
+
+  Future<String> startOnboardingScan(String projectId) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/onboarding/scan'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'manual': true}),
+    );
+    _ok(res);
+    return '${(jsonDecode(res.body) as Map)['scanId']}';
+  }
+
+  Future<Map<String, dynamic>> fetchOnboardingScan(String projectId) async {
+    final res = await _client.get(_uri('/api/projects/$projectId/onboarding/scan'), headers: _headers);
+    _ok(res);
+    return jsonMap(jsonDecode(res.body));
+  }
+
+  Future<Map<String, dynamic>> fetchOnboardingReport(String projectId) async {
+    final res = await _client.get(_uri('/api/projects/$projectId/onboarding/report'), headers: _headers);
+    _ok(res);
+    return jsonMap((jsonDecode(res.body) as Map)['report']);
+  }
+
+  Future<void> pauseOnboardingScan(String projectId) async {
+    final res = await _client.post(_uri('/api/projects/$projectId/onboarding/scan/pause'), headers: _headers);
+    _ok(res);
+  }
+
+  Future<void> cancelOnboardingScan(String projectId) async {
+    final res = await _client.post(_uri('/api/projects/$projectId/onboarding/scan/cancel'), headers: _headers);
+    _ok(res);
+  }
+
+  Future<void> resumeOnboardingScan(String projectId) async {
+    final res = await _client.post(_uri('/api/projects/$projectId/onboarding/scan/resume'), headers: _headers);
+    _ok(res);
+  }
+
+  Future<void> promotePattern(String projectId, String patternId) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/patterns/${Uri.encodeComponent(patternId)}/promote'),
+      headers: _headers,
+    );
+    _ok(res);
+  }
+
+  Future<void> acceptNoise(String projectId, String token) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/noise/${Uri.encodeComponent(token)}/accept'),
+      headers: _headers,
+    );
+    _ok(res);
+  }
+
+  Future<void> dismissNoise(String projectId, String token) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/noise/${Uri.encodeComponent(token)}/dismiss'),
+      headers: _headers,
+    );
+    _ok(res);
+  }
+
+  Future<void> confirmIncident(String projectId, String labelId) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/incidents/${Uri.encodeComponent(labelId)}/confirm'),
+      headers: _headers,
+    );
+    _ok(res);
+  }
+
   Future<List<Map<String, dynamic>>> fetchIssues(
     String projectId, {
     String? type,

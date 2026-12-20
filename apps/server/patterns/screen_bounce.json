@@ -1,0 +1,98 @@
+{
+  "id": "screen_bounce",
+  "version": 1,
+  "family": "journey",
+  "kind": "journey.sequence",
+  "status": "shadow",
+  "origin": "starter",
+  "requires": [
+    "sessions",
+    "screen_trail"
+  ],
+  "title": "Bouncing on {{screen}}",
+  "title_en": "Bouncing on {{screen}}",
+  "title_ar": "ارتداد على {{screen}}",
+  "hint_en": "{{sessions}} sessions bounced on {{screen}} (inferred from repeated requests/navigation, not taps).",
+  "hint_ar": "{{sessions}} جلسات ارتدت على {{screen}} (مستنتج من التنقل وليس النقرات).",
+  "action_en": "Watch navigation around {{screen}}.",
+  "action_ar": "راقب التنقل حول {{screen}}.",
+  "scope": {
+    "environments": [
+      "production"
+    ],
+    "groupBy": [
+      "screen"
+    ]
+  },
+  "match": {
+    "steps": [
+      {
+        "id": "b",
+        "where": {
+          "type": "bounce"
+        }
+      }
+    ]
+  },
+  "exclude": {
+    "expectedResponses": true,
+    "clientSideFailureKinds": [
+      "request_cancelled",
+      "device_offline"
+    ]
+  },
+  "aggregate": {
+    "exposure": "sessions_active",
+    "windows": [
+      "1h",
+      "6h"
+    ]
+  },
+  "minSample": {
+    "sessions": 5,
+    "exposure": 50
+  },
+  "coldStart": {
+    "minSessions": 10,
+    "minShare": 0.03
+  },
+  "baseline": {
+    "method": "hour_of_week",
+    "lookback": "28d",
+    "minHistory": "7d"
+  },
+  "trigger": {
+    "minValue": 0.01,
+    "minLift": 3,
+    "test": "two_proportion",
+    "pMax": 0.01
+  },
+  "severity": [
+    {
+      "level": "high",
+      "critical": true,
+      "minSessions": 10
+    },
+    {
+      "level": "high",
+      "minSessions": 25,
+      "minShare": 0.05
+    },
+    {
+      "level": "medium",
+      "minSessions": 10,
+      "minShare": 0.02
+    },
+    {
+      "level": "low"
+    }
+  ],
+  "dedupe": {
+    "key": [
+      "screen"
+    ],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3
+  },
+  "fixtures": "test/patterns/fixtures/screen_bounce"
+}

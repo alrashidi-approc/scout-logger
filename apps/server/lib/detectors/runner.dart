@@ -1,7 +1,17 @@
+import 'dart:io';
+
 import 'package:postgres/postgres.dart';
+import 'package:scout_models/scout_models.dart';
 
 import '../db/scout_db.dart';
+import '../patterns/aggregate_evaluator.dart';
+import '../patterns/capabilities.dart';
+import '../patterns/episode_store.dart';
+import '../patterns/journey_event.dart';
+import '../patterns/pattern_catalog.dart';
 import '../store/problem_store.dart';
+import '../store/role_store.dart';
+import '../util/issue_rules.dart';
 import '../util/route_health.dart';
 import 'backtest.dart';
 import 'detector.dart';
@@ -11,11 +21,32 @@ import 'rate_spike.dart';
 import 'release_health.dart';
 import 'traffic_drop.dart';
 
+const _legacyPluginDetectors = {
+  'rate_spike',
+  'traffic_drop',
+  'release_health',
+  'issue_lifecycle',
+  'endpoint_health',
+};
+
 class DetectionRunner {
-  DetectionRunner(this.db, {ProblemStore? problems}) : problems = problems ?? ProblemStore(db);
+  DetectionRunner(
+    this.db, {
+    ProblemStore? problems,
+    this.patternsEnabled = false,
+    EpisodeStore? episodes,
+    List<PatternDef>? patterns,
+  })  : problems = problems ?? ProblemStore(db),
+        episodes = episodes ?? EpisodeStore(db),
+        patterns = patterns ?? (patternsEnabled ? loadStarterPatterns() : const []),
+        _patternsOverridden = patterns != null;
 
   final ScoutDb db;
   final ProblemStore problems;
+  final bool patternsEnabled;
+  final EpisodeStore episodes;
+  final List<PatternDef> patterns;
+  final bool _patternsOverridden;
 
   Future<int> runProject(String projectId, {DateTime? now}) async {
     final at = (now ?? DateTime.now()).toUtc();
@@ -33,7 +64,9 @@ class DetectionRunner {
       ...detectIssueLifecycle(await _issues(projectId, at), now: at),
       ...detectEndpointHealth(await _routes(projectId, at), minCalls: _int(settings, 'routeMinCalls', 50)),
     ];
+    final patternsOn = patternsEnabled && (await db.ensureSchema()).patternsReady;
     for (final d in detections) {
+      if (patternsOn && _legacyPluginDetectors.contains(d.detector)) continue;
       await problems.upsert(
         projectId: projectId,
         detector: d.detector,
@@ -45,7 +78,11 @@ class DetectionRunner {
         windowEnd: d.windowEnd,
       );
     }
-    return detections.length;
+    var n = detections.length;
+    if (patternsOn) {
+      n += await _runPatterns(projectId, at, detections);
+    }
+    return n;
   }
 
   Future<int> runAll({DateTime? now}) async {
@@ -320,5 +357,402 @@ class DetectionRunner {
           );
         }(),
     ];
+  }
+
+  Future<int> _runPatterns(String projectId, DateTime at, List<Detection> legacy) async {
+    var written = 0;
+    try {
+      final ctx = await _patternContext(projectId);
+      final coldStart = await _coldStart(projectId, at);
+      final caps = await _loadCaps(projectId);
+      final active = _patternsOverridden ? patterns : await loadEffectivePatterns(db, projectId);
+      for (final pattern in active) {
+        if (pattern.status == 'disabled' || pattern.status == 'candidate' || !patternRunnable(pattern, caps)) continue;
+        try {
+          final found = await db.timed('5s', (session) => _evalPattern(session, projectId, pattern, at, ctx, coldStart, legacy));
+          final firing = {for (final d in found) d.fingerprint};
+          for (final d in found) {
+            await episodes.apply(projectId: projectId, pattern: pattern, detection: d, now: at);
+            written++;
+          }
+          await episodes.markClears(projectId: projectId, pattern: pattern, firingKeys: firing, now: at);
+        } catch (e) {
+          stderr.writeln('pattern ${pattern.id} skipped: $e');
+        }
+      }
+      await episodes.applySupersedes(projectId: projectId, patterns: patterns);
+      await episodes.resolveExpected(projectId: projectId, now: at);
+    } catch (e, st) {
+      stderr.writeln('pattern runner: $e\n$st');
+    }
+    return written;
+  }
+
+  Future<List<Detection>> _evalPattern(
+    Session session,
+    String projectId,
+    PatternDef pattern,
+    DateTime at,
+    JourneyContext ctx,
+    bool coldStart,
+    List<Detection> legacy,
+  ) async {
+    if (pattern.kind == 'plugin') {
+      return [
+        for (final d in legacy)
+          if (d.detector == pattern.plugin || (pattern.plugin == 'release_health' && d.detector == 'release_health'))
+            Detection(
+              detector: pattern.id,
+              fingerprint: d.fingerprint,
+              title: d.title,
+              severity: d.severity,
+              windowStart: d.windowStart,
+              windowEnd: d.windowEnd,
+              payload: {...d.payload, 'patternId': pattern.id, 'learning': coldStart},
+            ),
+      ];
+    }
+    if (pattern.family == 'journey') {
+      return evaluateJourneyFindings(
+        pattern: pattern,
+        input: AggregateInput(now: at, coldStart: coldStart, groups: await _journeyGroups(session, projectId, pattern, at)),
+        ctx: ctx,
+      );
+    }
+    return evaluateAggregate(
+      pattern,
+      AggregateInput(now: at, coldStart: coldStart, groups: await _aggregateGroups(session, projectId, pattern, at)),
+      ctx,
+    );
+  }
+
+  Future<List<AggregateGroup>> _aggregateGroups(Session conn, String projectId, PatternDef pattern, DateTime at) async {
+    final table = pattern.source['table']?.toString() ?? '';
+    final hour = DateTime.utc(at.year, at.month, at.day, at.hour);
+    if (table == 'route_hour') {
+      final rows = await conn.execute(
+        Sql.named('''
+          SELECT method, route,
+                 COALESCE(SUM(calls),0)::int, COALESCE(SUM(errors),0)::int, COALESCE(SUM(expected),0)::int,
+                 COALESCE(SUM(lat_lt100),0)::int, COALESCE(SUM(lat_lt300),0)::int, COALESCE(SUM(lat_lt1000),0)::int,
+                 COALESCE(SUM(lat_lt3000),0)::int, COALESCE(SUM(lat_gte3000),0)::int
+          FROM rollup_route_hour
+          WHERE project_id = @pid AND receive_hour = @hr
+          GROUP BY 1, 2
+        '''),
+        parameters: {'pid': projectId, 'hr': hour},
+      );
+      final base = await conn.execute(
+        Sql.named('''
+          SELECT method, route,
+                 COALESCE(SUM(calls),0)::int, COALESCE(SUM(errors),0)::int, COALESCE(SUM(expected),0)::int,
+                 COALESCE(SUM(lat_lt100),0)::int, COALESCE(SUM(lat_lt300),0)::int, COALESCE(SUM(lat_lt1000),0)::int,
+                 COALESCE(SUM(lat_lt3000),0)::int, COALESCE(SUM(lat_gte3000),0)::int
+          FROM rollup_route_hour
+          WHERE project_id = @pid AND receive_hour >= @from AND receive_hour < @hr
+          GROUP BY 1, 2
+        '''),
+        parameters: {'pid': projectId, 'from': hour.subtract(const Duration(days: 14)), 'hr': hour},
+      );
+      final groupByRole = (pattern.source['groupBy'] is List && (pattern.source['groupBy'] as List).contains('role')) ||
+          pattern.groupBy.contains('role');
+      if (groupByRole) {
+        final roles = await loadConfirmedRoles(conn, projectId);
+        final routeRole = <String, String>{
+          for (final e in roles.endpoints.entries)
+            for (final route in e.value) route: e.key,
+        };
+        final buckets = <String, List<int>>{};
+        final baseBuckets = <String, List<int>>{};
+        void add(Map<String, List<int>> into, ResultRow r) {
+          final role = routeRole[r[1] as String];
+          if (role == null) return;
+          final cur = into.putIfAbsent(role, () => List<int>.filled(8, 0));
+          for (var i = 0; i < 8; i++) {
+            cur[i] += r[i + 2] as int;
+          }
+        }
+
+        for (final r in rows) {
+          add(buckets, r);
+        }
+        for (final r in base) {
+          add(baseBuckets, r);
+        }
+        return [
+          for (final e in buckets.entries)
+            () {
+              final cur = e.value;
+              final b = baseBuckets[e.key];
+              final calls = cur[0];
+              final expected = cur[2];
+              final den = (calls - expected).clamp(0, calls);
+              final bCalls = b == null ? 0 : b[0];
+              final bExp = b == null ? 0 : b[2];
+              return AggregateGroup(
+                scope: {'role': e.key},
+                numerator: cur[1],
+                denominator: den == 0 ? calls : den,
+                baselineNumerator: b == null ? 0 : b[1],
+                baselineDenominator: (bCalls - bExp).clamp(0, bCalls),
+                metric: histogramP95(
+                  lt100: cur[3],
+                  lt300: cur[4],
+                  lt1000: cur[5],
+                  lt3000: cur[6],
+                  gte3000: cur[7],
+                ).toDouble(),
+                baselineMetric: b == null
+                    ? 0.0
+                    : histogramP95(
+                        lt100: b[3],
+                        lt300: b[4],
+                        lt1000: b[5],
+                        lt3000: b[6],
+                        gte3000: b[7],
+                      ).toDouble(),
+              );
+            }(),
+        ];
+      }
+      final baseline = {for (final r in base) '${r[0]}|${r[1]}': r};
+      return [
+        for (final r in rows)
+          () {
+            final calls = r[2] as int;
+            final expected = r[4] as int;
+            final den = (calls - expected).clamp(0, calls);
+            final b = baseline['${r[0]}|${r[1]}'];
+            final bCalls = b == null ? 0 : b[2] as int;
+            final bExp = b == null ? 0 : b[4] as int;
+            final p95 = histogramP95(
+              lt100: r[5] as int,
+              lt300: r[6] as int,
+              lt1000: r[7] as int,
+              lt3000: r[8] as int,
+              gte3000: r[9] as int,
+            ).toDouble();
+            final bP95 = b == null
+                ? 0.0
+                : histogramP95(
+                    lt100: b[5] as int,
+                    lt300: b[6] as int,
+                    lt1000: b[7] as int,
+                    lt3000: b[8] as int,
+                    gte3000: b[9] as int,
+                  ).toDouble();
+            return AggregateGroup(
+              scope: {'method': r[0] as String, 'route': r[1] as String},
+              numerator: r[3] as int,
+              denominator: den == 0 ? calls : den,
+              baselineNumerator: b == null ? 0 : b[3] as int,
+              baselineDenominator: (bCalls - bExp).clamp(0, bCalls),
+              metric: p95,
+              baselineMetric: bP95,
+            );
+          }(),
+      ];
+    }
+    if (table == 'project_hour' || table == 'project_minute') {
+      final groupCountry = pattern.source['groupBy'] is List && (pattern.source['groupBy'] as List).contains('country');
+      final rows = await conn.execute(
+        Sql.named('''
+          SELECT ${groupCountry ? 'country' : "''"},
+                 COALESCE(SUM(events),0)::int, COALESCE(SUM(errors),0)::int
+          FROM rollup_project_hour
+          WHERE project_id = @pid AND receive_hour = @hr
+          GROUP BY 1
+        '''),
+        parameters: {'pid': projectId, 'hr': hour},
+      );
+      final base = await conn.execute(
+        Sql.named('''
+          SELECT ${groupCountry ? 'country' : "''"},
+                 COALESCE(SUM(events),0)::int, COALESCE(SUM(errors),0)::int
+          FROM rollup_project_hour
+          WHERE project_id = @pid AND receive_hour >= @from AND receive_hour < @hr
+          GROUP BY 1
+        '''),
+        parameters: {'pid': projectId, 'from': hour.subtract(const Duration(days: 14)), 'hr': hour},
+      );
+      if (pattern.kind == 'aggregate.count') {
+        final current = rows.fold<int>(0, (n, r) => n + (r[1] as int));
+        final previous = base.fold<int>(0, (n, r) => n + (r[1] as int));
+        final hours = 14 * 24;
+        return [
+          AggregateGroup(
+            scope: const {},
+            numerator: current,
+            denominator: current,
+            baselineNumerator: hours == 0 ? 0 : (previous / hours).round(),
+            baselineDenominator: hours == 0 ? 0 : (previous / hours).round(),
+          ),
+        ];
+      }
+      final baseline = {for (final r in base) '${r[0]}': r};
+      return [
+        for (final r in rows)
+          AggregateGroup(
+            scope: groupCountry ? {'country': '${r[0]}'} : const {},
+            numerator: pattern.source['numerator'] == 'errors' ? r[2] as int : r[1] as int,
+            denominator: r[1] as int,
+            baselineNumerator: baseline['${r[0]}'] == null
+                ? 0
+                : (pattern.source['numerator'] == 'errors' ? baseline['${r[0]}']![2] as int : baseline['${r[0]}']![1] as int),
+            baselineDenominator: baseline['${r[0]}'] == null ? 0 : baseline['${r[0]}']![1] as int,
+          ),
+      ];
+    }
+    if (table == 'issue_hour') {
+      final rows = await conn.execute(
+        Sql.named('''
+          SELECT i.id, COALESCE(SUM(h.events),0)::int, i.status, i.first_seen_at
+          FROM issues i
+          JOIN rollup_issue_hour h ON h.issue_id = i.id
+          WHERE i.project_id = @pid AND h.receive_hour = @hr
+          GROUP BY i.id, i.status, i.first_seen_at
+        '''),
+        parameters: {'pid': projectId, 'hr': hour},
+      );
+      return [
+        for (final r in rows)
+          if (r[2] != 'ignored' && r[3] is DateTime && at.difference((r[3] as DateTime).toUtc()) <= const Duration(hours: 1))
+            AggregateGroup(
+              scope: {'issue': r[0] as String},
+              numerator: r[1] as int,
+              denominator: r[1] as int,
+              sessions: r[1] as int,
+            ),
+      ];
+    }
+    return const [];
+  }
+
+  Future<List<AggregateGroup>> _journeyGroups(Session conn, String projectId, PatternDef pattern, DateTime at) async {
+    final window = pattern.windows.isEmpty ? '1h' : pattern.windows.first;
+    final from = at.subtract(window.endsWith('h') ? Duration(hours: int.tryParse(window.substring(0, window.length - 1)) ?? 1) : const Duration(hours: 1));
+    final hits = await conn.execute(
+      Sql.named('''
+        SELECT session_id, payload, occurred_at, received_at
+        FROM pattern_session_hits
+        WHERE project_id = @pid AND pattern_id = @pat
+          AND received_at >= @from AND received_at < @to
+      '''),
+      parameters: {'pid': projectId, 'pat': pattern.id, 'from': from, 'to': at.add(const Duration(minutes: 1))},
+    );
+    final exposureRows = await conn.execute(
+      Sql.named('''
+        SELECT count(*)::int FROM app_sessions
+        WHERE project_id = @pid
+          AND started_at < @to
+          AND COALESCE(ended_at, last_seen_at, started_at) >= @from
+      '''),
+      parameters: {'pid': projectId, 'from': from, 'to': at.add(const Duration(minutes: 1))},
+    );
+    final exposure = exposureRows.first[0] as int;
+    final grouped = <String, ({Set<String> sessions, Map<String, String> scope, List<String> examples})>{};
+    for (final r in hits) {
+      final occurred = (r[2] as DateTime).toUtc();
+      final received = (r[3] as DateTime).toUtc();
+      if (received.difference(occurred) > const Duration(minutes: 30)) continue;
+      final payload = r[1] is Map ? Map<String, dynamic>.from(r[1] as Map) : <String, dynamic>{};
+      final scopeRaw = payload['scope'] is Map ? Map<String, dynamic>.from(payload['scope'] as Map) : <String, dynamic>{};
+      final scope = {for (final e in scopeRaw.entries) e.key.toString(): e.value.toString()};
+      final key = scope.values.join('|');
+      final prev = grouped[key];
+      final examples = [
+        ...?prev?.examples,
+        if (payload['examples'] is List) ...[for (final id in payload['examples'] as List) id.toString()],
+      ];
+      grouped[key] = (
+        sessions: {...?prev?.sessions, r[0] as String},
+        scope: scope,
+        examples: examples.take(3).toList(),
+      );
+    }
+    return [
+      for (final g in grouped.values)
+        AggregateGroup(
+          scope: g.scope,
+          numerator: g.sessions.length,
+          denominator: exposure,
+          sessions: g.sessions.length,
+          baselineNumerator: 0,
+          baselineDenominator: exposure,
+          examples: g.examples,
+        ),
+    ];
+  }
+
+  Future<bool> _coldStart(String projectId, DateTime at) async {
+    final conn = await db.connect();
+    final rows = await conn.execute(
+      Sql.named('SELECT MIN(receive_hour) FROM rollup_route_hour WHERE project_id = @pid'),
+      parameters: {'pid': projectId},
+    );
+    final first = rows.firstOrNull?[0];
+    var cold = true;
+    if (first is DateTime) {
+      cold = at.difference(first.toUtc()) < const Duration(days: 7);
+    } else {
+      final hours = await conn.execute(
+        Sql.named('SELECT MIN(receive_hour) FROM rollup_project_hour WHERE project_id = @pid'),
+        parameters: {'pid': projectId},
+      );
+      final h = hours.firstOrNull?[0];
+      if (h is DateTime) cold = at.difference(h.toUtc()) < const Duration(days: 7);
+    }
+    if (!cold) return false;
+    try {
+      final baselines = await conn.execute(
+        Sql.named('SELECT 1 FROM pattern_baselines WHERE project_id = @pid AND n >= 7 LIMIT 1'),
+        parameters: {'pid': projectId},
+      );
+      if (baselines.isNotEmpty) return false;
+    } catch (_) {}
+    return true;
+  }
+
+  Future<JourneyContext> _patternContext(String projectId) async {
+    final conn = await db.connect();
+    final rows = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    final settings = rows.firstOrNull?[0] is Map ? Map<String, dynamic>.from(rows.first[0] as Map) : <String, dynamic>{};
+    final sdk = ProjectSdkConfig.fromJson(settings['sdk'] is Map ? Map<String, dynamic>.from(settings['sdk'] as Map) : null);
+    final patternsCfg = settings['patterns'] is Map ? Map<String, dynamic>.from(settings['patterns'] as Map) : <String, dynamic>{};
+    final ignored = await conn.execute(
+      Sql.named("SELECT id FROM issues WHERE project_id = @pid AND status = 'ignored'"),
+      parameters: {'pid': projectId},
+    );
+    final roles = await loadConfirmedRoles(conn, projectId);
+    return JourneyContext(
+      expected: sdk.expectedNetworkRules,
+      faultOverrides: sdk.networkFaultOverrides,
+      issueRules: IssueRules.fromSettings(settings),
+      ignoredIssueIds: {for (final r in ignored) r[0] as String},
+      criticalScreens: [
+        for (final s in (patternsCfg['criticalScreens'] is List ? patternsCfg['criticalScreens'] as List : const []))
+          normalizeScreenKey(s.toString()),
+      ],
+      slowThresholdMs: 3000,
+      roleScreens: roles.screens,
+      roleEndpoints: roles.endpoints,
+    );
+  }
+
+  Future<Map<String, bool>> _loadCaps(String projectId) async {
+    final conn = await db.connect();
+    try {
+      final rows = await conn.execute(
+        Sql.named('SELECT caps FROM project_capabilities WHERE project_id = @pid'),
+        parameters: {'pid': projectId},
+      );
+      if (rows.isEmpty || rows.first[0] is! Map) return const {};
+      return {for (final e in (rows.first[0] as Map).entries) e.key.toString(): e.value == true};
+    } catch (_) {
+      return const {};
+    }
   }
 }

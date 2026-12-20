@@ -1,0 +1,9 @@
+{
+  "wantHit": false,
+  "rollups": {
+    "calls": 100,
+    "errors": 40,
+    "expected": 40,
+    "baseline": 0.05
+  }
+}

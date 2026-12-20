@@ -359,6 +359,8 @@ class ScoutStore {
     'monitor': 842150457,
     'uptime': 842150458,
     'detection-shadow': 842150459,
+    'pattern-capabilities': 842150460,
+    'onboarding-scan': 842150461,
   };
 
   static int jobLockKey(String name) => jobLockKeys[name]!;
@@ -5078,6 +5080,53 @@ class ScoutStore {
       batchSize: batchSize,
       dateCol: true,
     );
+    final hits = await conn.execute("SELECT to_regclass('pattern_session_hits')::text");
+    if (hits.first[0] != null) {
+      total += await _deleteAgedRows(
+        conn,
+        table: 'pattern_session_hits',
+        timeCol: 'received_at',
+        days: 14,
+        batchSize: batchSize,
+      );
+    }
+    final scans = await conn.execute("SELECT to_regclass('onboarding_scans')::text");
+    if (scans.first[0] != null) {
+      total += await _deleteAgedRows(
+        conn,
+        table: 'onboarding_reports',
+        timeCol: 'created_at',
+        days: 180,
+        batchSize: batchSize,
+      );
+      total += await _deleteAgedRows(
+        conn,
+        table: 'onboarding_scans',
+        timeCol: 'created_at',
+        days: 180,
+        batchSize: batchSize,
+      );
+    }
+    final problems = await conn.execute("SELECT to_regclass('detected_problems')::text");
+    if (problems.first[0] != null) {
+      while (true) {
+        final rows = await conn.execute(
+          Sql.named('''
+            DELETE FROM detected_problems
+            WHERE ctid IN (
+              SELECT ctid FROM detected_problems
+              WHERE status = 'resolved'
+                AND COALESCE(resolved_at, updated_at) < now() - interval '180 days'
+              LIMIT @limit
+            )
+            RETURNING 1
+          '''),
+          parameters: {'limit': batchSize},
+        );
+        total += rows.length;
+        if (rows.length < batchSize) break;
+      }
+    }
     return total;
   }
 

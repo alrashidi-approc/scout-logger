@@ -1,0 +1,32 @@
+{
+  "wantHit": false,
+  "endedAt": "2026-12-20T10:03:00Z",
+  "events": [
+    {
+      "type": "error",
+      "occurredAt": "2026-12-20T10:00:00Z",
+      "payload": {
+        "message": "fail",
+        "level": "error",
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    },
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:02:00Z",
+      "payload": {
+        "network": {
+          "method": "GET",
+          "url": "/ok",
+          "statusCode": 200,
+          "hasResponse": true
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    }
+  ]
+}

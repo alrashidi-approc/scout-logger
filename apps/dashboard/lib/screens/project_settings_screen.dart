@@ -21,14 +21,28 @@ import '../widgets/page_header.dart';
 import '../widgets/panel.dart';
 import '../widgets/privacy_defaults_banner.dart';
 import '../widgets/sdk_health_card.dart';
+import 'critical_screens_panel.dart';
+import 'roles_panel.dart';
 import '../widgets/ui/scout_toggle.dart';
 
 class ProjectSettingsScreen extends StatefulWidget {
-  const ProjectSettingsScreen({super.key, required this.projectId, this.initialTab});
+  const ProjectSettingsScreen({
+    super.key,
+    required this.projectId,
+    this.initialTab,
+    this.expectedMethod,
+    this.expectedPath,
+    this.expectedStatus,
+    this.expectedTimeout = false,
+  });
 
   final String projectId;
   /// Optional tab id from `?tab=` (general|capture|rules|notifications|team|data).
   final String? initialTab;
+  final String? expectedMethod;
+  final String? expectedPath;
+  final String? expectedStatus;
+  final bool expectedTimeout;
 
   @override
   State<ProjectSettingsScreen> createState() => _ProjectSettingsScreenState();
@@ -228,6 +242,17 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
   @override
   void initState() {
     super.initState();
+    final path = widget.expectedPath?.trim() ?? '';
+    if (path.isNotEmpty) {
+      _expectedPathCtrl.text = path;
+      if (widget.expectedMethod != null && widget.expectedMethod!.trim().isNotEmpty) {
+        _expectedMethodCtrl.text = widget.expectedMethod!.trim().toUpperCase();
+      }
+      if (widget.expectedStatus != null && widget.expectedStatus!.trim().isNotEmpty) {
+        _expectedCodesCtrl.text = widget.expectedStatus!.trim();
+      }
+      _expectedTimeout = widget.expectedTimeout;
+    }
     if (!_restore()) _load();
   }
 
@@ -1740,6 +1765,18 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           ),
         ),
         const SizedBox(height: 12),
+        DashboardPanel(
+          title: 'Critical screens',
+          subtitle: 'Pick from screens this project has already sent. The tool never decides this for you.',
+          child: CriticalScreensSettings(projectId: widget.projectId),
+        ),
+        const SizedBox(height: 12),
+        DashboardPanel(
+          title: 'Roles',
+          subtitle: 'Suggestions only. Confirm a role before shared patterns can use it.',
+          child: RolesSettings(projectId: widget.projectId),
+        ),
+        const SizedBox(height: 12),
         if (_uiVisibility[UiVisibilityKeys.problems] == true)
           Card(
             clipBehavior: Clip.antiAlias,
@@ -1767,6 +1804,17 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
               leading: Icon(Icons.science_outlined),
               title: Text('Detections (shadow)'),
               subtitle: Text('Hidden — enable “Show Problems again” above'),
+            ),
+          ),
+        const SizedBox(height: 12),
+        if (_uiVisibility[UiVisibilityKeys.problems] == true)
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              leading: const Icon(Icons.flag_outlined),
+              title: const Text('Onboarding scan', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('Scan last 30 days · first-day report · no alerts'),
+              onTap: () => context.push('/p/${widget.projectId}/labs/onboarding'),
             ),
           ),
         const SizedBox(height: 12),

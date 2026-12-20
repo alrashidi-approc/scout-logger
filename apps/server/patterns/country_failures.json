@@ -1,0 +1,78 @@
+{
+  "id": "country_failures",
+  "version": 1,
+  "family": "aggregate",
+  "kind": "aggregate.ratio",
+  "status": "shadow",
+  "origin": "starter",
+  "title": "Failures in {{country}}",
+  "title_en": "Failures in {{country}}",
+  "title_ar": "إخفاقات في {{country}}",
+  "hint_en": "{{country}} failure share is higher than other countries in {{window}}.",
+  "hint_ar": "نسبة الفشل في {{country}} أعلى من الدول الأخرى خلال {{window}}.",
+  "action_en": "Check network paths for {{country}}.",
+  "action_ar": "تحقق من مسارات الشبكة لـ {{country}}.",
+  "source": {
+    "table": "project_hour",
+    "numerator": "errors",
+    "denominator": "events",
+    "groupBy": [
+      "country"
+    ]
+  },
+  "windows": [
+    "1h"
+  ],
+  "minSample": {
+    "denominator": 50
+  },
+  "coldStart": {
+    "minValue": 0.3,
+    "minDenominator": 50
+  },
+  "baseline": {
+    "method": "trailing",
+    "lookback": "14d",
+    "minHistory": "7d"
+  },
+  "trigger": {
+    "minValue": 0.2,
+    "minLift": 3,
+    "minDelta": 0.1,
+    "test": "two_proportion",
+    "pMax": 0.001,
+    "direction": "up",
+    "confirmRuns": 2
+  },
+  "dedupe": {
+    "key": [
+      "country"
+    ],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3
+  },
+  "exclude": {
+    "expectedResponses": true
+  },
+  "fixtures": "test/patterns/fixtures/country_failures",
+  "severity": [
+    {
+      "level": "high",
+      "critical": true,
+      "minSessions": 10
+    },
+    {
+      "level": "high",
+      "minSessions": 25,
+      "minShare": 0.05
+    },
+    {
+      "level": "medium",
+      "minSessions": 10,
+      "minShare": 0.02
+    },
+    {
+      "level": "low"
+    }
+  ]
+}

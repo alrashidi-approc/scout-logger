@@ -11,6 +11,7 @@ WORKDIR /app
 COPY apps/server/server /app/server
 COPY apps/server/migrate /app/migrate
 COPY apps/server/lib/db/migrations /app/lib/db/migrations
+COPY apps/server/patterns /app/patterns
 COPY apps/dashboard/build/web /app/dashboard/build/web
 ENV DASHBOARD_WEB_DIR=/app/dashboard/build/web
 EXPOSE 8080

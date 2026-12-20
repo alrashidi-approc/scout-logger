@@ -1,0 +1,72 @@
+{
+  "id": "error_rate_spike",
+  "version": 1,
+  "family": "aggregate",
+  "kind": "aggregate.ratio",
+  "status": "shadow",
+  "origin": "starter",
+  "title": "Error rate spike",
+  "title_en": "Error rate spike",
+  "title_ar": "ارتفاع معدل الأخطاء",
+  "hint_en": "Error rate rose to {{share}} in {{window}} (baseline {{baselineShare}}).",
+  "hint_ar": "ارتفع معدل الأخطاء إلى {{share}} خلال {{window}}.",
+  "action_en": "Open Issues for the spike window.",
+  "action_ar": "افتح المشكلات لفترة الارتفاع.",
+  "source": {
+    "table": "project_hour",
+    "numerator": "errors",
+    "denominator": "events",
+    "groupBy": []
+  },
+  "windows": [
+    "1h"
+  ],
+  "minSample": {
+    "denominator": 50
+  },
+  "coldStart": {
+    "minValue": 0.3,
+    "minDenominator": 50
+  },
+  "baseline": {
+    "method": "trailing",
+    "lookback": "14d",
+    "minHistory": "7d"
+  },
+  "trigger": {
+    "minValue": 0.01,
+    "minLift": 3,
+    "test": "poisson",
+    "pMax": 0.01,
+    "direction": "up"
+  },
+  "dedupe": {
+    "key": [],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3
+  },
+  "exclude": {
+    "expectedResponses": true
+  },
+  "fixtures": "test/patterns/fixtures/error_rate_spike",
+  "severity": [
+    {
+      "level": "high",
+      "critical": true,
+      "minSessions": 10
+    },
+    {
+      "level": "high",
+      "minSessions": 25,
+      "minShare": 0.05
+    },
+    {
+      "level": "medium",
+      "minSessions": 10,
+      "minShare": 0.02
+    },
+    {
+      "level": "low"
+    }
+  ]
+}

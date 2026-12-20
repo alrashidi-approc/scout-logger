@@ -1,0 +1,17 @@
+{
+  "wantHit": true,
+  "endedAt": "2026-12-20T10:00:15Z",
+  "events": [
+    {
+      "type": "error",
+      "occurredAt": "2026-12-20T10:00:00Z",
+      "payload": {
+        "message": "Exception: ui_stuck_loading",
+        "level": "error",
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    }
+  ]
+}

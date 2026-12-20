@@ -1,0 +1,8 @@
+{
+  "wantHit": false,
+  "rollups": {
+    "events": 20,
+    "errors": 10,
+    "baseline": 0.02
+  }
+}

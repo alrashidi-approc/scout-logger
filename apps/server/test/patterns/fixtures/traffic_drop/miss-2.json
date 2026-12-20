@@ -1,0 +1,8 @@
+{
+  "wantHit": false,
+  "rollups": {
+    "events": 40,
+    "baseline": 400,
+    "ingestHealthy": false
+  }
+}

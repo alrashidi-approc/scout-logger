@@ -1,0 +1,50 @@
+{
+  "wantHit": true,
+  "events": [
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:00Z",
+      "payload": {
+        "network": {
+          "method": "GET",
+          "url": "/empCardImageM",
+          "statusCode": 500,
+          "hasResponse": true
+        },
+        "screen": {
+          "currentRoute": "/card"
+        }
+      }
+    },
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:10Z",
+      "payload": {
+        "network": {
+          "method": "GET",
+          "url": "/empCardImageM",
+          "statusCode": 500,
+          "hasResponse": true
+        },
+        "screen": {
+          "currentRoute": "/card"
+        }
+      }
+    },
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:20Z",
+      "payload": {
+        "network": {
+          "method": "GET",
+          "url": "/empCardImageM",
+          "statusCode": 500,
+          "hasResponse": true
+        },
+        "screen": {
+          "currentRoute": "/card"
+        }
+      }
+    }
+  ]
+}

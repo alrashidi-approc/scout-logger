@@ -29,12 +29,18 @@ class SchemaRequirements {
     required this.pendingMigrations,
     required this.frictionReady,
     required this.networkColsReady,
+    required this.patternsReady,
+    required this.scanReady,
+    required this.rolesReady,
   });
 
   final int schemaVersion;
   final List<String> pendingMigrations;
   final bool frictionReady;
   final bool networkColsReady;
+  final bool patternsReady;
+  final bool scanReady;
+  final bool rolesReady;
 
   Map<String, dynamic> toJson() => {
         'schemaVersion': schemaVersion,
@@ -73,11 +79,32 @@ class SchemaRequirements {
         AND column_name IN ('status_code', 'content_type', 'route')
     ''');
     final netHave = {for (final r in net) r[0] as String};
+    final patternTables = await conn.execute('''
+      SELECT tablename FROM pg_tables
+      WHERE schemaname = 'public'
+        AND tablename IN ('pattern_session_hits', 'project_screens')
+    ''');
+    final patternHave = {for (final r in patternTables) r[0] as String};
+    final scanTables = await conn.execute('''
+      SELECT tablename FROM pg_tables
+      WHERE schemaname = 'public'
+        AND tablename IN ('onboarding_scans', 'project_flows')
+    ''');
+    final scanHave = {for (final r in scanTables) r[0] as String};
+    final roleTables = await conn.execute('''
+      SELECT tablename FROM pg_tables
+      WHERE schemaname = 'public'
+        AND tablename IN ('project_roles', 'shared_patterns')
+    ''');
+    final rolesHave = {for (final r in roleTables) r[0] as String};
     return SchemaRequirements(
       schemaVersion: version,
       pendingMigrations: pending,
       frictionReady: _frictionColumns.every(have.contains),
       networkColsReady: netHave.containsAll({'status_code', 'content_type', 'route'}),
+      patternsReady: patternHave.containsAll({'pattern_session_hits', 'project_screens'}),
+      scanReady: scanHave.containsAll({'onboarding_scans', 'project_flows'}),
+      rolesReady: rolesHave.containsAll({'project_roles', 'shared_patterns'}),
     );
   }
 }

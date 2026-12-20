@@ -112,4 +112,27 @@ Future<void> main() async {
     final res = await api('PATCH', '/api/projects/$pid/problems/$id', body: {'label': 'maybe'});
     expect(res.statusCode, 400);
   });
+
+  test('PATCH stores feedback reason and writes problem_feedback', () async {
+    final project = await store.createProject(name: 's4-feedback', publicUrl: config.publicUrl);
+    final pid = project['id'] as String;
+    final id = await problems.upsert(
+      projectId: pid,
+      detector: 'retry_loop',
+      fingerprint: 'POST|/pay',
+      title: 'Retry loop',
+    );
+    final patched = await api('PATCH', '/api/projects/$pid/problems/$id', body: {
+      'label': 'real',
+      'reason': 'Users retry checkout after timeouts',
+    });
+    expect(patched.statusCode, 200);
+    final rows = await (await db.connect()).execute(
+      Sql.named('SELECT label, reason FROM problem_feedback WHERE problem_id = @id'),
+      parameters: {'id': id},
+    );
+    expect(rows, hasLength(1));
+    expect(rows.first[0], 'real');
+    expect(rows.first[1], 'Users retry checkout after timeouts');
+  });
 }

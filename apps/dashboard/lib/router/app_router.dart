@@ -25,6 +25,7 @@ import '../screens/reports_screen.dart';
 import '../screens/dashboard_logs_screen.dart';
 import '../screens/project_notifications_screen.dart';
 import '../screens/health_check_screen.dart';
+import '../screens/onboarding_screen.dart';
 import '../screens/problems_screen.dart';
 import '../screens/project_settings_screen.dart';
 import '../screens/projects_screen.dart';
@@ -403,6 +404,11 @@ GoRouter createRouter() {
                 scoutPage(s, ProblemsScreen(projectId: s.pathParameters['projectId']!)),
           ),
           GoRoute(
+            path: '/p/:projectId/labs/onboarding',
+            pageBuilder: (c, s) =>
+                scoutPage(s, OnboardingScreen(projectId: s.pathParameters['projectId']!)),
+          ),
+          GoRoute(
             path: '/p/:projectId/reports',
             redirect: (c, s) => _projectHubRedirect(s, 'insights', tab: 'reports'),
           ),
@@ -421,6 +427,10 @@ GoRouter createRouter() {
               ProjectSettingsScreen(
                 projectId: s.pathParameters['projectId']!,
                 initialTab: s.uri.queryParameters['tab'],
+                expectedMethod: s.uri.queryParameters['expectedMethod'],
+                expectedPath: s.uri.queryParameters['expectedPath'],
+                expectedStatus: s.uri.queryParameters['expectedStatus'],
+                expectedTimeout: s.uri.queryParameters['expectedTimeout'] == '1',
               ),
             ),
           ),

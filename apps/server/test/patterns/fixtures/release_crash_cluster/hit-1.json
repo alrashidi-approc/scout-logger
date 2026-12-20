@@ -1,0 +1,8 @@
+{
+  "wantHit": true,
+  "rollups": {
+    "sessions": 400,
+    "newestCrashFree": 0.9,
+    "prevCrashFree": 0.99
+  }
+}

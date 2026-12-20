@@ -1,0 +1,72 @@
+{
+  "id": "traffic_drop",
+  "version": 1,
+  "family": "aggregate",
+  "kind": "aggregate.count",
+  "status": "shadow",
+  "origin": "starter",
+  "title": "Traffic drop",
+  "title_en": "Traffic drop",
+  "title_ar": "انخفاض الحركة",
+  "hint_en": "Volume fell to {{share}} of the hour-of-week baseline.",
+  "hint_ar": "انخفض الحجم إلى {{share}} من خط الأساس.",
+  "action_en": "Check ingest health and app availability.",
+  "action_ar": "تحقق من صحة الاستقبال وتوفر التطبيق.",
+  "source": {
+    "table": "project_hour",
+    "numerator": "events",
+    "denominator": "events",
+    "groupBy": []
+  },
+  "windows": [
+    "1h"
+  ],
+  "minSample": {
+    "denominator": 50
+  },
+  "coldStart": {
+    "minValue": 0.3,
+    "minDenominator": 50
+  },
+  "baseline": {
+    "method": "trailing",
+    "lookback": "14d",
+    "minHistory": "7d"
+  },
+  "trigger": {
+    "minValue": 0.3,
+    "direction": "down",
+    "confirmRuns": 2,
+    "test": "two_proportion",
+    "pMax": 0.01
+  },
+  "dedupe": {
+    "key": [],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3
+  },
+  "exclude": {
+    "expectedResponses": true
+  },
+  "fixtures": "test/patterns/fixtures/traffic_drop",
+  "severity": [
+    {
+      "level": "high",
+      "critical": true,
+      "minSessions": 10
+    },
+    {
+      "level": "high",
+      "minSessions": 25,
+      "minShare": 0.05
+    },
+    {
+      "level": "medium",
+      "minSessions": 10,
+      "minShare": 0.02
+    },
+    {
+      "level": "low"
+    }
+  ]
+}

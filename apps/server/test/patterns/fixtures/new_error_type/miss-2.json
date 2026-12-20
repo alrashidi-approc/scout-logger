@@ -1,0 +1,9 @@
+{
+  "wantHit": false,
+  "rollups": {
+    "isNew": false,
+    "actors": 10,
+    "events": 40,
+    "ignored": false
+  }
+}

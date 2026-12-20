@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:postgres/postgres.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -20,12 +22,39 @@ import '../notifications/notification_router.dart';
 import '../reports/report_service.dart';
 import '../store/health_check_store.dart';
 import '../store/problem_store.dart';
+import '../store/role_store.dart';
+import '../store/screen_store.dart';
+import '../patterns/capabilities.dart';
+import '../patterns/pattern_catalog.dart';
+import '../patterns/precision.dart';
+import '../patterns/shared_library.dart';
+import '../scan/onboarding_scan.dart';
 import '../health_check/health_check_runner.dart';
 import '../health_check/uptime_monitor.dart';
 import '../util/dates.dart';
 import '../util/rollup_reads.dart';
 import '../util/dashboard_links.dart';
 import 'admin_routes.dart';
+
+Set<String> _shapeRoles(dynamic node) {
+  final out = <String>{};
+  void walk(dynamic n) {
+    final role = roleToken(n);
+    if (role != null) out.add(role);
+    if (n is Map) {
+      for (final v in n.values) {
+        walk(v);
+      }
+    } else if (n is List) {
+      for (final v in n) {
+        walk(v);
+      }
+    }
+  }
+
+  walk(node);
+  return out;
+}
 
 TimeWindow _window(Map<String, String> q, {int defaultDays = 7}) =>
     TimeWindow.fromQuery(q, defaultDays: defaultDays);
@@ -88,6 +117,8 @@ Handler apiRoutes(
   final reportService = ReportService(store, analytics, notifications: notificationStore);
   final healthCheckStore = HealthCheckStore(store.db);
   final problemStore = ProblemStore(store.db);
+  final screenStore = ScreenStore(store.db);
+  final roleStore = RoleStore(store.db);
   final healthCheckRunner = HealthCheckRunner(healthCheckStore, store, config, notifications: notifications);
   final uptimeRunner = (notifications != null && notificationStore != null)
           ? UptimeMonitorScheduler(
@@ -429,9 +460,326 @@ Handler apiRoutes(
       if (label == null || !problemLabels.contains(label)) {
         return jsonErr('label must be real, false_alarm, duplicate, or not_actionable');
       }
-      final problem = await problemStore.label(id, problemId, label);
+      final problem = await problemStore.label(id, problemId, label, reason: json['reason']?.toString());
       if (problem == null) return jsonErr('Problem not found', status: 404);
       return Response.ok(jsonEncode({'ok': true, 'problem': problem}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.get('/projects/<id>/screens', (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final body = await screenStore.list(id, q: request.url.queryParameters['q']);
+      return Response.ok(jsonEncode({'ok': true, ...body}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/screens/merge', (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore, write: true);
+      if (guard != null) return guard;
+      final json = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
+      try {
+        await screenStore.merge(id, keep: json['keep']?.toString() ?? '', alias: json['alias']?.toString() ?? '');
+      } on ArgumentError catch (e) {
+        return jsonErr(e.message?.toString() ?? 'invalid merge');
+      }
+      return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/screens/unmerge', (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore, write: true);
+      if (guard != null) return guard;
+      final json = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
+      await screenStore.unmerge(id, json['alias']?.toString() ?? '');
+      return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.get('/projects/<id>/patterns/critical-screens', (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final keys = await screenStore.criticalScreens(id);
+      return Response.ok(jsonEncode({'ok': true, 'criticalScreens': keys}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.put('/projects/<id>/patterns/critical-screens', (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore, write: true);
+      if (guard != null) return guard;
+      final json = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
+      final raw = json['criticalScreens'];
+      if (raw is! List) return jsonErr('criticalScreens must be a list');
+      try {
+        final keys = await screenStore.setCriticalScreens(id, [for (final s in raw) s.toString()]);
+        return Response.ok(jsonEncode({'ok': true, 'criticalScreens': keys}), headers: {'Content-Type': 'application/json'});
+      } on ArgumentError catch (e) {
+        return jsonErr(e.message?.toString() ?? 'unknown screen');
+      }
+    });
+  });
+
+  Future<Response?> scanGuard(Request request, String id, {bool write = false}) async {
+    if (!config.patternsEnabled) return jsonErr('Not found', status: 404);
+    return _projectGuard(request, id, authStore, write: write);
+  }
+
+  router.get('/projects/<id>/roles', (Request request, String id) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id);
+      if (guard != null) return guard;
+      final roles = await roleStore.list(id);
+      return Response.ok(
+        jsonEncode({'ok': true, 'roles': roles, 'roleList': semanticRoles}),
+        headers: {'Content-Type': 'application/json'},
+      );
+    });
+  });
+
+  router.put('/projects/<id>/roles', (Request request, String id) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      final json = jsonDecode(await request.readAsString()) as Map<String, dynamic>;
+      final raw = json['roles'];
+      if (raw is! List) return jsonErr('roles must be a list');
+      try {
+        await roleStore.confirm(id, [
+          for (final item in raw)
+            if (item is Map) Map<String, dynamic>.from(item),
+        ]);
+        final roles = await roleStore.list(id);
+        return Response.ok(
+          jsonEncode({'ok': true, 'roles': roles, 'roleList': semanticRoles}),
+          headers: {'Content-Type': 'application/json'},
+        );
+      } on ArgumentError catch (e) {
+        return jsonErr(e.message?.toString() ?? 'invalid roles');
+      }
+    });
+  });
+
+  OnboardingScanJob scanJob() => OnboardingScanJob(
+        store.db,
+        patternsEnabled: config.patternsEnabled,
+        scanHourStart: config.scanHourStart,
+        scanHourEnd: config.scanHourEnd,
+        payloadSplit: config.payloadSplit,
+      );
+
+  router.post('/projects/<id>/onboarding/scan', (Request request, String id) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      var manual = true;
+      final raw = await request.readAsString();
+      if (raw.trim().isNotEmpty) {
+        final json = jsonDecode(raw);
+        if (json is Map && json['manual'] == false) manual = false;
+      }
+      try {
+        final job = scanJob();
+        final scanId = await job.enqueue(id, manual: manual);
+        if (manual) unawaited(job.runDue());
+        return Response.ok(jsonEncode({'ok': true, 'scanId': scanId}), headers: {'Content-Type': 'application/json'});
+      } on StateError catch (e) {
+        return jsonErr(e.message, status: 409);
+      }
+    });
+  });
+
+  router.get('/projects/<id>/onboarding/scan', (Request request, String id) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id);
+      if (guard != null) return guard;
+      final scan = await scanJob().latestScan(id);
+      if (scan == null) return jsonErr('Scan not found', status: 404);
+      return Response.ok(
+        jsonEncode({
+          'ok': true,
+          'status': scan['status'],
+          'progress': scan['progress'],
+          'cursor': scan['cursor'],
+          'error': scan['error'],
+        }),
+        headers: {'Content-Type': 'application/json'},
+      );
+    });
+  });
+
+  router.post('/projects/<id>/onboarding/scan/pause', (Request request, String id) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      final scanId = await scanJob().latestScanId(id);
+      if (scanId == null) return jsonErr('Scan not found', status: 404);
+      await scanJob().pause(scanId);
+      return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/onboarding/scan/cancel', (Request request, String id) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      final scanId = await scanJob().latestScanId(id);
+      if (scanId == null) return jsonErr('Scan not found', status: 404);
+      await scanJob().cancel(scanId);
+      return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/onboarding/scan/resume', (Request request, String id) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      final scanId = await scanJob().latestScanId(id);
+      if (scanId == null) return jsonErr('Scan not found', status: 404);
+      await scanJob().resume(scanId);
+      return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.get('/projects/<id>/onboarding/report', (Request request, String id) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id);
+      if (guard != null) return guard;
+      final report = await scanJob().latestReport(id);
+      if (report == null) return jsonErr('Report not found', status: 404);
+      return Response.ok(jsonEncode({'ok': true, 'report': report}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/patterns/<patternId>/promote', (Request request, String id, String patternId) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      try {
+        final ok = await scanJob().promote(id, Uri.decodeComponent(patternId));
+        if (!ok) return jsonErr('Pattern not found', status: 404);
+        return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+      } on ArgumentError {
+        return jsonErr('Pattern is not a candidate', status: 400);
+      }
+    });
+  });
+
+  router.post('/projects/<id>/noise/<token|.*>/accept', (Request request, String id, String token) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      final ok = await scanJob().setNoiseStatus(id, Uri.decodeComponent(token), 'accepted');
+      if (!ok) return jsonErr('Suggestion not found', status: 404);
+      return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/noise/<token|.*>/dismiss', (Request request, String id, String token) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      final ok = await scanJob().setNoiseStatus(id, Uri.decodeComponent(token), 'dismissed');
+      if (!ok) return jsonErr('Suggestion not found', status: 404);
+      return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/incidents/<labelId>/confirm', (Request request, String id, String labelId) async {
+    return _api(() async {
+      final guard = await scanGuard(request, id, write: true);
+      if (guard != null) return guard;
+      final ok = await scanJob().confirmIncident(id, Uri.decodeComponent(labelId));
+      if (!ok) return jsonErr('Incident not found', status: 404);
+      return Response.ok(jsonEncode({'ok': true}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.get('/projects/<id>/patterns', (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final starters = loadStarterPatterns();
+      final conn = await store.db.connect();
+      Map<String, bool> caps = {};
+      try {
+        final capRows = await conn.execute(
+          Sql.named('SELECT caps FROM project_capabilities WHERE project_id = @pid'),
+          parameters: {'pid': id},
+        );
+        final raw = capRows.firstOrNull?[0];
+        if (raw is Map) caps = {for (final e in raw.entries) e.key.toString(): e.value == true};
+      } catch (_) {}
+      final feedback = await conn.execute(
+        Sql.named('''
+          SELECT pattern_id, pattern_ver, label, count(*)::int
+          FROM problem_feedback
+          WHERE project_id = @pid
+          GROUP BY 1, 2, 3
+        '''),
+        parameters: {'pid': id},
+      );
+      final counts = <String, Map<String, int>>{};
+      for (final r in feedback) {
+        final key = '${r[0]}@${r[1]}';
+        counts.putIfAbsent(key, () => {});
+        counts[key]![r[2] as String] = r[3] as int;
+      }
+      final roles = await loadConfirmedRoles(conn, id);
+      final confirmedRoles = {...roles.screens.keys, ...roles.endpoints.keys};
+      Future<Map<String, dynamic>> row(PatternDef p, {String? status}) async {
+        final c = counts['${p.id}@${p.version}'] ?? const <String, int>{};
+        final useful = c['real'] ?? 0;
+        final notUseful = c['false_alarm'] ?? 0;
+        final notActionable = c['not_actionable'] ?? 0;
+        final duplicate = c['duplicate'] ?? 0;
+        final labeled = useful + notUseful + notActionable;
+        final precision = patternPrecision(
+          useful: useful,
+          notUseful: notUseful,
+          notActionable: notActionable,
+          duplicate: duplicate,
+        );
+        final days = await daysOnVersion(conn, id, p.id, p.version);
+        var needs = patternNeeds(p, caps);
+        if (needs == null) {
+          for (final role in _shapeRoles(p.raw)) {
+            if (!confirmedRoles.contains(role)) {
+              needs = 'Needs: confirm role $role';
+              break;
+            }
+          }
+        }
+        return {
+          'id': p.id,
+          'version': p.version,
+          'status': status ?? p.status,
+          'origin': p.origin,
+          'needs': needs,
+          'precision': labeled == 0 ? null : precision,
+          'eligible': patternEligible(precision: precision, labeled: labeled, daysOnVersion: days),
+          'noisy': false,
+        };
+      }
+
+      final shared = [
+        for (final p in await loadEffectivePatterns(store.db, id))
+          if (p.origin == 'shared') p,
+      ];
+      final patterns = <Map<String, dynamic>>[
+        for (final p in starters) await row(p),
+      ];
+      for (final p in shared) {
+        patterns.add(await row(p, status: p.status));
+      }
+      return Response.ok(
+        jsonEncode({'ok': true, 'patterns': patterns}),
+        headers: {'Content-Type': 'application/json'},
+      );
     });
   });
 

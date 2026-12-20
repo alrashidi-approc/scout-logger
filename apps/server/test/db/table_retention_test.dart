@@ -202,4 +202,49 @@ Future<void> main() async {
     expect(await count("SELECT count(*)::int FROM uptime_probes WHERE project_id = @pid AND id = 'prune-old'", {'pid': pid}), 0);
     expect(await count("SELECT count(*)::int FROM uptime_probes WHERE project_id = @pid AND id = 'prune-new'", {'pid': pid}), 1);
   });
+
+  test('purgeOperationalTables drops pattern hits older than 14 days', () async {
+    final pid = await newProject();
+    final conn = await db.connect();
+    await conn.execute(
+      Sql.named('''
+        INSERT INTO pattern_session_hits (project_id, pattern_id, session_id, hit_key, occurred_at, received_at)
+        VALUES
+          (@pid, 'retry_loop', 'old-hit', 'k1', now() - interval '20 days', now() - interval '20 days'),
+          (@pid, 'retry_loop', 'new-hit', 'k2', now() - interval '2 days', now() - interval '2 days')
+      '''),
+      parameters: {'pid': pid},
+    );
+    await store.purgeOperationalTables(batchSize: 1);
+    expect(await count("SELECT count(*)::int FROM pattern_session_hits WHERE session_id = 'old-hit'"), 0);
+    expect(await count("SELECT count(*)::int FROM pattern_session_hits WHERE session_id = 'new-hit'"), 1);
+  });
+
+  test('purgeOperationalTables drops onboarding scans and reports older than 180 days', () async {
+    final pid = await newProject();
+    final conn = await db.connect();
+    await conn.execute(
+      Sql.named('''
+        INSERT INTO onboarding_scans (id, project_id, status, window_from, window_to, created_at)
+        VALUES
+          ('scan-old', @pid, 'done', now() - interval '200 days', now() - interval '190 days', now() - interval '190 days'),
+          ('scan-new', @pid, 'done', now() - interval '20 days', now() - interval '10 days', now() - interval '10 days')
+      '''),
+      parameters: {'pid': pid},
+    );
+    await conn.execute(
+      Sql.named('''
+        INSERT INTO onboarding_reports (scan_id, project_id, report, created_at)
+        VALUES
+          ('scan-old', @pid, '{}'::jsonb, now() - interval '190 days'),
+          ('scan-new', @pid, '{}'::jsonb, now() - interval '10 days')
+      '''),
+      parameters: {'pid': pid},
+    );
+    await store.purgeOperationalTables(batchSize: 1);
+    expect(await count("SELECT count(*)::int FROM onboarding_scans WHERE id = 'scan-old'"), 0);
+    expect(await count("SELECT count(*)::int FROM onboarding_scans WHERE id = 'scan-new'"), 1);
+    expect(await count("SELECT count(*)::int FROM onboarding_reports WHERE scan_id = 'scan-old'"), 0);
+    expect(await count("SELECT count(*)::int FROM onboarding_reports WHERE scan_id = 'scan-new'"), 1);
+  });
 }

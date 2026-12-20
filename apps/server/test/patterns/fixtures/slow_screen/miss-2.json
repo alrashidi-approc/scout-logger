@@ -1,0 +1,37 @@
+{
+  "wantHit": false,
+  "events": [
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:00Z",
+      "payload": {
+        "network": {
+          "method": "GET",
+          "url": "/api/pay",
+          "statusCode": 200,
+          "hasResponse": true,
+          "durationMs": 100
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    },
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:10Z",
+      "payload": {
+        "network": {
+          "method": "GET",
+          "url": "/api/pay",
+          "statusCode": 200,
+          "hasResponse": true,
+          "durationMs": 120
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    }
+  ]
+}

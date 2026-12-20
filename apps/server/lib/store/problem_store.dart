@@ -4,6 +4,7 @@ import 'package:postgres/postgres.dart';
 
 import '../db/scout_db.dart';
 import '../util/ids.dart';
+import '../util/redaction.dart';
 
 const problemLabels = {'real', 'false_alarm', 'duplicate', 'not_actionable'};
 
@@ -69,6 +70,8 @@ class ProblemStore {
         WHERE project_id = @pid
           AND (@label::text IS NULL OR label = @label)
           AND (@status::text IS NULL OR status = @status)
+          AND COALESCE(learning, FALSE) = FALSE
+          AND suppressed_by IS NULL
         ORDER BY detected_at DESC
         LIMIT 200
       '''),
@@ -91,7 +94,7 @@ class ProblemStore {
     return rows.isEmpty ? null : _row(rows.first);
   }
 
-  Future<Map<String, dynamic>?> label(String projectId, String id, String label) async {
+  Future<Map<String, dynamic>?> label(String projectId, String id, String label, {String? reason}) async {
     if (!problemLabels.contains(label)) {
       throw ArgumentError('label must be real, false_alarm, duplicate, or not_actionable');
     }
@@ -102,11 +105,35 @@ class ProblemStore {
         SET label = @label, updated_at = now()
         WHERE project_id = @pid AND id = @id
         RETURNING id, project_id, detector, fingerprint, title, severity, status, label, shadow,
-                  window_start, window_end, payload, detected_at, updated_at
+                  window_start, window_end, payload, detected_at, updated_at, pattern_id, pattern_ver
       '''),
       parameters: {'pid': projectId, 'id': id, 'label': label},
     );
-    return rows.isEmpty ? null : _row(rows.first);
+    if (rows.isEmpty) return null;
+    var clipped = reason?.trim();
+    if (clipped != null && clipped.isEmpty) clipped = null;
+    if (clipped != null && clipped.length > 200) clipped = clipped.substring(0, 200);
+    if (clipped != null) clipped = redactText(clipped);
+    final patternId = (rows.first[14] ?? rows.first[2]).toString();
+    final patternVer = rows.first[15] is int ? rows.first[15] as int : 1;
+    try {
+      await conn.execute(
+        Sql.named('''
+          INSERT INTO problem_feedback (id, project_id, problem_id, pattern_id, pattern_ver, label, reason)
+          VALUES (@id, @pid, @prob, @pat, @ver, @label, @reason)
+        '''),
+        parameters: {
+          'id': newId(),
+          'pid': projectId,
+          'prob': id,
+          'pat': patternId,
+          'ver': patternVer,
+          'label': label,
+          'reason': clipped,
+        },
+      );
+    } catch (_) {}
+    return _row(rows.first);
   }
 
   Map<String, dynamic> _row(ResultRow r) {

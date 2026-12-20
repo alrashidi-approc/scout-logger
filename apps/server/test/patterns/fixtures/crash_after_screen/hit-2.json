@@ -1,0 +1,15 @@
+{
+  "wantHit": true,
+  "events": [
+    {
+      "type": "crash",
+      "occurredAt": "2026-12-20T11:00:00Z",
+      "payload": {
+        "message": "boom",
+        "screen": {
+          "currentRoute": "/login"
+        }
+      }
+    }
+  ]
+}

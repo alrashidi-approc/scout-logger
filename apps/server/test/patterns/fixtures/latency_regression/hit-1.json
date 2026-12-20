@@ -1,0 +1,8 @@
+{
+  "wantHit": true,
+  "rollups": {
+    "calls": 80,
+    "p95": 2000,
+    "baselineP95": 400
+  }
+}

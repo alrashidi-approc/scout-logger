@@ -1,0 +1,24 @@
+{
+  "wantHit": true,
+  "endedAt": "2026-12-20T10:01:00Z",
+  "criticalScreens": [
+    "/pay"
+  ],
+  "events": [
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:00Z",
+      "payload": {
+        "network": {
+          "method": "GET",
+          "url": "/x",
+          "statusCode": 500,
+          "hasResponse": true
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    }
+  ]
+}

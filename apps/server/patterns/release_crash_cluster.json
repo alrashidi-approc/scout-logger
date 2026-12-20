@@ -1,0 +1,27 @@
+{
+  "id": "release_crash_cluster",
+  "version": 1,
+  "family": "aggregate",
+  "kind": "plugin",
+  "plugin": "release_health",
+  "status": "shadow",
+  "origin": "starter",
+  "requires": [
+    "sessions"
+  ],
+  "title": "New release crash-free drop",
+  "title_en": "New release crash-free drop",
+  "title_ar": "انخفاض الجلسات بلا أعطال في الإصدار الجديد",
+  "hint_en": "Newest release crash-free rate dropped vs previous.",
+  "hint_ar": "انخفض معدل الجلسات بلا أعطال في الإصدار الأحدث.",
+  "action_en": "Compare crash issues on the new release.",
+  "action_ar": "قارن أعطال الإصدار الجديد.",
+  "fixtures": "test/patterns/fixtures/release_crash_cluster",
+  "dedupe": {
+    "key": [
+      "release"
+    ],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3
+  }
+}

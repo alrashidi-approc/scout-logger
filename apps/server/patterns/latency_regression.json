@@ -1,0 +1,79 @@
+{
+  "id": "latency_regression",
+  "version": 1,
+  "family": "aggregate",
+  "kind": "aggregate.quantile",
+  "status": "shadow",
+  "origin": "starter",
+  "title": "Latency regression on {{route}}",
+  "title_en": "Latency regression on {{route}}",
+  "title_ar": "تراجع زمن الاستجابة على {{route}}",
+  "hint_en": "{{route}} p95 rose vs baseline in {{window}}.",
+  "hint_ar": "ارتفع p95 لـ {{route}} مقابل خط الأساس خلال {{window}}.",
+  "action_en": "Check {{route}} latency.",
+  "action_ar": "تحقق من زمن {{route}}.",
+  "source": {
+    "table": "route_hour",
+    "metric": "p95",
+    "groupBy": [
+      "method",
+      "route"
+    ]
+  },
+  "windows": [
+    "1h"
+  ],
+  "minSample": {
+    "denominator": 50
+  },
+  "coldStart": {
+    "minValue": 0.3,
+    "minDenominator": 50
+  },
+  "baseline": {
+    "method": "trailing",
+    "lookback": "14d",
+    "minHistory": "7d"
+  },
+  "trigger": {
+    "minValue": 0.2,
+    "minLift": 3,
+    "minDelta": 0.1,
+    "test": "two_proportion",
+    "pMax": 0.001,
+    "direction": "up",
+    "confirmRuns": 2
+  },
+  "dedupe": {
+    "key": [
+      "method",
+      "route"
+    ],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3
+  },
+  "exclude": {
+    "expectedResponses": true
+  },
+  "fixtures": "test/patterns/fixtures/latency_regression",
+  "severity": [
+    {
+      "level": "high",
+      "critical": true,
+      "minSessions": 10
+    },
+    {
+      "level": "high",
+      "minSessions": 25,
+      "minShare": 0.05
+    },
+    {
+      "level": "medium",
+      "minSessions": 10,
+      "minShare": 0.02
+    },
+    {
+      "level": "low"
+    }
+  ]
+}

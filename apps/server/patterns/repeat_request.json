@@ -1,0 +1,99 @@
+{
+  "id": "repeat_request",
+  "version": 1,
+  "family": "journey",
+  "kind": "journey.sequence",
+  "status": "shadow",
+  "origin": "starter",
+  "requires": [
+    "sessions"
+  ],
+  "title": "Repeated {{method}} {{route}}",
+  "title_en": "Repeated {{method}} {{route}}",
+  "title_ar": "تكرار {{method}} {{route}}",
+  "hint_en": "{{sessions}} sessions repeated {{method}} {{route}} 3+ times within 20s (inferred from repeated requests, not taps).",
+  "hint_ar": "{{sessions}} جلسات كررت {{method}} {{route}} 3 مرات خلال 20 ثانية (مستنتج من الطلبات وليس النقرات).",
+  "action_en": "Check whether {{route}} is being retried or polled from the UI.",
+  "action_ar": "تحقق إن كان {{route}} يُعاد أو يُستطلع من الواجهة.",
+  "scope": {
+    "environments": [
+      "production"
+    ],
+    "groupBy": [
+      "network.method",
+      "network.route"
+    ]
+  },
+  "match": {
+    "steps": [
+      {
+        "id": "rep",
+        "where": {
+          "type": "repeat_request"
+        }
+      }
+    ]
+  },
+  "exclude": {
+    "expectedResponses": true,
+    "clientSideFailureKinds": [
+      "request_cancelled",
+      "device_offline"
+    ]
+  },
+  "aggregate": {
+    "exposure": "sessions_active",
+    "windows": [
+      "1h",
+      "6h"
+    ]
+  },
+  "minSample": {
+    "sessions": 5,
+    "exposure": 50
+  },
+  "coldStart": {
+    "minSessions": 10,
+    "minShare": 0.03
+  },
+  "baseline": {
+    "method": "hour_of_week",
+    "lookback": "28d",
+    "minHistory": "7d"
+  },
+  "trigger": {
+    "minValue": 0.01,
+    "minLift": 3,
+    "test": "two_proportion",
+    "pMax": 0.01
+  },
+  "severity": [
+    {
+      "level": "high",
+      "critical": true,
+      "minSessions": 10
+    },
+    {
+      "level": "high",
+      "minSessions": 25,
+      "minShare": 0.05
+    },
+    {
+      "level": "medium",
+      "minSessions": 10,
+      "minShare": 0.02
+    },
+    {
+      "level": "low"
+    }
+  ],
+  "dedupe": {
+    "key": [
+      "network.method",
+      "network.route"
+    ],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3
+  },
+  "fixtures": "test/patterns/fixtures/repeat_request"
+}

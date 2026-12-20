@@ -1,0 +1,35 @@
+{
+  "wantHit": false,
+  "events": [
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:00Z",
+      "payload": {
+        "network": {
+          "method": "POST",
+          "url": "/pay",
+          "hasResponse": false,
+          "errorType": "receiveTimeout"
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    },
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:10Z",
+      "payload": {
+        "network": {
+          "method": "POST",
+          "url": "/pay",
+          "hasResponse": false,
+          "errorType": "receiveTimeout"
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "wantHit": false,
+  "rollups": {
+    "events": 10,
+    "share": 0.9,
+    "others": 0.05
+  }
+}

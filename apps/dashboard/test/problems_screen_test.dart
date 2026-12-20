@@ -21,9 +21,9 @@ void main() {
     ));
 
     expect(find.textContaining('Shadow'), findsWidgets);
-    await tester.tap(find.text('Real'));
+    await tester.tap(find.text('Useful'));
     expect(labeled, 'real');
-    await tester.tap(find.text('False alarm'));
+    await tester.tap(find.text('Not useful'));
     expect(labeled, 'false_alarm');
     await tester.tap(find.text('Duplicate'));
     expect(labeled, 'duplicate');

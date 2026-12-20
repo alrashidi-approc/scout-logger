@@ -1,0 +1,30 @@
+{
+  "wantHit": false,
+  "events": [
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T10:00:00Z",
+      "payload": {
+        "network": {
+          "method": "GET",
+          "url": "/api/items",
+          "statusCode": 200,
+          "hasResponse": true,
+          "response": {
+            "statusCode": 200,
+            "body": "[]"
+          }
+        },
+        "screen": {
+          "currentRoute": "/items"
+        },
+        "screenTrail": [
+          {
+            "route": "/items",
+            "at": "2026-12-20T09:59:50Z"
+          }
+        ]
+      }
+    }
+  ]
+}

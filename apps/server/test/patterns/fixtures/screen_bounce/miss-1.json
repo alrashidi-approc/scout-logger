@@ -1,0 +1,21 @@
+{
+  "wantHit": false,
+  "events": [
+    {
+      "type": "log",
+      "occurredAt": "2026-12-20T10:00:05Z",
+      "payload": {
+        "screenTrail": [
+          {
+            "route": "/a",
+            "at": "2026-12-20T10:00:00Z"
+          },
+          {
+            "route": "/b",
+            "at": "2026-12-20T10:00:05Z"
+          }
+        ]
+      }
+    }
+  ]
+}

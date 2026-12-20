@@ -1,0 +1,50 @@
+{
+  "wantHit": true,
+  "events": [
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T11:00:00Z",
+      "payload": {
+        "network": {
+          "method": "POST",
+          "url": "/api/pay",
+          "statusCode": 200,
+          "hasResponse": true
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    },
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T11:00:04Z",
+      "payload": {
+        "network": {
+          "method": "POST",
+          "url": "/api/pay",
+          "statusCode": 200,
+          "hasResponse": true
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    },
+    {
+      "type": "network",
+      "occurredAt": "2026-12-20T11:00:08Z",
+      "payload": {
+        "network": {
+          "method": "POST",
+          "url": "/api/pay",
+          "statusCode": 200,
+          "hasResponse": true
+        },
+        "screen": {
+          "currentRoute": "/pay"
+        }
+      }
+    }
+  ]
+}

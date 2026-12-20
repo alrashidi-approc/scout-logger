@@ -1,0 +1,106 @@
+{
+  "id": "failure_then_exit",
+  "version": 1,
+  "family": "journey",
+  "kind": "journey.sequence",
+  "status": "shadow",
+  "origin": "starter",
+  "requires": [
+    "sessions",
+    "screens"
+  ],
+  "title": "Users leaving {{screen}} after a failure",
+  "title_en": "Users leaving {{screen}} after a failure",
+  "title_ar": "المستخدمون يغادرون {{screen}} بعد فشل",
+  "hint_en": "{{sessions}} sessions ended within 60s after a failure on {{screen}}.",
+  "hint_ar": "{{sessions}} جلسات انتهت خلال 60 ثانية بعد فشل على {{screen}}.",
+  "action_en": "Inspect the last failure on {{screen}}.",
+  "action_ar": "افحص آخر فشل على {{screen}}.",
+  "scope": {
+    "environments": [
+      "production"
+    ],
+    "groupBy": [
+      "screen"
+    ]
+  },
+  "match": {
+    "steps": [
+      {
+        "id": "fail",
+        "where": {
+          "isError": true
+        }
+      },
+      {
+        "id": "end",
+        "where": {
+          "type": "session_end"
+        },
+        "within": "60s",
+        "then": "session_end"
+      }
+    ]
+  },
+  "exclude": {
+    "expectedResponses": true,
+    "clientSideFailureKinds": [
+      "request_cancelled",
+      "device_offline"
+    ]
+  },
+  "aggregate": {
+    "exposure": "sessions_active",
+    "windows": [
+      "1h",
+      "6h"
+    ]
+  },
+  "minSample": {
+    "sessions": 5,
+    "exposure": 50
+  },
+  "coldStart": {
+    "minSessions": 10,
+    "minShare": 0.03
+  },
+  "baseline": {
+    "method": "hour_of_week",
+    "lookback": "28d",
+    "minHistory": "7d"
+  },
+  "trigger": {
+    "minValue": 0.01,
+    "minLift": 3,
+    "test": "two_proportion",
+    "pMax": 0.01
+  },
+  "severity": [
+    {
+      "level": "high",
+      "critical": true,
+      "minSessions": 10
+    },
+    {
+      "level": "high",
+      "minSessions": 25,
+      "minShare": 0.05
+    },
+    {
+      "level": "medium",
+      "minSessions": 10,
+      "minShare": 0.02
+    },
+    {
+      "level": "low"
+    }
+  ],
+  "dedupe": {
+    "key": [
+      "screen"
+    ],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3
+  },
+  "fixtures": "test/patterns/fixtures/failure_then_exit"
+}

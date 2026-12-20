@@ -44,6 +44,10 @@ class ServerConfig {
     this.healthCheckRunDays = 90,
     this.dashboardLogDays = 30,
     this.identityDailyStatsDays = 0,
+    this.patternsEnabled = false,
+    this.patternsDir = '',
+    this.scanHourStart = 1,
+    this.scanHourEnd = 6,
   });
 
   factory ServerConfig.load({EnvFile? env}) {
@@ -95,6 +99,10 @@ class ServerConfig {
       healthCheckRunDays: _days(e['HEALTH_CHECK_RUN_DAYS'], 90, min: 1),
       dashboardLogDays: _days(e['DASHBOARD_LOG_DAYS'], 30, min: 1),
       identityDailyStatsDays: _days(e['IDENTITY_DAILY_STATS_DAYS'], 0, min: 0),
+      patternsEnabled: _bool(e['PATTERNS_ENABLED'], defaultValue: false),
+      patternsDir: (e['PATTERNS_DIR'] ?? '').trim(),
+      scanHourStart: int.tryParse(e['SCAN_HOUR_START'] ?? '') ?? 1,
+      scanHourEnd: int.tryParse(e['SCAN_HOUR_END'] ?? '') ?? 6,
       corsOrigins: {
         Uri.parse(publicUrl).origin,
         for (final o in (e['CORS_ORIGINS'] ?? '').split(','))
@@ -178,6 +186,16 @@ class ServerConfig {
 
   /// Days to keep user/device daily stats. 0 keeps them forever.
   final int identityDailyStatsDays;
+
+  /// Shadow pattern engine. Default off; legacy detectors keep writing.
+  final bool patternsEnabled;
+
+  /// Directory of starter pattern JSON. Empty uses PATTERNS_DIR / ./patterns.
+  final String patternsDir;
+
+  /// Onboarding scan off-peak window, Asia/Kuwait hours.
+  final int scanHourStart;
+  final int scanHourEnd;
 
   String get dashboardUrlPath => '/$dashboardWebPath';
 

@@ -51,7 +51,7 @@ Handler createApp({
   final api = apiRoutes(
     config,
     store,
-    analytics ?? AnalyticsStore(store.db, rollupReads: config.rollupReads, payloadSplit: config.payloadSplit),
+    analytics ?? AnalyticsStore(store.db, rollupReads: config.rollupReads, payloadSplit: config.payloadSplit, patternsEnabled: config.patternsEnabled),
     auth,
     notifications: notifications,
     notificationStore: notificationStore,
@@ -77,7 +77,7 @@ Handler createApp({
   router.get('/v1/client/config', keyClient(clientConfigRoutes(store)));
   router.mount('/v1/share/', shareRoutes(store));
   router.post('/slack/interactions', slackRoutes(config, store));
-  router.post('/telegram/webhook', telegramWebhook(config, notificationStore, store, analytics ?? AnalyticsStore(store.db, rollupReads: config.rollupReads, payloadSplit: config.payloadSplit)));
+  router.post('/telegram/webhook', telegramWebhook(config, notificationStore, store, analytics ?? AnalyticsStore(store.db, rollupReads: config.rollupReads, payloadSplit: config.payloadSplit, patternsEnabled: config.patternsEnabled)));
 
   router.get('/api/dashboard/config', (_) async {
     return Response.ok(

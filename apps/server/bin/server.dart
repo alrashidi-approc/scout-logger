@@ -13,9 +13,12 @@ import 'package:scout_server/notifications/telegram_client.dart';
 import 'package:scout_server/notifications/notification_service.dart';
 import 'package:scout_server/notifications/monitor_scheduler.dart';
 import 'package:scout_server/health_check/uptime_monitor.dart';
+import 'package:scout_server/retention/capabilities_scheduler.dart';
 import 'package:scout_server/retention/detection_scheduler.dart';
 import 'package:scout_server/retention/issue_counter_scheduler.dart';
 import 'package:scout_server/retention/issue_signals_scheduler.dart';
+import 'package:scout_server/retention/onboarding_scan_scheduler.dart';
+import 'package:scout_server/retention/shared_library_scheduler.dart';
 import 'package:scout_server/retention/retention_scheduler.dart';
 import 'package:scout_server/retention/session_sweep_scheduler.dart';
 import 'package:scout_server/retention/friction_backfill.dart';
@@ -69,7 +72,12 @@ Future<void> main() async {
       identityDailyStatsDays: config.identityDailyStatsDays,
     );
     notificationService.scout = store;
-    final analytics = AnalyticsStore(db, rollupReads: config.rollupReads, payloadSplit: config.payloadSplit);
+    final analytics = AnalyticsStore(
+      db,
+      rollupReads: config.rollupReads,
+      payloadSplit: config.payloadSplit,
+      patternsEnabled: config.patternsEnabled,
+    );
 
     MonitorScheduler(
       scout: store,
@@ -92,7 +100,16 @@ Future<void> main() async {
     SearchTextBackfill(store: store).start();
     if (schema.frictionReady) FrictionBackfill(analytics: analytics, store: store).start();
     IssueSignalsScheduler(store: store).start();
-    DetectionScheduler(store: store).start();
+    DetectionScheduler(store: store, patternsEnabled: config.patternsEnabled).start();
+    if (config.patternsEnabled) CapabilitiesScheduler(store: store).start();
+    if (config.patternsEnabled) {
+      OnboardingScanScheduler(
+        store: store,
+        scanHourStart: config.scanHourStart,
+        scanHourEnd: config.scanHourEnd,
+      ).start();
+      SharedLibraryScheduler(store: store).start();
+    }
     if (config.ingestV2) {
       SessionSweepScheduler(store: store).start();
       IssueCounterScheduler(store: store).start();

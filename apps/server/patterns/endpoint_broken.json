@@ -1,0 +1,83 @@
+{
+  "id": "endpoint_broken",
+  "version": 1,
+  "family": "aggregate",
+  "kind": "aggregate.ratio",
+  "status": "shadow",
+  "origin": "starter",
+  "title": "Broken endpoint {{method}} {{route}}",
+  "title_en": "Broken endpoint {{method}} {{route}}",
+  "title_ar": "نقطة نهاية معطلة {{method}} {{route}}",
+  "hint_en": "{{route}} failure share rose to {{share}} in {{window}}.",
+  "hint_ar": "ارتفعت نسبة فشل {{route}} إلى {{share}} خلال {{window}}.",
+  "action_en": "Check {{route}} 5xx/timeouts.",
+  "action_ar": "تحقق من أخطاء {{route}}.",
+  "source": {
+    "table": "route_hour",
+    "numerator": "errors",
+    "denominator": "calls",
+    "groupBy": [
+      "method",
+      "route"
+    ]
+  },
+  "windows": [
+    "1h"
+  ],
+  "minSample": {
+    "denominator": 50
+  },
+  "coldStart": {
+    "minValue": 0.3,
+    "minDenominator": 50
+  },
+  "baseline": {
+    "method": "trailing",
+    "lookback": "14d",
+    "minHistory": "7d"
+  },
+  "trigger": {
+    "minValue": 0.2,
+    "minLift": 3,
+    "minDelta": 0.1,
+    "test": "two_proportion",
+    "pMax": 0.001,
+    "direction": "up",
+    "confirmRuns": 2
+  },
+  "dedupe": {
+    "key": [
+      "method",
+      "route"
+    ],
+    "cooldown": "6h",
+    "resolveAfterClearRuns": 3,
+    "supersedes": [
+      "retry_loop"
+    ]
+  },
+  "exclude": {
+    "expectedResponses": true
+  },
+  "fixtures": "test/patterns/fixtures/endpoint_broken",
+  "severity": [
+    {
+      "level": "high",
+      "critical": true,
+      "minSessions": 10
+    },
+    {
+      "level": "high",
+      "minSessions": 25,
+      "minShare": 0.05
+    },
+    {
+      "level": "medium",
+      "minSessions": 10,
+      "minShare": 0.02
+    },
+    {
+      "level": "low"
+    }
+  ]
+}

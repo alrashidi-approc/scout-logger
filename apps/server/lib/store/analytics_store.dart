@@ -4,6 +4,7 @@ import 'package:postgres/postgres.dart';
 import 'package:scout_models/scout_models.dart';
 
 import '../db/scout_db.dart';
+import '../patterns/journey_runner.dart';
 import '../util/dates.dart';
 import '../util/event_filters.dart';
 import '../util/event_trend.dart';
@@ -13,11 +14,12 @@ import 'scout_store.dart' show sqlKnownIssue, sqlSignalIssue;
 
 /// Product analytics queries — funnels, retention, releases, session timelines.
 class AnalyticsStore {
-  AnalyticsStore(this.db, {this.rollupReads = true, this.payloadSplit = true});
+  AnalyticsStore(this.db, {this.rollupReads = true, this.payloadSplit = true, this.patternsEnabled = false});
 
   final ScoutDb db;
   final bool rollupReads;
   final bool payloadSplit;
+  final bool patternsEnabled;
 
   String get _payload => sqlFullPayload(details: payloadSplit);
   String _payloadAs(String alias) => sqlFullPayload(alias: alias, details: payloadSplit);
@@ -573,6 +575,14 @@ class AnalyticsStore {
       await conn.execute(
         Sql.named('DELETE FROM session_dirty WHERE project_id = @pid AND session_id = @id'),
         parameters: {'pid': projectId, 'id': id},
+      );
+    }
+    if (patternsEnabled) {
+      await JourneyRunner(db).runBatch(
+        projectId: projectId,
+        eventsById: eventsById,
+        endedById: endedById,
+        slowThresholdMs: slowThresholdMs,
       );
     }
     return out;
