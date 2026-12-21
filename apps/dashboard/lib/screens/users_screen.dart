@@ -13,13 +13,13 @@ import '../widgets/page_header.dart';
 import '../widgets/period_picker.dart';
 import '../widgets/stat_card.dart';
 
-/// Users tab: aggregates only (total / new / returning). No name list or PII search.
+/// Users tab: aggregates plus User ID lookup. No name/email/phone search.
 class UsersScreen extends StatefulWidget {
   const UsersScreen({super.key, required this.projectId, this.initialPeriod = const PeriodFilter.days(7), this.initialQuery});
 
   final String projectId;
   final PeriodFilter initialPeriod;
-  /// Ignored — name/phone search removed from the public Users tab.
+  /// Prefills the User ID lookup field.
   final String? initialQuery;
 
   @override
@@ -45,6 +45,7 @@ class _UsersScreenState extends State<UsersScreen> {
   bool _hasData = false;
   Object? _error;
   late PeriodFilter _period = widget.initialPeriod;
+  late String _userIdQuery = widget.initialQuery ?? '';
 
   String get _cacheKey => screenCacheKey('users-agg', projectId: widget.projectId, period: _period);
 
@@ -167,6 +168,13 @@ class _UsersScreenState extends State<UsersScreen> {
 
   void _openPeriodPicker() => showPeriodPicker(context, current: _period, onSelected: _setPeriod);
 
+  void _openUser(String raw) {
+    final id = raw.trim();
+    if (id.isEmpty) return;
+    setState(() => _userIdQuery = id);
+    context.push('/p/${widget.projectId}/users/${Uri.encodeComponent(id)}');
+  }
+
   @override
   Widget build(BuildContext context) {
     final agg = _agg;
@@ -176,8 +184,8 @@ class _UsersScreenState extends State<UsersScreen> {
         child: PageHeader(
           title: 'Users',
           subtitle: agg == null
-              ? 'Identified accounts in this period (counts only)'
-              : '${agg.total}${agg.truncated ? '+' : ''} identified · names stay on issue/session detail',
+              ? 'Identified accounts in this period · open a user by ID'
+              : '${agg.total}${agg.truncated ? '+' : ''} identified · paste a user ID to see sessions, requests, and screens',
           period: _period,
           onPeriodTap: _openPeriodPicker,
           actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
@@ -185,7 +193,13 @@ class _UsersScreenState extends State<UsersScreen> {
       ),
       Padding(
         padding: pageInsets(context, top: 12),
-        child: FilterBar(period: _period, onPeriodChanged: _setPeriod),
+        child: FilterBar(
+          period: _period,
+          onPeriodChanged: _setPeriod,
+          searchHint: 'User ID',
+          searchValue: _userIdQuery,
+          onSearch: _openUser,
+        ),
       ),
       Expanded(
         child: AsyncScreenBody(
@@ -198,7 +212,7 @@ class _UsersScreenState extends State<UsersScreen> {
               ? const EmptyState(
                   icon: Icons.people_outline,
                   title: 'No identified users yet',
-                  subtitle: 'When the SDK sends a real user id, counts appear here. Open an issue to see affected users.',
+                  subtitle: 'When the SDK sends a real user id, counts appear here. Paste a user ID above to open that account.',
                 )
               : null,
           builder: (context) {
@@ -247,7 +261,7 @@ class _UsersScreenState extends State<UsersScreen> {
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    'Name, email, and phone stay hidden on this tab. Open an issue or session and use Reveal (owner + Identity = Full) when you need identity.',
+                    'Paste a user ID above to open that account. Names stay hidden until Reveal (owner + Identity = Full).',
                     style: const TextStyle(fontSize: 12, color: AppTheme.muted, height: 1.4),
                   ),
                   if (a.truncated) ...[

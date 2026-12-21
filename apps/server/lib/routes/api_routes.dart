@@ -352,6 +352,15 @@ Handler apiRoutes(
     });
   });
 
+  router.get('/projects/<id>/users/<userId>/screens', (Request request, String id, String userId) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final screens = await analytics.listUserScreens(id, userId, window: _window(request.url.queryParameters, defaultDays: 7));
+      return Response.ok(jsonEncode({'ok': true, 'screens': screens}), headers: {'Content-Type': 'application/json'});
+    });
+  });
+
   router.get('/projects/<id>/devices', (Request request, String id) async {
     return _api(() async {
       final guard = await _projectGuard(request, id, authStore);
@@ -937,6 +946,7 @@ Handler apiRoutes(
         window: _searchWindow(q, defaultDays: (q['type'] ?? q['kind']) == 'waf' ? 7 : 30),
         view: q['view'] ?? 'all',
         groupKey: q['group'] ?? q['groupKey'],
+        userId: q['userId'] ?? q['user_id'],
       );
       final kind = q['type'] ?? q['kind'];
       var events = page['events'];
@@ -1228,6 +1238,7 @@ Handler apiRoutes(
         window: _window(q),
         limit: limit + 1,
         cursor: q['cursor'],
+        userId: q['userId'] ?? q['user_id'],
       );
       final hasMore = rows.length > limit;
       final sessions = hasMore ? rows.sublist(0, limit) : rows;

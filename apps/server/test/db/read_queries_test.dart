@@ -35,8 +35,8 @@ Future<void> main() async {
           },
         );
     await store.ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
-      event('session', 30, {'action': 'start'}),
-      event('session', 20, {'action': 'heartbeat'}),
+      event('session', 2, {'action': 'start', 'screen': {'currentRoute': '/a'}}),
+      event('session', 1, {'action': 'heartbeat', 'screen': {'currentRoute': '/b'}}),
       event('error', 15, {'message': 'boom', 'level': 'error'}),
       event('crash', 10, {'message': 'crash'}),
       event('network', 5, {'network': {'statusCode': 500, 'url': 'https://api.x/a', 'method': 'GET'}}),
@@ -73,7 +73,12 @@ Future<void> main() async {
 
     test('analytics reads ($name)', () async {
       await analytics.distinctRoutes(pid, window: w);
-      await analytics.funnel(pid, ['/a', '/b'], window: w);
+      final funnel = await analytics.funnel(pid, ['/a', '/b'], window: w);
+      expect(funnel['totalSessions'], 1);
+      final steps = funnel['steps'] as List;
+      expect(steps, hasLength(2));
+      expect((steps[0] as Map)['sessions'], 1);
+      expect((steps[1] as Map)['sessions'], 1);
       await analytics.releaseComparison(pid, window: w);
       await analytics.listSessions(pid, window: w);
       await analytics.sessionTimeline(pid, 's1');

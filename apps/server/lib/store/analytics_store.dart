@@ -68,10 +68,11 @@ class AnalyticsStore {
       final w = window ?? TimeWindow.lastDays(days);
       // Prefer stored app_sessions.route_trail (migration 066); fall back to event trails.
       Result rows;
+      await conn.execute('SAVEPOINT funnel_route_trail');
       try {
         rows = await conn.execute(
           Sql.named('''
-            SELECT session_id, route_trail
+            SELECT id, route_trail
             FROM app_sessions
             WHERE project_id = @pid
               AND route_trail IS NOT NULL
@@ -83,7 +84,10 @@ class AnalyticsStore {
           '''),
           parameters: {'pid': projectId, ...timeParams(w)},
         );
-      } catch (_) {
+        await conn.execute('RELEASE SAVEPOINT funnel_route_trail');
+      } on ServerException catch (e) {
+        await conn.execute('ROLLBACK TO SAVEPOINT funnel_route_trail');
+        if (e.code != '42703') rethrow;
         rows = await conn.execute(
           Sql.named('''
             SELECT session_id, payload->'screenTrail' AS trail
@@ -293,10 +297,13 @@ class AnalyticsStore {
     int limit = 50,
     TimeWindow? window,
     String? cursor,
+    String? userId,
   }) async {
     final conn = await db.connect();
     final w = window ?? TimeWindow.lastDays(days);
     final cur = parseEventCursor(cursor);
+    final uid = userId?.trim();
+    final hasUser = uid != null && uid.isNotEmpty;
     final rows = await conn.execute(
       Sql.named('''
         SELECT s.id, s.user_id, s.started_at, s.ended_at, s.duration_ms, s.last_seen_at
@@ -305,6 +312,15 @@ class AnalyticsStore {
           AND (@since::timestamptz IS NULL OR s.started_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR s.started_at < @until::timestamptz)
           AND (@ct::timestamptz IS NULL OR (COALESCE(s.last_seen_at, s.started_at), s.id) < (@ct::timestamptz, @cid::text))
+          AND (
+            @uid::text IS NULL
+            OR s.user_id = @uid::text
+            OR s.user_id IN (
+              SELECT DISTINCT install_id FROM events
+              WHERE project_id = @pid AND user_id = @uid::text
+                AND install_id IS NOT NULL AND user_id <> install_id
+            )
+          )
         ORDER BY COALESCE(s.last_seen_at, s.started_at) DESC, s.id DESC
         LIMIT @lim
       '''),
@@ -313,6 +329,7 @@ class AnalyticsStore {
         'lim': limit.clamp(1, 201),
         'ct': cur?.at,
         'cid': cur?.id,
+        'uid': hasUser ? uid : null,
         ...timeParams(w),
       },
     );
@@ -1788,6 +1805,65 @@ class AnalyticsStore {
           })
           .toList(),
     };
+  }
+
+  Future<List<Map<String, dynamic>>> listUserScreens(
+    String projectId,
+    String userId, {
+    int days = 30,
+    TimeWindow? window,
+  }) async {
+    final conn = await db.connect();
+    final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
+    final uid = userId.trim();
+    if (uid.isEmpty) return const [];
+    final guestSql = guestUserSql();
+    final rows = await conn.execute(
+      Sql.named('''
+        WITH user_installs AS (
+          SELECT DISTINCT install_id
+          FROM events
+          WHERE project_id = @pid AND user_id = @uid AND install_id IS NOT NULL AND user_id <> install_id
+        )
+        SELECT COALESCE(
+                 NULLIF(TRIM($_payload->'screen'->>'currentRoute'), ''),
+                 NULLIF(TRIM(route), '')
+               ) AS screen,
+               COUNT(*)::int,
+               COUNT(*) FILTER (WHERE ${sqlIsErrorEvent()})::int,
+               COUNT(*) FILTER (WHERE type = 'network')::int,
+               MAX(occurred_at)
+        FROM events
+        WHERE project_id = @pid
+          AND $sqlHideSessionHeartbeat
+          AND (
+            user_id = @uid
+            OR (
+              install_id IN (SELECT install_id FROM user_installs)
+              AND $guestSql
+            )
+          )
+          AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
+          AND COALESCE(
+                NULLIF(TRIM($_payload->'screen'->>'currentRoute'), ''),
+                NULLIF(TRIM(route), '')
+              ) IS NOT NULL
+        GROUP BY 1
+        ORDER BY MAX(occurred_at) DESC
+        LIMIT 200
+      '''),
+      parameters: {'pid': projectId, 'uid': uid, ...timeParams(w)},
+    );
+    return rows
+        .map((r) => {
+              'route': r[0],
+              'eventCount': r[1],
+              'errorCount': r[2],
+              'requestCount': r[3],
+              'lastSeenAt': (r[4] as DateTime).toUtc().toIso8601String(),
+            })
+        .toList();
   }
 
   Future<List<Map<String, dynamic>>> listDevices(

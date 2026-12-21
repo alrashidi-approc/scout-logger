@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:scout_models/scout_models.dart';
@@ -1175,6 +1177,9 @@ class _NetworkReadablePanelState extends State<NetworkReadablePanel> {
     final headers = asMap(failure['responseHeaders']).isNotEmpty
         ? asMap(failure['responseHeaders'])
         : asMap(asMap(network['response'])['headers']);
+    final request = asMap(network['request']);
+    final requestHeaders = asMap(request['headers']).isNotEmpty ? asMap(request['headers']) : asMap(network['headers']);
+    final requestBody = request['body'];
     final body = asMap(network['response'])['body'] ?? network['responseBody'];
     final failed = network['hasResponse'] != true || (status != null && status >= 400) || (str(network['error'])?.isNotEmpty ?? false);
     final timings = asMap(failure['timings']);
@@ -1182,6 +1187,7 @@ class _NetworkReadablePanelState extends State<NetworkReadablePanel> {
     final connectivity = str(conn['type']) ?? str(view.device['connectivity']);
     final online = conn['isOnline'] ?? view.device['isOnline'];
     final masked = network['bodyMasked'] == true || network['masked'] == true;
+    final showRequestDetails = showRaw && method.toUpperCase() != 'GET';
     final facts = <(String, String)>[
       ('Request', '$method $url'),
       if (host.isNotEmpty) ('Host', host),
@@ -1190,6 +1196,8 @@ class _NetworkReadablePanelState extends State<NetworkReadablePanel> {
       if (kind != null && kind.isNotEmpty) ('Failure', kind),
       if (str(failure['exception']) != null) ('Exception', str(failure['exception'])!),
       if (failure['osErrno'] != null) ('Errno', '${failure['osErrno']}${str(failure['osMessage']) == null ? '' : ' · ${failure['osMessage']}'}'),
+      if (showRequestDetails && requestHeaders.isNotEmpty)
+        ('Request headers', requestHeaders.entries.map((e) => '${e.key}: ${e.value}').join('\n')),
       if (headers.isNotEmpty) ('Headers', headers.entries.map((e) => '${e.key}: ${e.value}').join('\n')),
       if (connectivity != null) ('Connectivity', '$connectivity${online == null ? '' : ' · online=$online'}'),
     ];
@@ -1215,25 +1223,12 @@ class _NetworkReadablePanelState extends State<NetworkReadablePanel> {
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            SizedBox(width: 96, child: Text(fact.$1, style: const TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w700))),
+            SizedBox(width: 112, child: Text(fact.$1, style: const TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w700))),
             Expanded(child: SelectableText(fact.$2, style: const TextStyle(fontSize: 12, height: 1.4))),
           ]),
         ),
-      if (failed && body != null) ...[
-        Row(children: [
-          const Text('Body', style: TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w700)),
-          if (masked) ...[
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(color: AppTheme.warning.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(4)),
-              child: const Text('masked', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppTheme.warning)),
-            ),
-          ],
-        ]),
-        const SizedBox(height: 4),
-        SelectableText(_clipBody(body), style: const TextStyle(fontSize: 12, fontFamily: 'monospace', height: 1.4)),
-      ],
+      if (showRequestDetails) ..._bodySection('Request body', requestBody, masked: masked, clip: false, emptyNote: 'No request body captured'),
+      if ((failed || showRaw) && body != null) ..._bodySection(showRaw ? 'Response body' : 'Body', body, masked: masked, clip: !showRaw),
       if (timings.isNotEmpty) ...[
         const SizedBox(height: 8),
         Text(
@@ -1247,9 +1242,47 @@ class _NetworkReadablePanelState extends State<NetworkReadablePanel> {
     ];
   }
 
-  static String _clipBody(Object body) {
-    final text = body is String ? body : body.toString();
-    return text.length <= 2048 ? text : '${text.substring(0, 2048)}…';
+  static List<Widget> _bodySection(
+    String label,
+    Object? body, {
+    required bool masked,
+    required bool clip,
+    String? emptyNote,
+  }) {
+    final empty = body == null || (body is String && body.trim().isEmpty);
+    return [
+      Row(children: [
+        Text(label, style: const TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w700)),
+        if (masked && !empty) ...[
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(color: AppTheme.warning.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(4)),
+            child: const Text('masked', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AppTheme.warning)),
+          ),
+        ],
+      ]),
+      const SizedBox(height: 4),
+      if (empty)
+        Text(emptyNote ?? '—', style: const TextStyle(fontSize: 12, color: AppTheme.muted))
+      else
+        SelectableText(_formatBody(body, clip: clip), style: const TextStyle(fontSize: 12, fontFamily: 'monospace', height: 1.4)),
+      const SizedBox(height: 8),
+    ];
+  }
+
+  static String _formatBody(Object body, {required bool clip}) {
+    var text = body is String ? body : prettyJson(body);
+    if (!clip && body is String) {
+      final trimmed = body.trim();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          text = prettyJson(jsonDecode(trimmed));
+        } catch (_) {}
+      }
+    }
+    if (!clip || text.length <= 2048) return text;
+    return '${text.substring(0, 2048)}…';
   }
 
   static IconData _outcomeIcon(String outcome) => switch (outcome) {

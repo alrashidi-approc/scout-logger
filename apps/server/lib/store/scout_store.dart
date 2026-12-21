@@ -3157,10 +3157,13 @@ class ScoutStore {
     /// Drill into one Grouped bucket (forces flat event list).
     String? groupKey,
     String? cursor,
+    String? userId,
   }) async {
     final conn = await db.connect();
     final w = window ?? (days == null ? TimeWindow.all : TimeWindow.lastDays(days));
     final kind = type;
+    final uid = userId?.trim();
+    final hasUser = uid != null && uid.isNotEmpty;
     final lim = limit.clamp(1, 100);
     final off = offset < 0 ? 0 : offset;
     final normalizedView = switch (view.toLowerCase()) {
@@ -3216,6 +3219,18 @@ class ScoutStore {
           AND (@category::text IS NULL OR COALESCE(category, ${_payload()}->>'category') = @category::text)
           AND (@q::text IS NULL OR ${sqlSearchMatch(sqlEventSearchText())})
           AND (@country::text IS NULL OR country = @country::text)
+          AND (
+            @uid::text IS NULL
+            OR user_id = @uid::text
+            OR (
+              install_id IN (
+                SELECT DISTINCT install_id FROM events
+                WHERE project_id = @pid AND user_id = @uid::text
+                  AND install_id IS NOT NULL AND user_id <> install_id
+              )
+              AND ${guestUserSql()}
+            )
+          )
           ${sqlEventFacetFilters()}
           AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
@@ -3235,6 +3250,7 @@ class ScoutStore {
       'groupKey': groupKey,
       'ct': cur?.at,
       'cid': cur?.id,
+      'uid': hasUser ? uid : null,
       ...timeParams(w),
     };
 
@@ -3322,7 +3338,7 @@ class ScoutStore {
     final rows = (q != null && q.isNotEmpty)
         ? await db.search(q, loadRows)
         : await db.timed('5s', (s) async {
-            if (!isWaf) await s.execute('SET LOCAL enable_seqscan = off');
+            if (!isWaf && !hasUser) await s.execute('SET LOCAL enable_seqscan = off');
             return loadRows(s);
           });
     final hasMore = rows.length > lim;

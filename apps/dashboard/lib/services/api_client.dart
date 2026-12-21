@@ -217,10 +217,18 @@ class ScoutApi {
   }
 
   Future<Map<String, dynamic>> fetchUser(String projectId, String userId, {PeriodFilter? period}) async {
-    final uri = _uri('/api/projects/$projectId/users/$userId').replace(queryParameters: (period ?? const PeriodFilter.days(7)).toQuery());
+    final uri = _uri('/api/projects/$projectId/users/${Uri.encodeComponent(userId)}').replace(queryParameters: (period ?? const PeriodFilter.days(7)).toQuery());
     final res = await _client.get(uri, headers: _headers);
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['user']);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchUserScreens(String projectId, String userId, {PeriodFilter? period}) async {
+    final uri = _uri('/api/projects/$projectId/users/${Uri.encodeComponent(userId)}/screens')
+        .replace(queryParameters: (period ?? const PeriodFilter.days(7)).toQuery());
+    final res = await _client.get(uri, headers: _headers);
+    _ok(res);
+    return jsonListMaps((jsonDecode(res.body) as Map)['screens']);
   }
 
   Future<List<Map<String, dynamic>>> fetchDevices(String projectId, {PeriodFilter? period, int limit = 100, String? q}) async =>
@@ -539,6 +547,7 @@ class ScoutApi {
     String? cursor,
     String view = 'focus',
     String? groupKey,
+    String? userId,
   }) async {
     final params = <String, String>{'limit': '$limit', 'offset': '$offset', 'view': view};
     if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
@@ -551,6 +560,7 @@ class ScoutApi {
     if (appVersion != null) params['appVersion'] = appVersion;
     if (deviceName != null) params['device'] = deviceName;
     if (groupKey != null && groupKey.isNotEmpty) params['group'] = groupKey;
+    if (userId != null && userId.isNotEmpty) params['userId'] = userId;
     params.addAll((period ?? const PeriodFilter.days(30)).toQuery());
     final uri = _uri('/api/projects/$projectId/events').replace(queryParameters: params);
     final res = await _client.get(uri, headers: _headers);
@@ -747,9 +757,11 @@ class ScoutApi {
     PeriodFilter? period,
     int limit = 50,
     String? cursor,
+    String? userId,
   }) async {
     final params = <String, String>{...(period ?? const PeriodFilter.days(7)).toQuery(), 'limit': '$limit'};
     if (cursor != null && cursor.isNotEmpty) params['cursor'] = cursor;
+    if (userId != null && userId.isNotEmpty) params['userId'] = userId;
     final uri = _uri('/api/projects/$projectId/sessions').replace(queryParameters: params);
     final res = await _timedGet(uri);
     _ok(res);
