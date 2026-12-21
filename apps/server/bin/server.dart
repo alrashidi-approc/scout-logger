@@ -4,6 +4,7 @@ import 'package:scout_server/app.dart';
 import 'package:scout_server/config/server_config.dart';
 import 'package:scout_server/db/scout_db.dart';
 import 'package:scout_server/store/analytics_store.dart';
+import 'package:scout_server/services/ingest_crypto.dart';
 import 'package:scout_server/services/key_cipher.dart';
 import 'package:scout_server/store/health_check_store.dart';
 import 'package:scout_server/store/notification_store.dart';
@@ -44,6 +45,7 @@ Future<void> main() async {
     }
 
     final cipher = KeyCipher(config.encryptionKey);
+    await IngestCrypto(db, cipher).ensureReady();
     final platformStore = PlatformStore(db);
     final notificationStore = NotificationStore(db, cipher: cipher);
     final dispatcher = NotificationDispatcher(

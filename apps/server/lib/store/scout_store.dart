@@ -8,6 +8,7 @@ import '../db/scout_db.dart';
 import '../retention/partition_manager.dart';
 import '../notifications/notification_service.dart';
 import '../services/geo_enricher.dart';
+import '../services/ingest_crypto.dart';
 import '../services/key_cipher.dart';
 import '../util/dates.dart';
 import '../util/event_filters.dart';
@@ -4290,6 +4291,13 @@ class ScoutStore {
       'issueRules': IssueRules.fromSettings(settings).toJson(),
       'inAppPackages': inAppPackagesFromSettings(settings) ?? const <String>[],
       'identityMode': identityModeFromSettings(settings),
+      'ingest': {
+        'requireEncrypted': settings['ingest'] is Map && (settings['ingest'] as Map)['requireEncrypted'] == true,
+        if (settings['ingest'] is Map && (settings['ingest'] as Map)['lastPlaintextIngestAt'] != null)
+          'lastPlaintextIngestAt': (settings['ingest'] as Map)['lastPlaintextIngestAt'],
+        if (settings['ingest'] is Map && (settings['ingest'] as Map)['lastEncryptedIngestAt'] != null)
+          'lastEncryptedIngestAt': (settings['ingest'] as Map)['lastEncryptedIngestAt'],
+      },
       'uiVisibility': settings['uiVisibility'] is Map
           ? Map<String, dynamic>.from(settings['uiVisibility'] as Map)
           : const <String, dynamic>{},
@@ -4347,6 +4355,24 @@ class ScoutStore {
     final identityMode = patch.containsKey('identityMode')
         ? identityModeFromSettings({'identityMode': patch['identityMode']})
         : identityModeFromSettings(settings);
+    final ingestPatch = patch['ingest'];
+    if (ingestPatch != null && ingestPatch is! Map) throw const FormatException('ingest must be an object');
+    final currentIngest = settings['ingest'] is Map
+        ? Map<String, dynamic>.from(settings['ingest'] as Map)
+        : <String, dynamic>{};
+    var requireEncrypted = currentIngest['requireEncrypted'] == true;
+    if (ingestPatch is Map && ingestPatch.containsKey('requireEncrypted')) {
+      final want = ingestPatch['requireEncrypted'] == true;
+      if (want && !requireEncrypted) {
+        final block = await IngestCrypto(db, _cipher ?? KeyCipher('')).cutoffBlockReason(projectId);
+        if (block != null) throw FormatException(block);
+      }
+      requireEncrypted = want;
+    }
+    final nextIngest = {
+      ...currentIngest,
+      'requireEncrypted': requireEncrypted,
+    };
 
     var next = prev;
     if (patch.containsKey('sdk') || patch.containsKey('retention') || patch.containsKey('waf')) {
@@ -4385,10 +4411,19 @@ class ScoutStore {
     await conn.execute(
       Sql.named('''
         UPDATE projects
-        SET settings = COALESCE(settings, '{}'::jsonb) || @patch::jsonb
+        SET settings = jsonb_set(
+          COALESCE(settings, '{}'::jsonb) || @patch::jsonb,
+          '{ingest}',
+          COALESCE(settings->'ingest', '{}'::jsonb) || @ingest::jsonb,
+          true
+        )
         WHERE id = @id
       '''),
-      parameters: {'id': projectId, 'patch': jsonEncode(settingsPatch)},
+      parameters: {
+        'id': projectId,
+        'patch': jsonEncode(settingsPatch),
+        'ingest': jsonEncode({'requireEncrypted': requireEncrypted}),
+      },
     );
 
     if (patch.containsKey('sdk') && patch['sdk'] is Map) {
@@ -4418,6 +4453,7 @@ class ScoutStore {
             ]
           : inAppPackagesFromSettings(settings) ?? const <String>[],
       'identityMode': identityMode,
+      'ingest': nextIngest,
       'uiVisibility': uiVisibility,
       'redaction': {
         'extraKeys': [

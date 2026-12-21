@@ -3,9 +3,10 @@ import 'dart:convert';
 import 'package:shelf/shelf.dart';
 
 import '../middleware/http_utils.dart';
+import '../services/ingest_crypto.dart';
 import '../store/scout_store.dart';
 
-Handler clientConfigRoutes(ScoutStore store) {
+Handler clientConfigRoutes(ScoutStore store, {IngestCrypto? crypto}) {
   return (Request request) async {
     if (request.method != 'GET') return jsonErr('Method not allowed', status: 405);
 
@@ -16,7 +17,9 @@ Handler clientConfigRoutes(ScoutStore store) {
     if (project == null) return jsonErr('Invalid ingest key', status: 401);
 
     try {
-      final config = await store.getClientConfig(project['projectId'] as String);
+      final projectId = project['projectId'] as String;
+      final config = await store.getClientConfig(projectId);
+      if (crypto != null) config['ingestCrypto'] = await crypto.clientConfig(projectId);
       return Response.ok(
         jsonEncode({'ok': true, ...config}),
         headers: {'Content-Type': 'application/json'},

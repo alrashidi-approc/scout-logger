@@ -64,6 +64,9 @@ class _ProjectSettingsCache {
     required this.ignoreCodes,
     required this.networkLogScope,
     required this.identityMode,
+    required this.requireEncrypted,
+    required this.lastPlaintextIngestAt,
+    required this.lastEncryptedIngestAt,
     required this.faultEdits,
     required this.expectedResponses,
     required this.retentionEnabled,
@@ -94,6 +97,9 @@ class _ProjectSettingsCache {
   final Set<int> ignoreCodes;
   final String networkLogScope;
   final String identityMode;
+  final bool requireEncrypted;
+  final String? lastPlaintextIngestAt;
+  final String? lastEncryptedIngestAt;
   final Map<int, String> faultEdits;
   final List<ExpectedNetworkResponse> expectedResponses;
   final bool retentionEnabled;
@@ -149,6 +155,9 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
   Set<int> _ignoreCodes = {};
   String _networkLogScope = ProjectSdkConfig.defaultNetworkLogScope;
   String _identityMode = 'hashed';
+  bool _requireEncrypted = false;
+  String? _lastPlaintextIngestAt;
+  String? _lastEncryptedIngestAt;
   Map<int, String> _faultEdits = {};
   List<ExpectedNetworkResponse> _expectedResponses = [];
   final _newFaultCodeCtrl = TextEditingController();
@@ -274,6 +283,9 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     _ignoreCodesCtrl.text = _ignoreCodes.join(', ');
     _networkLogScope = cached.networkLogScope;
     _identityMode = cached.identityMode;
+    _requireEncrypted = cached.requireEncrypted;
+    _lastPlaintextIngestAt = cached.lastPlaintextIngestAt;
+    _lastEncryptedIngestAt = cached.lastEncryptedIngestAt;
     _faultEdits = cached.faultEdits;
     _expectedResponses = List<ExpectedNetworkResponse>.from(cached.expectedResponses);
     _retentionEnabled = cached.retentionEnabled;
@@ -319,6 +331,9 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
         ignoreCodes: _ignoreCodes,
         networkLogScope: _networkLogScope,
         identityMode: _identityMode,
+        requireEncrypted: _requireEncrypted,
+        lastPlaintextIngestAt: _lastPlaintextIngestAt,
+        lastEncryptedIngestAt: _lastEncryptedIngestAt,
         faultEdits: _faultEdits,
         expectedResponses: List<ExpectedNetworkResponse>.from(_expectedResponses),
         retentionEnabled: _retentionEnabled,
@@ -404,6 +419,10 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           _networkLogScope = sdk.networkLogScope!;
           final mode = settings['identityMode']?.toString();
           _identityMode = mode == 'off' || mode == 'full' || mode == 'hashed' ? mode! : 'hashed';
+          final ingest = settings['ingest'];
+          _requireEncrypted = ingest is Map && ingest['requireEncrypted'] == true;
+          _lastPlaintextIngestAt = ingest is Map ? ingest['lastPlaintextIngestAt']?.toString() : null;
+          _lastEncryptedIngestAt = ingest is Map ? ingest['lastEncryptedIngestAt']?.toString() : null;
           _faultEdits = _buildFaultEdits(sdk.networkFaultByStatusCode ?? const {});
           _expectedResponses = List<ExpectedNetworkResponse>.from(sdk.expectedNetworkRules);
           _retentionEnabled = retention.enabled;
@@ -488,6 +507,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       final settings = await _api.updateProjectSettings(widget.projectId, {
         'issueRules': issueRules.toJson(),
         'identityMode': _identityMode,
+        'ingest': {'requireEncrypted': _requireEncrypted},
         'sdk': {
           'enabledLevels': normalizeEnabledLevels(_levels.toList()),
           'enableFlutterHooks': _flutterHooks,
@@ -852,6 +872,19 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       placeholderLayout: PlaceholderLayout.settings,
       builder: _buildContent,
     );
+  }
+
+  bool get _encryptedCutoffReady {
+    final encrypted = DateTime.tryParse(_lastEncryptedIngestAt ?? '');
+    final plain = DateTime.tryParse(_lastPlaintextIngestAt ?? '');
+    final now = DateTime.now().toUtc();
+    if (encrypted == null || now.difference(encrypted.toUtc()) > const Duration(days: 7)) {
+      return false;
+    }
+    if (plain != null && now.difference(plain.toUtc()) <= const Duration(days: 7)) {
+      return false;
+    }
+    return true;
   }
 
   void _edit(VoidCallback fn, {int? tab}) {
@@ -1554,6 +1587,20 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
                 ],
                 selected: {_identityMode},
                 onSelectionChanged: (v) => _edit(() => _identityMode = v.first),
+              ),
+              const SizedBox(height: 16),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Require encrypted uploads'),
+                subtitle: Text(
+                  'Turn on only after this app sends encrypted events and plaintext has stopped for 7 days. Old app builds keep working while this is off.'
+                  '${_lastEncryptedIngestAt == null ? '' : '\nLast encrypted upload: $_lastEncryptedIngestAt'}'
+                  '${_lastPlaintextIngestAt == null ? '' : '\nLast plaintext upload: $_lastPlaintextIngestAt'}',
+                ),
+                value: _requireEncrypted,
+                onChanged: (!_requireEncrypted && !_encryptedCutoffReady)
+                    ? null
+                    : (v) => _edit(() => _requireEncrypted = v),
               ),
               const SizedBox(height: 16),
               const Text('Ignore HTTP status codes',

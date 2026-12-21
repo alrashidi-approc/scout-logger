@@ -18,6 +18,7 @@ dependencies:
   mailer: ^6.1.2
   scout_models:
     path: ../../packages/scout_models
+  cryptography: ^2.9.0
 
 dev_dependencies:
   lints: ^5.1.1
