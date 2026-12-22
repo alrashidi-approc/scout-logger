@@ -18,9 +18,12 @@ Future<void> main() async {
   const pid = 'fr';
   final now = DateTime.now().toUtc();
 
-  IngestEvent event(String sessionId, String type, int minutesAgo, Map<String, dynamic> payload) => IngestEvent(
+  IngestEvent event(String sessionId, String type, int minutesAgo,
+          Map<String, dynamic> payload) =>
+      IngestEvent(
         type: type,
-        timestamp: now.subtract(Duration(minutes: minutesAgo)).toIso8601String(),
+        timestamp:
+            now.subtract(Duration(minutes: minutesAgo)).toIso8601String(),
         payload: {
           'environment': 'production',
           'release': '1.0.0',
@@ -36,22 +39,82 @@ Future<void> main() async {
       Sql.named('INSERT INTO projects (id, name, slug) VALUES (@id, @id, @id)'),
       parameters: {'id': pid},
     );
-    await store.ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
+    await store
+        .ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
       event('loop', 'session', 40, {'action': 'start'}),
       event('loop', 'log', 39, {
         'message': 'nav',
         'level': 'info',
         'screenTrail': [
-          {'route': '/pay', 'navigationType': 'push', 'durationMs': 800},
-          {'route': '/otp', 'navigationType': 'push', 'durationMs': 800},
-          {'route': '/pay', 'navigationType': 'pop', 'durationMs': 800},
-          {'route': '/otp', 'navigationType': 'push', 'durationMs': 800},
-          {'route': '/pay', 'navigationType': 'pop', 'durationMs': 800},
+          {
+            'route': '/pay',
+            'navigationType': 'push',
+            'durationMs': 800,
+            'at': now
+                .subtract(const Duration(minutes: 39, seconds: 8))
+                .toIso8601String()
+          },
+          {
+            'route': '/otp',
+            'navigationType': 'push',
+            'durationMs': 800,
+            'at': now
+                .subtract(const Duration(minutes: 39, seconds: 7))
+                .toIso8601String()
+          },
+          {
+            'route': '/pay',
+            'navigationType': 'pop',
+            'durationMs': 800,
+            'at': now
+                .subtract(const Duration(minutes: 39, seconds: 6))
+                .toIso8601String()
+          },
+          {
+            'route': '/otp',
+            'navigationType': 'push',
+            'durationMs': 800,
+            'at': now
+                .subtract(const Duration(minutes: 39, seconds: 5))
+                .toIso8601String()
+          },
+          {
+            'route': '/pay',
+            'navigationType': 'pop',
+            'durationMs': 800,
+            'at': now
+                .subtract(const Duration(minutes: 39, seconds: 4))
+                .toIso8601String()
+          },
         ],
       }),
+      IngestEvent(
+        type: 'network',
+        timestamp: now
+            .subtract(const Duration(minutes: 39, seconds: 6))
+            .toIso8601String(),
+        payload: {
+          'environment': 'production',
+          'release': '1.0.0',
+          'user': {'id': 'alice', 'sessionId': 'loop'},
+          'device': {'installId': 'i1', 'platform': 'ios'},
+          'sessionId': 'loop',
+          'network': {
+            'url': 'https://api.x/pay',
+            'method': 'POST',
+            'statusCode': 500,
+            'durationMs': 80,
+            'hasResponse': true,
+          },
+        },
+      ),
       event('loop', 'session', 38, {'action': 'end', 'durationMs': 120000}),
       event('drop', 'session', 30, {'action': 'start'}),
-      event('drop', 'error', 29, {'message': 'checkout failed', 'level': 'error', 'screen': {'currentRoute': '/checkout'}}),
+      event('drop', 'error', 29, {
+        'message': 'checkout failed',
+        'level': 'error',
+        'screen': {'currentRoute': '/checkout'}
+      }),
       event('drop', 'session', 28, {'action': 'end', 'durationMs': 60000}),
       event('ok', 'session', 20, {'action': 'start'}),
       event('ok', 'log', 19, {
@@ -63,9 +126,32 @@ Future<void> main() async {
         ],
       }),
       event('ok', 'network', 18, {
-        'network': {'url': 'https://api.x/search', 'method': 'GET', 'statusCode': 200, 'durationMs': 80, 'hasResponse': true},
+        'network': {
+          'url': 'https://api.x/search',
+          'method': 'GET',
+          'statusCode': 200,
+          'durationMs': 80,
+          'hasResponse': true
+        },
       }),
       event('ok', 'session', 17, {'action': 'end', 'durationMs': 40000}),
+      for (var i = 0; i < 8; i++)
+        event('ok$i', 'session', 15, {'action': 'start'}),
+      for (var i = 0; i < 8; i++)
+        event('ok$i', 'log', 14, {
+          'message': 'nav',
+          'level': 'info',
+          'screenTrail': [
+            {
+              'route': '/home',
+              'navigationType': 'push',
+              'durationMs': 900,
+              'at': now.subtract(const Duration(minutes: 14)).toIso8601String()
+            },
+          ],
+        }),
+      for (var i = 0; i < 8; i++)
+        event('ok$i', 'session', 13, {'action': 'end', 'durationMs': 20000}),
     ]);
   });
 
@@ -96,7 +182,8 @@ Future<void> main() async {
   });
 
   test('friction summary counts affected sessions by kind', () async {
-    final summary = await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    final summary =
+        await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
     expect(summary['frictionSessions'], 2);
     final byKind = Map<String, dynamic>.from(summary['byKind'] as Map);
     expect(byKind['nav_loop'], 1);
@@ -107,16 +194,38 @@ Future<void> main() async {
     ];
     expect(ids, containsAll(['loop', 'drop']));
     expect(ids, isNot(contains('ok')));
+    final loop = [
+      for (final s in (summary['sessions'] as List))
+        if (s is Map && s['id'] == 'loop') s,
+    ].single;
+    expect(loop['startedAt'], isNotEmpty);
+    expect(loop.containsKey('durationMs'), isTrue);
+    expect(loop.containsKey('isActive'), isTrue);
+    expect(loop.containsKey('userId'), isFalse);
+    final groups = [
+      for (final g in (summary['groups'] as List? ?? const []))
+        if (g is Map) g,
+    ];
+    expect(groups, isNotEmpty);
+    expect(groups.first['severity'], isNotEmpty);
+    expect(groups.first['diagnosis'], isNotEmpty);
+    final loopGroup = groups.firstWhere((g) => g['kind'] == 'nav_loop');
+    expect('${loopGroup['diagnosis']}', isNot(contains('no response')));
   });
 
   test('friction summary stores kinds on the session row', () async {
     await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
     final rows = await (await db.connect()).execute(
-      Sql.named('SELECT id, friction_kinds, friction_stale FROM app_sessions WHERE project_id = @pid ORDER BY id'),
+      Sql.named(
+          'SELECT id, friction_kinds, friction_stale FROM app_sessions WHERE project_id = @pid ORDER BY id'),
       parameters: {'pid': pid},
     );
     final byId = {
-      for (final r in rows) r[0] as String: (kinds: (r[1] as List).cast<String>(), stale: r[2] as bool),
+      for (final r in rows)
+        r[0] as String: (
+          kinds: (r[1] as List).cast<String>(),
+          stale: r[2] as bool
+        ),
     };
     expect(byId['loop']?.kinds, contains('nav_loop'));
     expect(byId['drop']?.kinds, contains('drop_off'));
@@ -124,9 +233,11 @@ Future<void> main() async {
     expect(byId.values.every((s) => s.stale == false), isTrue);
   });
 
-  test('a later event restales the session and the next summary picks it up', () async {
+  test('a later event restales the session and the next summary picks it up',
+      () async {
     await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
-    await store.ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
+    await store
+        .ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
       event('ok', 'log', 16, {
         'message': 'nav',
         'level': 'info',
@@ -137,19 +248,190 @@ Future<void> main() async {
       }),
     ]);
     final dirty = await (await db.connect()).execute(
-      Sql.named("SELECT 1 FROM session_dirty WHERE project_id = @pid AND session_id = 'ok'"),
+      Sql.named(
+          "SELECT 1 FROM session_dirty WHERE project_id = @pid AND session_id = 'ok'"),
       parameters: {'pid': pid},
     );
     expect(dirty, isNotEmpty);
 
-    final summary = await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
-    expect(summary['frictionSessions'], 3);
+    final summary =
+        await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    expect(summary['frictionSessions'], 2);
     final byKind = Map<String, dynamic>.from(summary['byKind'] as Map);
-    expect(byKind['long_dwell'], 1);
+    expect(byKind['long_dwell'], isNull);
     final ok = [
       for (final s in (summary['sessions'] as List))
         if (s is Map && s['id'] == 'ok') s,
-    ].single;
-    expect(ok['kinds'], contains('long_dwell'));
+    ];
+    expect(ok, isEmpty);
+  });
+
+  test('session timeline and friction summary agree on kinds', () async {
+    final summary =
+        await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    for (final id in ['loop', 'drop', 'ok']) {
+      final timeline = await analytics.sessionTimeline(pid, id);
+      final timelineKinds = {
+        for (final s in (timeline?['friction'] as List? ?? const []))
+          if (s is Map) '${s['kind']}',
+      };
+      final stored = [
+        for (final s in (summary['sessions'] as List))
+          if (s is Map && s['id'] == id) s,
+      ];
+      final summaryKinds = stored.isEmpty
+          ? <String>{}
+          : {
+              for (final k in (stored.single['kinds'] as List? ?? const []))
+                '$k'
+            };
+      expect(timelineKinds, summaryKinds, reason: id);
+    }
+  });
+
+  test('stored rows with detector version 3 are recomputed to version 4',
+      () async {
+    await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    await (await db.connect()).execute(
+      Sql.named('''
+        UPDATE app_sessions
+        SET friction_detector_version = 3, friction_stale = false
+        WHERE project_id = @pid AND id = 'loop'
+      '''),
+      parameters: {'pid': pid},
+    );
+    await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    final rows = await (await db.connect()).execute(
+      Sql.named(
+          "SELECT friction_detector_version, friction_kinds FROM app_sessions WHERE project_id = @pid AND id = 'loop'"),
+      parameters: {'pid': pid},
+    );
+    expect(rows.first[0], 4);
+    expect((rows.first[1] as List).cast<String>(), contains('nav_loop'));
+  });
+
+  test(
+      'changing expected-network settings restales sessions and the next summary reflects it',
+      () async {
+    const dropPid = 'fr-exp';
+    await (await db.connect()).execute(
+      Sql.named('INSERT INTO projects (id, name, slug) VALUES (@id, @id, @id)'),
+      parameters: {'id': dropPid},
+    );
+    await store.ingestBatch(
+        projectId: dropPid,
+        keyId: 'k',
+        enrichment: const {},
+        events: [
+          event('img', 'session', 12, {'action': 'start'}),
+          event('img', 'network', 11, {
+            'network': {
+              'url': 'https://api.x/pay',
+              'method': 'POST',
+              'statusCode': 500,
+              'durationMs': 40,
+              'hasResponse': true,
+            },
+          }),
+          event('img', 'session', 10, {'action': 'end', 'durationMs': 20000}),
+        ]);
+    final before = await analytics.frictionSummary(dropPid,
+        window: TimeWindow.lastDays(7));
+    expect(before['frictionSessions'], 1);
+
+    await store.updateProjectSettings(dropPid, {
+      'sdk': {
+        'expectedNetworkResponses': [
+          {
+            'method': 'POST',
+            'path': '/pay',
+            'statusCodes': [500],
+            'label': 'Pay 500 is expected'
+          },
+        ],
+      },
+    });
+    await store.lastReclassify;
+    final stale = await (await db.connect()).execute(
+      Sql.named(
+          "SELECT friction_stale FROM app_sessions WHERE project_id = @pid AND id = 'img'"),
+      parameters: {'pid': dropPid},
+    );
+    expect(stale.first[0], isTrue);
+
+    final after = await analytics.frictionSummary(dropPid,
+        window: TimeWindow.lastDays(7));
+    expect(after['frictionSessions'], 0);
+    final kinds = [
+      for (final s in ((await analytics.sessionTimeline(
+              dropPid, 'img'))?['friction'] as List? ??
+          const []))
+        if (s is Map) s['kind'],
+    ];
+    expect(kinds, isNot(contains('drop_off')));
+  });
+
+  test(
+      'settings.friction ignoredEndpoints and hubScreens persist and restale friction',
+      () async {
+    const hubPid = 'fr-hub';
+    await (await db.connect()).execute(
+      Sql.named('INSERT INTO projects (id, name, slug) VALUES (@id, @id, @id)'),
+      parameters: {'id': hubPid},
+    );
+    await store.ingestBatch(
+        projectId: hubPid,
+        keyId: 'k',
+        enrichment: const {},
+        events: [
+          event('slow', 'session', 9, {'action': 'start'}),
+          event('slow', 'network', 8, {
+            'network': {
+              'url': 'https://api.x/ssn-details',
+              'method': 'GET',
+              'statusCode': 200,
+              'durationMs': 22000,
+              'hasResponse': true,
+            },
+          }),
+          event('slow', 'network', 8, {
+            'network': {
+              'url': 'https://api.x/ssn-details',
+              'method': 'GET',
+              'statusCode': 200,
+              'durationMs': 40,
+              'hasResponse': true,
+            },
+          }),
+          event('slow', 'session', 7, {'action': 'end', 'durationMs': 20000}),
+        ]);
+    final before =
+        await analytics.frictionSummary(hubPid, window: TimeWindow.lastDays(7));
+    expect(before['frictionSessions'], 1);
+
+    final saved = await store.updateProjectSettings(hubPid, {
+      'friction': {
+        'ignoredEndpoints': ['/ssn-details'],
+        'hubScreens': ['/list'],
+      },
+    });
+    expect((saved['friction'] as Map)['ignoredEndpoints'],
+        contains('/ssn-details'));
+    expect((saved['friction'] as Map)['hubScreens'], contains('/list'));
+    final got = await store.getProjectSettings(hubPid);
+    expect(
+        (got['friction'] as Map)['ignoredEndpoints'], contains('/ssn-details'));
+    expect((got['friction'] as Map)['hubScreens'], contains('/list'));
+
+    final stale = await (await db.connect()).execute(
+      Sql.named(
+          "SELECT friction_stale FROM app_sessions WHERE project_id = @pid AND id = 'slow'"),
+      parameters: {'pid': hubPid},
+    );
+    expect(stale.first[0], isTrue);
+
+    final after =
+        await analytics.frictionSummary(hubPid, window: TimeWindow.lastDays(7));
+    expect(after['frictionSessions'], 0);
   });
 }

@@ -9,7 +9,6 @@ import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
 import '../widgets/event_detail_widgets.dart';
 import '../utils/friction_view.dart';
-import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
 import '../utils/user_identity.dart';
@@ -130,12 +129,6 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
       child: ListView(
         padding: pageInsets(context, top: 16, bottom: pagePad(context)),
         children: [
-          if (!isCompact(context))
-            TextButton.icon(
-              onPressed: () => popOrGo(context, '/p/${widget.projectId}/sessions'),
-              icon: const Icon(Icons.arrow_back, size: 18),
-              label: const Text('Sessions'),
-            ),
           PageHeader(
             title: 'Session replay',
             subtitle: started != null ? DateFormat('EEEE, MMM d · HH:mm').format(started.toLocal()) : widget.sessionId,
@@ -186,6 +179,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                         [
                           frictionKindLabel(signal['kind']?.toString()),
                           if (signal['route'] != null) '${signal['route']}',
+                          if (frictionEvidenceLine(signal).isNotEmpty) frictionEvidenceLine(signal),
                           if (signal['traceId'] != null) 'trace ${signal['traceId']}',
                         ].join(' · '),
                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),

@@ -7,7 +7,6 @@ import '../services/api_client.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
 import '../utils/event_view.dart';
-import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/clipboard.dart';
 import '../utils/share_link.dart';
@@ -185,12 +184,6 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (!shared && !isCompact(context))
-                TextButton.icon(
-                  onPressed: () => popOrGo(context, '/p/$pid/events'),
-                  icon: const Icon(Icons.arrow_back, size: 18),
-                  label: const Text('Events'),
-                ),
               if (!shared)
                 FilledButton.tonalIcon(
                   onPressed: () => context.push(

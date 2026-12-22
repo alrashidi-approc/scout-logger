@@ -8,7 +8,6 @@ import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
 import '../utils/enhanced_event_brief.dart';
 import '../utils/event_view.dart';
-import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
 import '../widgets/event_detail_widgets.dart';
@@ -133,12 +132,6 @@ class _EnhancedEventDetailScreenState extends State<EnhancedEventDetailScreen> {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (!isCompact(context))
-                TextButton.icon(
-                  onPressed: () => popOrGo(context, backPath),
-                  icon: const Icon(Icons.arrow_back, size: 18),
-                  label: const Text('Event details'),
-                ),
               IconButton(
                 onPressed: _load,
                 icon: const Icon(Icons.refresh),

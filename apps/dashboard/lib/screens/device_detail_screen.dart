@@ -7,7 +7,6 @@ import '../services/api_client.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
 import '../utils/clipboard.dart';
-import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../widgets/detail_panel.dart';
 import '../widgets/event_card.dart';
@@ -111,12 +110,6 @@ class _DeviceDetailScreenState extends State<DeviceDetailScreen> {
     return ListView(
       padding: pageInsets(context, top: 16, bottom: pagePad(context)),
       children: [
-        if (!isCompact(context))
-          TextButton.icon(
-            onPressed: () => popOrGo(context, '/p/${widget.projectId}/devices'),
-            icon: const Icon(Icons.arrow_back, size: 18),
-            label: const Text('Devices'),
-          ),
         PageHeader(
           title: title,
           subtitle: widget.installId,

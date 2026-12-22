@@ -9,12 +9,13 @@ void popOrGo(BuildContext context, String fallback) {
   }
 }
 
-/// Parent list crumb for detail URLs — used by compact shell top bar so pages
-/// don't stack a second "back" row under "Back to Projects".
+/// Parent crumb for any project page below Home — used by the shell top bar so
+/// every page, including load-error states, keeps a way back.
 ({String label, String location})? detailParentCrumb(String path, String projectId) {
   final base = '/p/$projectId';
   if (!path.startsWith(base)) return null;
   final rest = path.substring(base.length);
+  if (rest.isEmpty || rest == '/') return null;
 
   final issue = RegExp(r'^/issues/([^/]+)/?$').firstMatch(rest);
   if (issue != null) {
@@ -58,5 +59,33 @@ void popOrGo(BuildContext context, String fallback) {
     );
   }
 
+  if (RegExp(r'^/labs/(logs|problems|onboarding)/?$').hasMatch(rest)) {
+    return (
+      label: 'Labs',
+      location: Uri(path: '$base/settings', queryParameters: {'tab': 'labs'}).toString(),
+    );
+  }
+
+  if (RegExp(r'^/notifications/manage/?$').hasMatch(rest)) {
+    return (
+      label: 'Notifications',
+      location: Uri(path: '$base/settings', queryParameters: {'tab': 'notifications'}).toString(),
+    );
+  }
+
+  return (label: 'Home', location: base);
+}
+
+/// Shell Back target for any dashboard page that is not a root list.
+({String label, String location})? dashboardBackCrumb(String path, String? projectId) {
+  if (projectId != null && projectId.isNotEmpty) {
+    return detailParentCrumb(path, projectId);
+  }
+  final normalized = path.endsWith('/') && path.length > 1
+      ? path.substring(0, path.length - 1)
+      : path;
+  if (normalized == '/alerts' || normalized.startsWith('/admin/')) {
+    return (label: 'Projects', location: '/projects');
+  }
   return null;
 }

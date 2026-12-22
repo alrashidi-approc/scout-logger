@@ -14,7 +14,6 @@ import '../utils/display_safe.dart';
 import '../utils/id_mask.dart';
 import '../utils/issue_view.dart';
 import '../utils/labels.dart';
-import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/share_link.dart';
 import '../widgets/notify_team_sheet.dart';
@@ -290,13 +289,6 @@ class _IssueDetailScreenState extends State<IssueDetailScreen> {
     return ListView(
       padding: pageInsets(context, top: 16, bottom: pagePad(context)),
       children: [
-        // Compact: shell top bar owns "← Issues". Desktop keeps the crumb here.
-        if (!shared && !isCompact(context))
-          TextButton.icon(
-            onPressed: () => popOrGo(context, '/p/${widget.projectId}/issues'),
-            icon: const Icon(Icons.arrow_back, size: 18),
-            label: const Text('Issues'),
-          ),
         DashboardPanel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

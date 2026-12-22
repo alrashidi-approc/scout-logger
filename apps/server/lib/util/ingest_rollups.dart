@@ -103,7 +103,12 @@ void queueProjectRollups(
 
   rollups.add(
     _minuteSql,
-    [projectId, minute.toIso8601String(), dHour.toIso8601String(), country ?? ''],
+    [
+      projectId,
+      minute.toIso8601String(),
+      dHour.toIso8601String(),
+      country ?? ''
+    ],
     {...counts, 'min': minute},
     sum: _projectSums,
   );
@@ -120,11 +125,18 @@ void queueProjectRollups(
       final ms = _durationMs(payload);
       final bucket = latencyBucket(ms);
       final network = payload['network'];
-      final method = apiEndpointMethod(network is Map ? network['method']?.toString() : null);
+      final method = apiEndpointMethod(
+          network is Map ? network['method']?.toString() : null);
       final readable = network is Map ? network['readable'] : null;
       rollups.add(
         _routeSql,
-        [projectId, hour.toIso8601String(), dHour.toIso8601String(), method, route],
+        [
+          projectId,
+          hour.toIso8601String(),
+          dHour.toIso8601String(),
+          method,
+          route
+        ],
         {
           'pid': projectId,
           'hr': hour,
@@ -134,16 +146,30 @@ void queueProjectRollups(
           'n': 1,
           'err': netErr,
           'ok': netOk,
-          'exp': readable is Map && isExpectedOrNonOperationalNetwork(readable) ? 1 : 0,
+          'exp': readable is Map && isExpectedOrNonOperationalNetwork(readable)
+              ? 1
+              : 0,
           'b100': bucket == 'lt100' ? 1 : 0,
           'b300': bucket == 'lt300' ? 1 : 0,
           'b1000': bucket == 'lt1000' ? 1 : 0,
           'b3000': bucket == 'lt3000' ? 1 : 0,
           'bhi': bucket == 'gte3000' ? 1 : 0,
-          'sum': ms ?? 0,
-          'cnt': ms == null ? 0 : 1,
+          'sum': ms == null || ms > kBackgroundDurationMs ? 0 : ms,
+          'cnt': ms == null || ms > kBackgroundDurationMs ? 0 : 1,
         },
-        sum: {'n', 'err', 'ok', 'exp', 'b100', 'b300', 'b1000', 'b3000', 'bhi', 'sum', 'cnt'},
+        sum: {
+          'n',
+          'err',
+          'ok',
+          'exp',
+          'b100',
+          'b300',
+          'b1000',
+          'b3000',
+          'bhi',
+          'sum',
+          'cnt'
+        },
       );
     }
   }
@@ -191,7 +217,13 @@ void queueNetworkAggregates(
     final method = apiEndpointMethod(raw['method']?.toString());
     rollups.add(
       _routeSql,
-      [projectId, hour.toIso8601String(), dHour.toIso8601String(), method, route],
+      [
+        projectId,
+        hour.toIso8601String(),
+        dHour.toIso8601String(),
+        method,
+        route
+      ],
       {
         'pid': projectId,
         'hr': hour,
@@ -210,7 +242,19 @@ void queueNetworkAggregates(
         'sum': _aggInt(raw['durationSumMs']),
         'cnt': _aggInt(raw['durationCount']),
       },
-      sum: {'n', 'err', 'ok', 'exp', 'b100', 'b300', 'b1000', 'b3000', 'bhi', 'sum', 'cnt'},
+      sum: {
+        'n',
+        'err',
+        'ok',
+        'exp',
+        'b100',
+        'b300',
+        'b1000',
+        'b3000',
+        'bhi',
+        'sum',
+        'cnt'
+      },
     );
   }
 }
@@ -250,7 +294,8 @@ void queueIssueRollup(
     sum: {'n', 'err', 'crash'},
   );
 
-  final actor = issueActorHash(userId: userId, installId: installId ?? installIdFromPayload(payload));
+  final actor = issueActorHash(
+      userId: userId, installId: installId ?? installIdFromPayload(payload));
   if (actor == null) return;
   rollups.add(
     '''
@@ -268,7 +313,8 @@ String? _faultClass(Map<String, dynamic> payload) {
   final network = payload['network'];
   if (network is! Map) return null;
   final readable = network['readable'];
-  if (readable is Map && readable['faultClass'] != null) return readable['faultClass'].toString();
+  if (readable is Map && readable['faultClass'] != null)
+    return readable['faultClass'].toString();
   return null;
 }
 

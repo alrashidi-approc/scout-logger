@@ -10,7 +10,6 @@ import '../theme/app_theme.dart';
 import '../utils/clipboard.dart';
 import '../utils/date_range.dart';
 import '../utils/display_safe.dart';
-import '../utils/nav.dart';
 import '../utils/responsive.dart';
 import '../utils/user_identity.dart';
 import '../widgets/detail_panel.dart';
@@ -302,12 +301,6 @@ class _UserDetailScreenState extends State<UserDetailScreen> {
     return ListView(
       padding: pageInsets(context, top: 16, bottom: pagePad(context)),
       children: [
-        if (!isCompact(context))
-          TextButton.icon(
-            onPressed: () => popOrGo(context, '/p/${widget.projectId}/users'),
-            icon: const Icon(Icons.arrow_back, size: 18),
-            label: const Text('Users'),
-          ),
         PageHeader(
           title: title,
           subtitle: _revealed

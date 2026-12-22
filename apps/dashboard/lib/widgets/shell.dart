@@ -431,7 +431,7 @@ class _DashboardShellState extends State<DashboardShell> {
     final extended = isExpanded(context);
     final selected = _selectedIndex(context);
     final projectId = widget.projectId;
-    final crumb = projectId == null ? null : detailParentCrumb(path, projectId);
+    final crumb = dashboardBackCrumb(path, projectId);
 
     final topBar = ListenableBuilder(
       listenable: Listenable.merge([PeriodState.instance, EnvironmentState.instance]),
@@ -445,13 +445,13 @@ class _DashboardShellState extends State<DashboardShell> {
         return _TopBar(
         compact: compact,
         // Compact: menu drawer for switch-project (not a second "Back to Projects").
-        // Detail routes: one contextual back in this bar — pages must not repeat it.
+        // Every nested page keeps one contextual back in this bar, including errors.
         drawerMode: compact,
         projectName: _projectName,
         period: PeriodState.instance.period,
         environment: env,
         environmentOptions: envChoices,
-        detailBackLabel: compact ? crumb?.label : null,
+        detailBackLabel: crumb?.label,
         onDetailBack: crumb == null
             ? null
             : () => popOrGo(context, crumb.location),
@@ -616,7 +616,7 @@ class _TopBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final showDetailBack = compact && detailBackLabel != null && onDetailBack != null;
+    final showDetailBack = detailBackLabel != null && onDetailBack != null;
     return Material(
       color: AppTheme.panel,
       elevation: 0,
@@ -635,6 +635,15 @@ class _TopBar extends StatelessWidget {
         ),
         child: Row(
           children: [
+            if (drawerMode && projectName != null)
+              IconButton(
+                  onPressed: onMenu,
+                  icon: const Icon(Icons.menu, size: 22),
+                  tooltip: 'Menu')
+            else if (drawerMode)
+              const Padding(
+                  padding: EdgeInsets.only(right: 4),
+                  child: ScoutLogo(compact: true, iconSize: 32)),
             if (showDetailBack)
               TextButton.icon(
                 onPressed: onDetailBack,
@@ -644,16 +653,7 @@ class _TopBar extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   visualDensity: VisualDensity.compact,
                 ),
-              )
-            else if (drawerMode && projectName != null)
-              IconButton(
-                  onPressed: onMenu,
-                  icon: const Icon(Icons.menu, size: 22),
-                  tooltip: 'Menu')
-            else if (drawerMode)
-              const Padding(
-                  padding: EdgeInsets.only(right: 4),
-                  child: ScoutLogo(compact: true, iconSize: 32)),
+              ),
             if (projectName != null) ...[
               if (!drawerMode && !showDetailBack)
                 TextButton.icon(

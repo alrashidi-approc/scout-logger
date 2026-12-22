@@ -15,6 +15,7 @@ export 'src/pattern.dart';
 export 'src/semantic_role.dart';
 export 'src/shared_shape.dart';
 export 'src/friction.dart';
+export 'src/friction_groups.dart';
 export 'src/user_identity.dart';
 export 'src/notification_config.dart';
 export 'src/report.dart';

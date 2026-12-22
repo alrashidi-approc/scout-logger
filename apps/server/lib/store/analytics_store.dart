@@ -14,17 +14,28 @@ import 'scout_store.dart' show sqlKnownIssue, sqlSignalIssue;
 
 /// Product analytics queries — funnels, retention, releases, session timelines.
 class AnalyticsStore {
-  AnalyticsStore(this.db, {this.rollupReads = true, this.payloadSplit = true, this.patternsEnabled = false});
+  AnalyticsStore(this.db,
+      {this.rollupReads = true,
+      this.payloadSplit = true,
+      this.patternsEnabled = false});
 
   final ScoutDb db;
   final bool rollupReads;
   final bool payloadSplit;
   final bool patternsEnabled;
+  final _frictionRollupCache = <String,
+      ({
+    DateTime at,
+    Map<String, EndpointLatencyBaseline> baselines,
+    Set<String> hubs
+  })>{};
 
   String get _payload => sqlFullPayload(details: payloadSplit);
-  String _payloadAs(String alias) => sqlFullPayload(alias: alias, details: payloadSplit);
+  String _payloadAs(String alias) =>
+      sqlFullPayload(alias: alias, details: payloadSplit);
 
-  Future<List<String>> distinctRoutes(String projectId, {int days = 30, TimeWindow? window}) async {
+  Future<List<String>> distinctRoutes(String projectId,
+      {int days = 30, TimeWindow? window}) async {
     final conn = await db.connect();
     final w = window ?? TimeWindow.lastDays(days);
     // Prefer last_route from identity rollups — jsonb_array_elements on events was multi-second.
@@ -56,12 +67,16 @@ class AnalyticsStore {
         ORDER BY route
         LIMIT 200
       '''),
-      parameters: {'pid': projectId, ...timeParams(TimeWindow.lastDays(w.approximateDays.clamp(1, 7)))},
+      parameters: {
+        'pid': projectId,
+        ...timeParams(TimeWindow.lastDays(w.approximateDays.clamp(1, 7)))
+      },
     );
     return fallback.map((r) => r[0] as String).toList();
   }
 
-  Future<Map<String, dynamic>> funnel(String projectId, List<String> steps, {int days = 30, TimeWindow? window}) async {
+  Future<Map<String, dynamic>> funnel(String projectId, List<String> steps,
+      {int days = 30, TimeWindow? window}) async {
     if (steps.isEmpty) return {'steps': [], 'totalSessions': 0};
 
     return db.timed('5s', (conn) async {
@@ -113,7 +128,9 @@ class AnalyticsStore {
       for (final r in rows) {
         final raw = r[1];
         if (raw is List) {
-          final routes = [for (final e in raw) e.toString()].where((s) => s.isNotEmpty).toList();
+          final routes = [for (final e in raw) e.toString()]
+              .where((s) => s.isNotEmpty)
+              .toList();
           if (routes.isNotEmpty) trails.add(routes);
         } else {
           final routes = _routesFromTrail(_jsonField(raw));
@@ -141,20 +158,25 @@ class AnalyticsStore {
               'conversionPct': base == 0 ? 0.0 : (stepCounts[i] / base * 100),
               'dropOffPct': i == 0 || stepCounts[i - 1] == 0
                   ? 0.0
-                  : ((stepCounts[i - 1] - stepCounts[i]) / stepCounts[i - 1] * 100),
+                  : ((stepCounts[i - 1] - stepCounts[i]) /
+                      stepCounts[i - 1] *
+                      100),
             },
         ],
       };
     });
   }
 
-  Future<Map<String, dynamic>> retention(String projectId, {int weeks = 8}) async {
+  Future<Map<String, dynamic>> retention(String projectId,
+      {int weeks = 8}) async {
     if (weeks > 12) {
-      throw const FormatException('period too large for retention — pick ≤ 12 weeks');
+      throw const FormatException(
+          'period too large for retention — pick ≤ 12 weeks');
     }
     return db.timed('5s', (conn) async {
       final since = utcTimestampDaysAgo(weeks * 7);
-      final sinceDate = DateTime.tryParse(since)?.toUtc() ?? DateTime.now().toUtc().subtract(Duration(days: weeks * 7));
+      final sinceDate = DateTime.tryParse(since)?.toUtc() ??
+          DateTime.now().toUtc().subtract(Duration(days: weeks * 7));
       final rows = await conn.execute(
         Sql.named('''
           WITH cohorts AS (
@@ -202,13 +224,15 @@ class AnalyticsStore {
         'cohorts': cohortSizes.entries
             .map((e) => {'cohortWeek': e.key, 'size': e.value})
             .toList()
-          ..sort((a, b) => (a['cohortWeek'] as String).compareTo(b['cohortWeek'] as String)),
+          ..sort((a, b) =>
+              (a['cohortWeek'] as String).compareTo(b['cohortWeek'] as String)),
         'cells': cells,
       };
     });
   }
 
-  Future<List<Map<String, dynamic>>> releaseComparison(String projectId, {int days = 30, TimeWindow? window}) async {
+  Future<List<Map<String, dynamic>>> releaseComparison(String projectId,
+      {int days = 30, TimeWindow? window}) async {
     final conn = await db.connect();
     final w = window ?? TimeWindow.lastDays(days);
     final tp = timeParams(w);
@@ -244,7 +268,8 @@ class AnalyticsStore {
           'release': r[0],
           'events': events,
           'crashes': crashes,
-          'errors': crashes, // releases table doesn't split errors; UI mainly uses crashes
+          'errors':
+              crashes, // releases table doesn't split errors; UI mainly uses crashes
           'users': r[3],
           'sessions': r[4],
           'avgSessionMs': r[5],
@@ -338,16 +363,21 @@ class AnalyticsStore {
               'id': r[0],
               'userId': r[1],
               'startedAt': (r[2] as DateTime).toUtc().toIso8601String(),
-              'endedAt': r[3] == null ? null : (r[3] as DateTime).toUtc().toIso8601String(),
+              'endedAt': r[3] == null
+                  ? null
+                  : (r[3] as DateTime).toUtc().toIso8601String(),
               'durationMs': r[4],
-              'lastSeenAt': r[5] == null ? null : (r[5] as DateTime).toUtc().toIso8601String(),
+              'lastSeenAt': r[5] == null
+                  ? null
+                  : (r[5] as DateTime).toUtc().toIso8601String(),
               'isActive': r[3] == null,
               'isGuest': isGuestAppUser(userId: r[1]?.toString()),
             })
         .toList();
   }
 
-  Future<Map<String, dynamic>?> sessionTimeline(String projectId, String sessionId) async {
+  Future<Map<String, dynamic>?> sessionTimeline(
+      String projectId, String sessionId) async {
     final conn = await db.connect();
     final session = await conn.execute(
       Sql.named('''
@@ -376,20 +406,28 @@ class AnalyticsStore {
 
     List<Map<String, dynamic>> timeline = [];
     if (rows.isNotEmpty) {
-      timeline = _mergeTrail(_jsonField(rows.first[0]), _jsonField(rows.first[1]));
+      timeline =
+          _mergeTrail(_jsonField(rows.first[0]), _jsonField(rows.first[1]));
     }
 
-    final endedAt = s[3] != null ? (s[3] as DateTime).toUtc().toIso8601String() : null;
+    final endedAt =
+        s[3] != null ? (s[3] as DateTime).toUtc().toIso8601String() : null;
     final events = await _sessionFrictionEvents(conn, projectId, sessionId);
     final frictionTrail = rows.isNotEmpty
         ? _frictionTrail(_jsonField(rows.first[0]), _jsonField(rows.first[1]))
         : timeline;
+    final ctx = await _loadFrictionContext(conn, projectId);
     final friction = detectFrictionSignals(
       sessionId: sessionId,
       trail: frictionTrail,
       events: events,
       endedAt: endedAt,
-      slowThresholdMs: await _slowThresholdMs(conn, projectId),
+      slowThresholdMs: ctx.slowThresholdMs,
+      expectedNetworkRules: ctx.expectedNetworkRules,
+      networkFaultOverrides: ctx.networkFaultOverrides,
+      latencyBaselines: ctx.latencyBaselines,
+      hubScreens: ctx.hubScreens,
+      ignoredEndpoints: ctx.ignoredEndpoints,
     );
 
     return {
@@ -398,24 +436,29 @@ class AnalyticsStore {
       'startedAt': (s[2] as DateTime).toUtc().toIso8601String(),
       'endedAt': endedAt,
       'durationMs': s[4],
-      'lastSeenAt': s[5] != null ? (s[5] as DateTime).toUtc().toIso8601String() : null,
+      'lastSeenAt':
+          s[5] != null ? (s[5] as DateTime).toUtc().toIso8601String() : null,
       'isActive': s[3] == null,
       'timeline': timeline,
       'friction': [for (final signal in friction) signal.toJson()],
     };
   }
 
-  Future<Map<String, dynamic>> frictionSummary(String projectId, {int days = 7, TimeWindow? window}) async {
+  Future<Map<String, dynamic>> frictionSummary(String projectId,
+      {int days = 7, TimeWindow? window}) async {
     final conn = await db.connect();
     final w = window ?? TimeWindow.lastDays(days);
-    final slowThresholdMs = await _slowThresholdMs(conn, projectId);
+    final ctx = await _loadFrictionContext(conn, projectId);
     final sessionRows = await conn.execute(
       Sql.named('''
         SELECT s.id, s.ended_at, s.friction_kinds, s.friction_signals,
                s.friction_stale OR EXISTS (
                  SELECT 1 FROM session_dirty d WHERE d.project_id = s.project_id AND d.session_id = s.id
                ),
-               s.friction_threshold_ms
+               s.friction_threshold_ms,
+               s.friction_detector_version,
+               s.started_at,
+               s.duration_ms
         FROM app_sessions s
         WHERE s.project_id = @pid
           AND (@since::timestamptz IS NULL OR s.started_at >= @since::timestamptz)
@@ -424,22 +467,40 @@ class AnalyticsStore {
       parameters: {'pid': projectId, ...timeParams(w)},
     );
     if (sessionRows.isEmpty) {
-      return {'totalSessions': 0, 'frictionSessions': 0, 'byKind': <String, int>{}, 'sessions': <Map<String, dynamic>>[]};
+      return {
+        'totalSessions': 0,
+        'frictionSessions': 0,
+        'frictionRate': 0,
+        'byKind': <String, int>{},
+        'sessions': <Map<String, dynamic>>[],
+        'groups': <Map<String, dynamic>>[],
+      };
     }
 
     final stored = {
       for (final r in sessionRows)
         r[0] as String: (
-          endedAt: r[1] == null ? null : (r[1] as DateTime).toUtc().toIso8601String(),
+          endedAt: r[1] == null
+              ? null
+              : (r[1] as DateTime).toUtc().toIso8601String(),
           kinds: _stringList(r[2]),
           signals: _signalMaps(r[3]),
-          stale: r[4] == true || r[5] != slowThresholdMs,
+          stale: r[4] == true ||
+              r[5] != ctx.slowThresholdMs ||
+              r[6] != kFrictionDetectorVersion,
+          startedAt: (r[7] as DateTime).toUtc().toIso8601String(),
+          durationMs: r[8],
+          isActive: r[1] == null,
         ),
     };
-    final staleIds = [for (final e in stored.entries) if (e.value.stale) e.key];
+    final staleIds = [
+      for (final e in stored.entries)
+        if (e.value.stale) e.key
+    ];
     final recomputed = staleIds.isEmpty
-        ? const <String, ({List<String> kinds, List<Map<String, dynamic>> signals})>{}
-        : await _recomputeSessionFriction(conn, projectId, staleIds, slowThresholdMs, {
+        ? const <String,
+            ({List<String> kinds, List<Map<String, dynamic>> signals})>{}
+        : await _recomputeSessionFriction(conn, projectId, staleIds, ctx, {
             for (final id in staleIds) id: stored[id]!.endedAt,
           });
 
@@ -453,14 +514,23 @@ class AnalyticsStore {
       for (final kind in kinds) {
         byKind[kind] = (byKind[kind] ?? 0) + 1;
       }
-      sessions.add({'id': id, 'kinds': kinds, 'signals': signals});
+      sessions.add({
+        'id': id,
+        'kinds': kinds,
+        'signals': signals,
+        'startedAt': stored[id]!.startedAt,
+        'durationMs': stored[id]!.durationMs,
+        'isActive': stored[id]!.isActive,
+      });
     }
 
     return {
       'totalSessions': stored.length,
       'frictionSessions': sessions.length,
+      'frictionRate': stored.isEmpty ? 0 : sessions.length / stored.length,
       'byKind': byKind,
       'sessions': sessions,
+      'groups': frictionGroupSummaries(sessions, totalSessions: stored.length),
     };
   }
 
@@ -473,7 +543,7 @@ class AnalyticsStore {
         SELECT project_id, id, ended_at FROM (
           SELECT project_id, id, ended_at, started_at
           FROM app_sessions
-          WHERE friction_stale
+          WHERE friction_stale OR friction_detector_version <> $kFrictionDetectorVersion
           UNION
           SELECT s.project_id, s.id, s.ended_at, s.started_at
           FROM session_dirty d
@@ -490,30 +560,37 @@ class AnalyticsStore {
     for (final r in rows) {
       byProject.putIfAbsent(r[0] as String, () => []).add((
         id: r[1] as String,
-        endedAt: r[2] == null ? null : (r[2] as DateTime).toUtc().toIso8601String(),
+        endedAt:
+            r[2] == null ? null : (r[2] as DateTime).toUtc().toIso8601String(),
       ));
     }
     var written = 0;
     for (final entry in byProject.entries) {
-      final threshold = await _slowThresholdMs(conn, entry.key);
+      final ctx = await _loadFrictionContext(conn, entry.key);
       final ids = [for (final s in entry.value) s.id];
       final ended = {for (final s in entry.value) s.id: s.endedAt};
-      final computed = await _recomputeSessionFriction(conn, entry.key, ids, threshold, ended);
+      final computed =
+          await _recomputeSessionFriction(conn, entry.key, ids, ctx, ended);
       written += computed.length;
     }
     return written;
   }
 
-  Future<Map<String, ({List<String> kinds, List<Map<String, dynamic>> signals})>> _recomputeSessionFriction(
+  Future<
+          Map<String,
+              ({List<String> kinds, List<Map<String, dynamic>> signals})>>
+      _recomputeSessionFriction(
     Session conn,
     String projectId,
     List<String> ids,
-    int slowThresholdMs,
+    _FrictionDetectCtx ctx,
     Map<String, String?> endedById,
   ) async {
+    final slowThresholdMs = ctx.slowThresholdMs;
     if (ids.isEmpty) return const {};
     final revRows = await conn.execute(
-      Sql.named('SELECT id, friction_rev FROM app_sessions WHERE project_id = @pid AND id = ANY(@ids)'),
+      Sql.named(
+          'SELECT id, friction_rev FROM app_sessions WHERE project_id = @pid AND id = ANY(@ids)'),
       parameters: {'pid': projectId, 'ids': ids},
     );
     final revById = {for (final r in revRows) r[0] as String: r[1] as int};
@@ -533,12 +610,13 @@ class AnalyticsStore {
       parameters: {'pid': projectId, 'ids': ids},
     );
     final trailById = {
-      for (final r in trailRows) r[0] as String: _frictionTrail(_jsonField(r[1]), _jsonField(r[2])),
+      for (final r in trailRows)
+        r[0] as String: _frictionTrail(_jsonField(r[1]), _jsonField(r[2])),
     };
 
     final eventRows = await conn.execute(
       Sql.named('''
-        SELECT session_id, type, occurred_at, $_payload
+        SELECT session_id, type, occurred_at, $_payload, content_type
         FROM events
         WHERE project_id = @pid
           AND session_id = ANY(@ids)
@@ -553,11 +631,15 @@ class AnalyticsStore {
       eventsById.putIfAbsent(sid, () => []).add({
         'type': r[1],
         'occurredAt': (r[2] as DateTime).toUtc().toIso8601String(),
-        'payload': _jsonField(r[3]) is Map ? Map<String, dynamic>.from(_jsonField(r[3]) as Map) : <String, dynamic>{},
+        'payload': _jsonField(r[3]) is Map
+            ? Map<String, dynamic>.from(_jsonField(r[3]) as Map)
+            : <String, dynamic>{},
+        if (r[4] != null) 'contentType': r[4],
       });
     }
 
-    final out = <String, ({List<String> kinds, List<Map<String, dynamic>> signals})>{};
+    final out =
+        <String, ({List<String> kinds, List<Map<String, dynamic>> signals})>{};
     for (final id in ids) {
       final detected = detectFrictionSignals(
         sessionId: id,
@@ -565,6 +647,11 @@ class AnalyticsStore {
         events: eventsById[id] ?? const [],
         endedAt: endedById[id],
         slowThresholdMs: slowThresholdMs,
+        expectedNetworkRules: ctx.expectedNetworkRules,
+        networkFaultOverrides: ctx.networkFaultOverrides,
+        latencyBaselines: ctx.latencyBaselines,
+        hubScreens: ctx.hubScreens,
+        ignoredEndpoints: ctx.ignoredEndpoints,
       );
       final kinds = {for (final s in detected) s.kind}.toList()..sort();
       final signals = [for (final s in detected) s.toJson()];
@@ -577,6 +664,7 @@ class AnalyticsStore {
             friction_kinds = @kinds::text[],
             friction_signals = @signals::jsonb,
             friction_threshold_ms = @thr,
+            friction_detector_version = @ver,
             friction_stale = false
           WHERE project_id = @pid AND id = @id AND friction_rev = @rev
         '''),
@@ -587,10 +675,12 @@ class AnalyticsStore {
           'kinds': kinds,
           'signals': jsonEncode(signals),
           'thr': slowThresholdMs,
+          'ver': kFrictionDetectorVersion,
         },
       );
       await conn.execute(
-        Sql.named('DELETE FROM session_dirty WHERE project_id = @pid AND session_id = @id'),
+        Sql.named(
+            'DELETE FROM session_dirty WHERE project_id = @pid AND session_id = @id'),
         parameters: {'pid': projectId, 'id': id},
       );
     }
@@ -619,10 +709,11 @@ class AnalyticsStore {
     ];
   }
 
-  Future<List<Map<String, dynamic>>> _sessionFrictionEvents(Session conn, String projectId, String sessionId) async {
+  Future<List<Map<String, dynamic>>> _sessionFrictionEvents(
+      Session conn, String projectId, String sessionId) async {
     final rows = await conn.execute(
       Sql.named('''
-        SELECT type, occurred_at, $_payload
+        SELECT type, occurred_at, $_payload, content_type
         FROM events
         WHERE project_id = @pid AND session_id = @sid AND $sqlHideSessionHeartbeat
         ORDER BY occurred_at ASC
@@ -634,19 +725,176 @@ class AnalyticsStore {
         {
           'type': r[0],
           'occurredAt': (r[1] as DateTime).toUtc().toIso8601String(),
-          'payload': _jsonField(r[2]) is Map ? Map<String, dynamic>.from(_jsonField(r[2]) as Map) : <String, dynamic>{},
+          'payload': _jsonField(r[2]) is Map
+              ? Map<String, dynamic>.from(_jsonField(r[2]) as Map)
+              : <String, dynamic>{},
+          if (r[3] != null) 'contentType': r[3],
         },
     ];
   }
 
-  Future<int> _slowThresholdMs(Session conn, String projectId) async {
+  Future<_FrictionDetectCtx> _loadFrictionContext(
+      Session conn, String projectId) async {
     final rows = await conn.execute(
       Sql.named('SELECT settings FROM projects WHERE id = @id'),
       parameters: {'id': projectId},
     );
     final raw = rows.firstOrNull?[0];
-    final settings = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
-    return ProjectRemoteConfig.fromSettings(settings).sdk.resolved().networkSlowThresholdMs ?? 3000;
+    final settings =
+        raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+    final sdk = ProjectRemoteConfig.fromSettings(settings).sdk;
+    final friction = settings['friction'] is Map
+        ? Map<String, dynamic>.from(settings['friction'] as Map)
+        : const <String, dynamic>{};
+    final configuredHubs = {
+      for (final h in (friction['hubScreens'] is List
+          ? friction['hubScreens'] as List
+          : const []))
+        if ('$h'.trim().isNotEmpty) normalizeScreenKey('$h'),
+    };
+    final ignoredEndpoints = {
+      for (final p in (friction['ignoredEndpoints'] is List
+          ? friction['ignoredEndpoints'] as List
+          : const []))
+        if ('$p'.trim().isNotEmpty) normalizeRoute('$p'),
+    }..removeWhere((p) => p.isEmpty);
+    final cached = _frictionRollupCache[projectId];
+    late final Map<String, EndpointLatencyBaseline> baselines;
+    late final Set<String> detectedHubs;
+    if (cached != null &&
+        DateTime.now().difference(cached.at) < const Duration(minutes: 5)) {
+      baselines = cached.baselines;
+      detectedHubs = cached.hubs;
+    } else {
+      baselines = await _latencyBaselines(conn, projectId);
+      detectedHubs = await _hubScreens(conn, projectId);
+      _frictionRollupCache[projectId] =
+          (at: DateTime.now(), baselines: baselines, hubs: detectedHubs);
+    }
+    return _FrictionDetectCtx(
+      slowThresholdMs: sdk.resolved().networkSlowThresholdMs ?? 3000,
+      expectedNetworkRules: sdk.expectedNetworkRules,
+      networkFaultOverrides: sdk.networkFaultOverrides,
+      latencyBaselines: baselines,
+      hubScreens: {...configuredHubs, ...detectedHubs},
+      ignoredEndpoints: ignoredEndpoints,
+    );
+  }
+
+  Future<Map<String, EndpointLatencyBaseline>> _latencyBaselines(
+      Session conn, String projectId) async {
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT method, route,
+               COALESCE(SUM(duration_sum_ms), 0)::int,
+               COALESCE(SUM(duration_count), 0)::int,
+               COALESCE(SUM(lat_gte3000), 0)::int,
+               COALESCE(SUM(calls), 0)::int
+        FROM rollup_route_hour
+        WHERE project_id = @pid
+          AND receive_hour >= (now() AT TIME ZONE 'utc') - interval '14 days'
+        GROUP BY method, route
+      '''),
+      parameters: {'pid': projectId},
+    );
+    final out = <String, EndpointLatencyBaseline>{};
+    for (final r in rows) {
+      final samples = r[3] as int;
+      if (samples <= 0) continue;
+      final typicalMs = ((r[2] as int) / samples).round();
+      if (typicalMs > kBackgroundDurationMs) continue;
+      final baseline = EndpointLatencyBaseline(
+        typicalMs: typicalMs,
+        sampleCount: samples,
+        slowShare: (r[5] as int) == 0 ? 0 : (r[4] as int) / (r[5] as int),
+      );
+      final method = '${r[0] ?? 'GET'}';
+      final rawRoute = '${r[1]}';
+      out[latencyBaselineKey(method, rawRoute)] = baseline;
+      final normalized = frictionBaselineRoute(rawRoute);
+      if (normalized.isNotEmpty) {
+        out[latencyBaselineKey(method, normalized)] = baseline;
+      }
+    }
+    return out;
+  }
+
+  Future<Set<String>> _hubScreens(Session conn, String projectId) async {
+    var trails = <List<String>>[];
+    try {
+      final rows = await conn.execute(
+        Sql.named('''
+          SELECT route_trail FROM app_sessions
+          WHERE project_id = @pid
+            AND started_at >= (now() AT TIME ZONE 'utc') - interval '14 days'
+            AND route_trail IS NOT NULL AND cardinality(route_trail) > 0
+          ORDER BY started_at DESC
+          LIMIT 2000
+        '''),
+        parameters: {'pid': projectId},
+      );
+      trails = [
+        for (final r in rows)
+          if (r[0] is List) [for (final v in r[0] as List) '$v'],
+      ];
+    } catch (_) {}
+    if (trails.isEmpty) {
+      final rows = await conn.execute(
+        Sql.named('''
+          SELECT DISTINCT ON (session_id) $_payload->'screenTrail'
+          FROM events
+          WHERE project_id = @pid
+            AND occurred_at >= (now() AT TIME ZONE 'utc') - interval '14 days'
+            AND jsonb_typeof($_payload->'screenTrail') = 'array'
+          ORDER BY session_id, occurred_at DESC
+          LIMIT 400
+        '''),
+        parameters: {'pid': projectId},
+      );
+      trails = [
+        for (final r in rows)
+          if (_jsonField(r[0]) is List)
+            [
+              for (final step in _jsonField(r[0]) as List)
+                if (step is Map) '${step['route'] ?? ''}',
+            ],
+      ];
+    }
+    if (trails.isEmpty) return {};
+    final present = <String, int>{};
+    final revisited = <String, int>{};
+    final listSide = <String, int>{};
+    for (final trail in trails) {
+      final named = <String>[];
+      final counts = <String, int>{};
+      for (final raw in trail) {
+        if (isUnnamedScreenRoute(raw)) continue;
+        final key = normalizeScreenKey(raw);
+        if (key.isEmpty) continue;
+        counts[key] = (counts[key] ?? 0) + 1;
+        if (named.isEmpty || named.last != key) named.add(key);
+      }
+      for (final e in counts.entries) {
+        present[e.key] = (present[e.key] ?? 0) + 1;
+        if (e.value >= 2) revisited[e.key] = (revisited[e.key] ?? 0) + 1;
+      }
+      final seenList = <String>{};
+      for (var i = 0; i + 2 < named.length; i++) {
+        if (named[i] == named[i + 2] && named[i] != named[i + 1]) {
+          seenList.add(named[i]);
+        }
+      }
+      for (final screen in seenList) {
+        listSide[screen] = (listSide[screen] ?? 0) + 1;
+      }
+    }
+    final n = trails.length;
+    return {
+      for (final e in present.entries)
+        if ((e.value / n >= 0.2 && (revisited[e.key] ?? 0) / e.value >= 0.2) ||
+            (listSide[e.key] ?? 0) / n >= 0.2)
+          e.key,
+    };
   }
 
   bool _reachedStep(List<String> routes, List<String> steps, int target) {
@@ -693,7 +941,10 @@ class AnalyticsStore {
       for (final step in trail) {
         if (step is! Map) continue;
         final route = step['route']?.toString();
-        final nav = step['navigationType'] ?? step['navType'] ?? step['transition'] ?? step['action'];
+        final nav = step['navigationType'] ??
+            step['navType'] ??
+            step['transition'] ??
+            step['action'];
         out.add({
           if (nav != null) 'navigationType': nav.toString(),
           'type': step['type']?.toString() ?? 'navigation',
@@ -720,45 +971,56 @@ class AnalyticsStore {
   }
 
   /// Full KPI bundle for the Statistics dashboard page.
-  Future<Map<String, dynamic>> projectStats(String projectId, {int days = 7, TimeWindow? window, bool hideNoise = false}) async {
+  Future<Map<String, dynamic>> projectStats(String projectId,
+      {int days = 7, TimeWindow? window, bool hideNoise = false}) async {
     return db.timed('3s', (conn) async {
-    final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
-    final period = w.approximateDays;
-    final prev = w.previousPeriod();
-    final useRollups = rollupReads || preferIdentityRollups(w);
+      final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
+      final period = w.approximateDays;
+      final prev = w.previousPeriod();
+      final useRollups = rollupReads || preferIdentityRollups(w);
 
-    Future<List<dynamic>> metrics(TimeWindow range) async {
-      if (rollupReads && range.usesHourlyTrend) {
-        final daily = await conn.execute(
-          Sql.named(statsHourSql),
-          parameters: {'pid': projectId, ...timeParams(range)},
-        );
-        final users = await conn.execute(
-          Sql.named('''
+      Future<List<dynamic>> metrics(TimeWindow range) async {
+        if (rollupReads && range.usesHourlyTrend) {
+          final daily = await conn.execute(
+            Sql.named(statsHourSql),
+            parameters: {'pid': projectId, ...timeParams(range)},
+          );
+          final users = await conn.execute(
+            Sql.named('''
             SELECT COUNT(DISTINCT user_id)::int
             FROM user_daily_stats
             WHERE project_id = @pid
               AND (@fromDate::date IS NULL OR date >= @fromDate::date)
               AND (@untilDate::date IS NULL OR date < @untilDate::date)
           '''),
-          parameters: {'pid': projectId, ...dateParams(range)},
-        );
-        final sessions = await conn.execute(
-          Sql.named('''
+            parameters: {'pid': projectId, ...dateParams(range)},
+          );
+          final sessions = await conn.execute(
+            Sql.named('''
             SELECT COUNT(*)::int FROM app_sessions
             WHERE project_id = @pid
               AND (@since::timestamptz IS NULL OR started_at >= @since::timestamptz)
               AND (@until::timestamptz IS NULL OR started_at < @until::timestamptz)
           '''),
-          parameters: {'pid': projectId, ...timeParams(range)},
-        );
-        final d = daily.first;
-        return [d[0], d[1], d[2], d[3], d[4], 0, 0, users.first[0], sessions.first[0]];
-      }
-      if (useRollups && (rollupReads || preferIdentityRollups(range))) {
-        final dp = dateParams(range);
-        final daily = await conn.execute(
-          Sql.named('''
+            parameters: {'pid': projectId, ...timeParams(range)},
+          );
+          final d = daily.first;
+          return [
+            d[0],
+            d[1],
+            d[2],
+            d[3],
+            d[4],
+            0,
+            0,
+            users.first[0],
+            sessions.first[0]
+          ];
+        }
+        if (useRollups && (rollupReads || preferIdentityRollups(range))) {
+          final dp = dateParams(range);
+          final daily = await conn.execute(
+            Sql.named('''
             SELECT
               COALESCE(SUM(events_total), 0)::int,
               COALESCE(SUM(errors), 0)::int,
@@ -772,33 +1034,43 @@ class AnalyticsStore {
               AND (@fromDate::date IS NULL OR date >= @fromDate::date)
               AND (@untilDate::date IS NULL OR date < @untilDate::date)
           '''),
-          parameters: {'pid': projectId, ...dp},
-        );
-        final users = await conn.execute(
-          Sql.named('''
+            parameters: {'pid': projectId, ...dp},
+          );
+          final users = await conn.execute(
+            Sql.named('''
             SELECT COUNT(DISTINCT user_id)::int
             FROM user_daily_stats
             WHERE project_id = @pid
               AND (@fromDate::date IS NULL OR date >= @fromDate::date)
               AND (@untilDate::date IS NULL OR date < @untilDate::date)
           '''),
-          parameters: {'pid': projectId, ...dp},
-        );
-        final sessions = await conn.execute(
-          Sql.named('''
+            parameters: {'pid': projectId, ...dp},
+          );
+          final sessions = await conn.execute(
+            Sql.named('''
             SELECT COUNT(*)::int FROM app_sessions
             WHERE project_id = @pid
               AND (@since::timestamptz IS NULL OR started_at >= @since::timestamptz)
               AND (@until::timestamptz IS NULL OR started_at < @until::timestamptz)
           '''),
-          parameters: {'pid': projectId, ...timeParams(range)},
-        );
-        final d = daily.first;
-        return [d[0], d[1], d[2], d[3], d[4], d[5], d[6], users.first[0], sessions.first[0]];
-      }
+            parameters: {'pid': projectId, ...timeParams(range)},
+          );
+          final d = daily.first;
+          return [
+            d[0],
+            d[1],
+            d[2],
+            d[3],
+            d[4],
+            d[5],
+            d[6],
+            users.first[0],
+            sessions.first[0]
+          ];
+        }
 
-      final rows = await conn.execute(
-        Sql.named('''
+        final rows = await conn.execute(
+          Sql.named('''
           SELECT
             COUNT(*)::int,
             COUNT(*) FILTER (WHERE ${sqlIsErrorEvent()})::int,
@@ -815,16 +1087,16 @@ class AnalyticsStore {
             AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
             AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
         '''),
-        parameters: {'pid': projectId, ...timeParams(range)},
-      );
-      return rows.first;
-    }
+          parameters: {'pid': projectId, ...timeParams(range)},
+        );
+        return rows.first;
+      }
 
-    final cur = await metrics(w);
-    final prevM = await metrics(prev);
+      final cur = await metrics(w);
+      final prevM = await metrics(prev);
 
-    final sessions = await conn.execute(
-      Sql.named('''
+      final sessions = await conn.execute(
+        Sql.named('''
         SELECT
           COUNT(*)::int,
           AVG(duration_ms)::int,
@@ -834,101 +1106,111 @@ class AnalyticsStore {
           AND (@since::timestamptz IS NULL OR started_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR started_at < @until::timestamptz)
       '''),
-      parameters: {'pid': projectId, ...timeParams(w)},
-    );
-    final sess = sessions.first;
+        parameters: {'pid': projectId, ...timeParams(w)},
+      );
+      final sess = sessions.first;
 
-    final openIssuesAllTime = await conn.execute(
-      Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND status = 'open'${hideNoise ? ' AND $sqlSignalIssue' : ''}"),
-      parameters: {'pid': projectId},
-    );
-    final openIssuesInPeriod = await conn.execute(
-      Sql.named('''
+      final openIssuesAllTime = await conn.execute(
+        Sql.named(
+            "SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND status = 'open'${hideNoise ? ' AND $sqlSignalIssue' : ''}"),
+        parameters: {'pid': projectId},
+      );
+      final openIssuesInPeriod = await conn.execute(
+        Sql.named('''
         SELECT COUNT(*)::int FROM issues
         WHERE project_id = @pid AND status = 'open'
           ${hideNoise ? ' AND $sqlSignalIssue' : ''}
           AND (@since::timestamptz IS NULL OR last_seen_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR last_seen_at < @until::timestamptz)
       '''),
-      parameters: {'pid': projectId, ...timeParams(w)},
-    );
-    final newIssuesInPeriod = await conn.execute(
-      Sql.named('''
-        SELECT COUNT(*)::int FROM issues
-        WHERE project_id = @pid
-          ${hideNoise ? ' AND $sqlSignalIssue' : ''}
-          AND (@since::timestamptz IS NULL OR first_seen_at >= @since::timestamptz)
-          AND (@until::timestamptz IS NULL OR first_seen_at < @until::timestamptz)
-      '''),
-      parameters: {'pid': projectId, ...timeParams(w)},
-    );
-    final newIssuesPrev = await conn.execute(
-      Sql.named('''
-        SELECT COUNT(*)::int FROM issues
-        WHERE project_id = @pid
-          ${hideNoise ? ' AND $sqlSignalIssue' : ''}
-          AND (@since::timestamptz IS NULL OR first_seen_at >= @since::timestamptz)
-          AND (@until::timestamptz IS NULL OR first_seen_at < @until::timestamptz)
-      '''),
-      parameters: {'pid': projectId, ...timeParams(prev)},
-    );
-    final usersAffected = await conn.execute(
-      Sql.named('''
-        SELECT COUNT(DISTINCT user_id)::int
-        FROM user_daily_stats
-        WHERE project_id = @pid AND error_count > 0
-          AND (@fromDate::date IS NULL OR date >= @fromDate::date)
-          AND (@untilDate::date IS NULL OR date < @untilDate::date)
-      '''),
-      parameters: {'pid': projectId, ...dateParams(w)},
-    );
-    final usersAffectedPrev = await conn.execute(
-      Sql.named('''
-        SELECT COUNT(DISTINCT user_id)::int
-        FROM user_daily_stats
-        WHERE project_id = @pid AND error_count > 0
-          AND (@fromDate::date IS NULL OR date >= @fromDate::date)
-          AND (@untilDate::date IS NULL OR date < @untilDate::date)
-      '''),
-      parameters: {'pid': projectId, ...dateParams(prev)},
-    );
-    final knownIssues = await conn.execute(
-      Sql.named("SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND ($sqlKnownIssue)"),
-      parameters: {'pid': projectId},
-    );
-    final settingsRow = await conn.execute(
-      Sql.named('SELECT settings FROM projects WHERE id = @id'),
-      parameters: {'id': projectId},
-    );
-    final rawSettings = settingsRow.firstOrNull?[0];
-    final settings = rawSettings is Map ? Map<String, dynamic>.from(rawSettings) : <String, dynamic>{};
-    final sdk = settings['sdk'] is Map ? Map<String, dynamic>.from(settings['sdk'] as Map) : <String, dynamic>{};
-    final networkLogScope = ProjectRemoteConfig.fromSettings(settings).sdk.resolved().networkLogScope ?? sdk['networkLogScope'];
-
-    late final List byType;
-    late final List byPlatform;
-    late final int crashedSessions;
-    if (useRollups) {
-      crashedSessions = 0; // approximate from crash events below
-      int countAt(int i) {
-        final v = cur[i];
-        return v == null ? 0 : (v is int ? v : (v as num).toInt());
-      }
-
-      final network = countAt(3);
-      final sessionsCount = countAt(4);
-      final spans = countAt(5);
-      final logs = countAt(6);
-      byType = [
-        if (network > 0) ['network', network],
-        if (sessionsCount > 0) ['session', sessionsCount],
-        if (spans > 0) ['span', spans],
-        if (logs > 0) ['log', logs],
-        if (countAt(1) > 0) ['error', countAt(1)],
-        if (countAt(2) > 0) ['crash', countAt(2)],
-      ];
-      final platforms = await conn.execute(
+        parameters: {'pid': projectId, ...timeParams(w)},
+      );
+      final newIssuesInPeriod = await conn.execute(
         Sql.named('''
+        SELECT COUNT(*)::int FROM issues
+        WHERE project_id = @pid
+          ${hideNoise ? ' AND $sqlSignalIssue' : ''}
+          AND (@since::timestamptz IS NULL OR first_seen_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR first_seen_at < @until::timestamptz)
+      '''),
+        parameters: {'pid': projectId, ...timeParams(w)},
+      );
+      final newIssuesPrev = await conn.execute(
+        Sql.named('''
+        SELECT COUNT(*)::int FROM issues
+        WHERE project_id = @pid
+          ${hideNoise ? ' AND $sqlSignalIssue' : ''}
+          AND (@since::timestamptz IS NULL OR first_seen_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR first_seen_at < @until::timestamptz)
+      '''),
+        parameters: {'pid': projectId, ...timeParams(prev)},
+      );
+      final usersAffected = await conn.execute(
+        Sql.named('''
+        SELECT COUNT(DISTINCT user_id)::int
+        FROM user_daily_stats
+        WHERE project_id = @pid AND error_count > 0
+          AND (@fromDate::date IS NULL OR date >= @fromDate::date)
+          AND (@untilDate::date IS NULL OR date < @untilDate::date)
+      '''),
+        parameters: {'pid': projectId, ...dateParams(w)},
+      );
+      final usersAffectedPrev = await conn.execute(
+        Sql.named('''
+        SELECT COUNT(DISTINCT user_id)::int
+        FROM user_daily_stats
+        WHERE project_id = @pid AND error_count > 0
+          AND (@fromDate::date IS NULL OR date >= @fromDate::date)
+          AND (@untilDate::date IS NULL OR date < @untilDate::date)
+      '''),
+        parameters: {'pid': projectId, ...dateParams(prev)},
+      );
+      final knownIssues = await conn.execute(
+        Sql.named(
+            "SELECT COUNT(*)::int FROM issues WHERE project_id = @pid AND ($sqlKnownIssue)"),
+        parameters: {'pid': projectId},
+      );
+      final settingsRow = await conn.execute(
+        Sql.named('SELECT settings FROM projects WHERE id = @id'),
+        parameters: {'id': projectId},
+      );
+      final rawSettings = settingsRow.firstOrNull?[0];
+      final settings = rawSettings is Map
+          ? Map<String, dynamic>.from(rawSettings)
+          : <String, dynamic>{};
+      final sdk = settings['sdk'] is Map
+          ? Map<String, dynamic>.from(settings['sdk'] as Map)
+          : <String, dynamic>{};
+      final networkLogScope = ProjectRemoteConfig.fromSettings(settings)
+              .sdk
+              .resolved()
+              .networkLogScope ??
+          sdk['networkLogScope'];
+
+      late final List byType;
+      late final List byPlatform;
+      late final int crashedSessions;
+      if (useRollups) {
+        crashedSessions = 0; // approximate from crash events below
+        int countAt(int i) {
+          final v = cur[i];
+          return v == null ? 0 : (v is int ? v : (v as num).toInt());
+        }
+
+        final network = countAt(3);
+        final sessionsCount = countAt(4);
+        final spans = countAt(5);
+        final logs = countAt(6);
+        byType = [
+          if (network > 0) ['network', network],
+          if (sessionsCount > 0) ['session', sessionsCount],
+          if (spans > 0) ['span', spans],
+          if (logs > 0) ['log', logs],
+          if (countAt(1) > 0) ['error', countAt(1)],
+          if (countAt(2) > 0) ['crash', countAt(2)],
+        ];
+        final platforms = await conn.execute(
+          Sql.named('''
           SELECT platform, COUNT(*)::int
           FROM device_stats
           WHERE project_id = @pid AND platform IS NOT NULL
@@ -936,23 +1218,23 @@ class AnalyticsStore {
             AND (@until::timestamptz IS NULL OR last_seen_at < @until::timestamptz)
           GROUP BY platform ORDER BY 2 DESC LIMIT 8
         '''),
-        parameters: {'pid': projectId, ...timeParams(w)},
-      );
-      byPlatform = platforms;
-    } else {
-      final crashSessions = await conn.execute(
-        Sql.named('''
+          parameters: {'pid': projectId, ...timeParams(w)},
+        );
+        byPlatform = platforms;
+      } else {
+        final crashSessions = await conn.execute(
+          Sql.named('''
           SELECT COUNT(DISTINCT session_id)::int
           FROM events
           WHERE project_id = @pid AND $sqlHideSessionHeartbeat AND type = 'crash' AND session_id IS NOT NULL
             AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
             AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
         '''),
-        parameters: {'pid': projectId, ...timeParams(w)},
-      );
-      crashedSessions = crashSessions.first[0] as int;
-      byType = await conn.execute(
-        Sql.named('''
+          parameters: {'pid': projectId, ...timeParams(w)},
+        );
+        crashedSessions = crashSessions.first[0] as int;
+        byType = await conn.execute(
+          Sql.named('''
           SELECT type, COUNT(*)::int FROM events
           WHERE project_id = @pid
             AND $sqlHideSessionHeartbeat
@@ -960,94 +1242,109 @@ class AnalyticsStore {
             AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
           GROUP BY type ORDER BY COUNT(*) DESC
         '''),
-        parameters: {'pid': projectId, ...timeParams(w)},
-      );
-      byPlatform = await conn.execute(
-        Sql.named('''
+          parameters: {'pid': projectId, ...timeParams(w)},
+        );
+        byPlatform = await conn.execute(
+          Sql.named('''
           SELECT platform, COUNT(*)::int FROM events
           WHERE project_id = @pid AND $sqlHideSessionHeartbeat AND platform IS NOT NULL
             AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
             AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
           GROUP BY platform ORDER BY COUNT(*) DESC LIMIT 8
         '''),
-        parameters: {'pid': projectId, ...timeParams(w)},
-      );
-    }
+          parameters: {'pid': projectId, ...timeParams(w)},
+        );
+      }
 
-    final trend = await fetchEventTrend(conn, projectId, w, includeUsers: true, rollupReads: rollupReads);
+      final trend = await fetchEventTrend(conn, projectId, w,
+          includeUsers: true, rollupReads: rollupReads);
 
-    int n(dynamic v) => v == null ? 0 : (v is int ? v : (v as num).toInt());
-    double delta(num current, num previous) =>
-        previous == 0 ? (current == 0 ? 0.0 : 100.0) : ((current - previous) / previous * 100);
+      int n(dynamic v) => v == null ? 0 : (v is int ? v : (v as num).toInt());
+      double delta(num current, num previous) => previous == 0
+          ? (current == 0 ? 0.0 : 100.0)
+          : ((current - previous) / previous * 100);
 
-    final totalSessions = n(sess[0]);
-    final events = n(cur[0]);
-    final errors = n(cur[1]);
-    final crashes = n(cur[2]);
-    // Rollup path: approximate crash-free from crash events vs sessions (not distinct crash sessions).
-    final crashed = useRollups ? crashes.clamp(0, totalSessions) : crashedSessions;
-    final crashFree = totalSessions == 0 ? 100.0 : ((totalSessions - crashed) / totalSessions * 100);
-    final errorRate = events == 0 ? 0.0 : (errors / events * 100);
-    final prevEvents = n(prevM[0]);
-    final prevErrors = n(prevM[1]);
-    final prevCrashes = n(prevM[2]);
-    final prevSessionsCount = n(prevM[8]);
-    final prevCrashed = useRollups ? prevCrashes.clamp(0, prevSessionsCount) : prevCrashes.clamp(0, prevSessionsCount);
-    final prevCrashFree = prevSessionsCount == 0 ? 100.0 : ((prevSessionsCount - prevCrashed) / prevSessionsCount * 100);
-    final prevErrorRate = prevEvents == 0 ? 0.0 : (prevErrors / prevEvents * 100);
-    final completed = n(totalSessions);
-    final prevCompleted = prevSessionsCount;
-    final usersAff = n(usersAffected.first[0]);
-    final usersAffPrev = n(usersAffectedPrev.first[0]);
-    final newIssues = n(newIssuesInPeriod.first[0]);
-    final newIssuesPrevious = n(newIssuesPrev.first[0]);
-    final hasPrev = prevEvents > 0 || prevCompleted > 0 || usersAffPrev > 0 || newIssuesPrevious > 0;
+      final totalSessions = n(sess[0]);
+      final events = n(cur[0]);
+      final errors = n(cur[1]);
+      final crashes = n(cur[2]);
+      // Rollup path: approximate crash-free from crash events vs sessions (not distinct crash sessions).
+      final crashed =
+          useRollups ? crashes.clamp(0, totalSessions) : crashedSessions;
+      final crashFree = totalSessions == 0
+          ? 100.0
+          : ((totalSessions - crashed) / totalSessions * 100);
+      final errorRate = events == 0 ? 0.0 : (errors / events * 100);
+      final prevEvents = n(prevM[0]);
+      final prevErrors = n(prevM[1]);
+      final prevCrashes = n(prevM[2]);
+      final prevSessionsCount = n(prevM[8]);
+      final prevCrashed = useRollups
+          ? prevCrashes.clamp(0, prevSessionsCount)
+          : prevCrashes.clamp(0, prevSessionsCount);
+      final prevCrashFree = prevSessionsCount == 0
+          ? 100.0
+          : ((prevSessionsCount - prevCrashed) / prevSessionsCount * 100);
+      final prevErrorRate =
+          prevEvents == 0 ? 0.0 : (prevErrors / prevEvents * 100);
+      final completed = n(totalSessions);
+      final prevCompleted = prevSessionsCount;
+      final usersAff = n(usersAffected.first[0]);
+      final usersAffPrev = n(usersAffectedPrev.first[0]);
+      final newIssues = n(newIssuesInPeriod.first[0]);
+      final newIssuesPrevious = n(newIssuesPrev.first[0]);
+      final hasPrev = prevEvents > 0 ||
+          prevCompleted > 0 ||
+          usersAffPrev > 0 ||
+          newIssuesPrevious > 0;
 
-    return {
-      'days': period,
-      'events': n(cur[0]),
-      'errors': n(cur[1]),
-      'crashes': crashes,
-      'networkEvents': n(cur[3]),
-      'sessionEvents': n(cur[4]),
-      'spans': n(cur[5]),
-      'logs': n(cur[6]),
-      'uniqueUsers': n(cur[7]),
-      'uniqueSessions': n(cur[8]),
-      'completedSessions': completed,
-      'avgSessionDurationMs': sess[1] == null ? null : n(sess[1]),
-      'openIssues': n(openIssuesInPeriod.first[0]),
-      'openIssuesInPeriod': n(openIssuesInPeriod.first[0]),
-      'openIssuesAllTime': n(openIssuesAllTime.first[0]),
-      'usersAffectedByErrors': usersAff,
-      'newIssues': newIssues,
-      'knownIssues': n(knownIssues.first[0]),
-      'networkLogScope': networkLogScope,
-      'crashFreeRatePct': crashFree,
-      'errorRatePct': errorRate,
-      'deltas': {
-        'events': delta(n(cur[0]), prevEvents),
-        'errors': delta(n(cur[1]), prevErrors),
-        'crashes': delta(crashes, prevCrashes),
-        'uniqueUsers': delta(n(cur[7]), n(prevM[7])),
-        if (hasPrev) ...{
-          'crashFreeRatePct': crashFree - prevCrashFree,
-          'errorRatePct': errorRate - prevErrorRate,
-          'completedSessions': delta(completed, prevCompleted),
-          'usersAffectedByErrors': delta(usersAff, usersAffPrev),
-          'newIssues': delta(newIssues, newIssuesPrevious),
+      return {
+        'days': period,
+        'events': n(cur[0]),
+        'errors': n(cur[1]),
+        'crashes': crashes,
+        'networkEvents': n(cur[3]),
+        'sessionEvents': n(cur[4]),
+        'spans': n(cur[5]),
+        'logs': n(cur[6]),
+        'uniqueUsers': n(cur[7]),
+        'uniqueSessions': n(cur[8]),
+        'completedSessions': completed,
+        'avgSessionDurationMs': sess[1] == null ? null : n(sess[1]),
+        'openIssues': n(openIssuesInPeriod.first[0]),
+        'openIssuesInPeriod': n(openIssuesInPeriod.first[0]),
+        'openIssuesAllTime': n(openIssuesAllTime.first[0]),
+        'usersAffectedByErrors': usersAff,
+        'newIssues': newIssues,
+        'knownIssues': n(knownIssues.first[0]),
+        'networkLogScope': networkLogScope,
+        'crashFreeRatePct': crashFree,
+        'errorRatePct': errorRate,
+        'deltas': {
+          'events': delta(n(cur[0]), prevEvents),
+          'errors': delta(n(cur[1]), prevErrors),
+          'crashes': delta(crashes, prevCrashes),
+          'uniqueUsers': delta(n(cur[7]), n(prevM[7])),
+          if (hasPrev) ...{
+            'crashFreeRatePct': crashFree - prevCrashFree,
+            'errorRatePct': errorRate - prevErrorRate,
+            'completedSessions': delta(completed, prevCompleted),
+            'usersAffectedByErrors': delta(usersAff, usersAffPrev),
+            'newIssues': delta(newIssues, newIssuesPrevious),
+          },
         },
-      },
-      'byType': byType.map((r) => {'type': r[0], 'count': r[1]}).toList(),
-      'byPlatform': byPlatform.map((r) => {'platform': r[0], 'count': r[1]}).toList(),
-      'trendGranularity': trendGranularity(w),
-      'dailyTrend': trend,
-    };
+        'byType': byType.map((r) => {'type': r[0], 'count': r[1]}).toList(),
+        'byPlatform':
+            byPlatform.map((r) => {'platform': r[0], 'count': r[1]}).toList(),
+        'trendGranularity': trendGranularity(w),
+        'dailyTrend': trend,
+      };
     });
   }
 
   /// Extended breakdowns for unified dashboard (peak hours, top endpoints/screens, etc.).
-  Future<Map<String, dynamic>> dashboardInsights(String projectId, {int days = 7, TimeWindow? window}) async {
+  Future<Map<String, dynamic>> dashboardInsights(String projectId,
+      {int days = 7, TimeWindow? window}) async {
     return db.timed('3s', (conn) async {
       final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
       // Multi-day: avoid full events JSON scans — those are the 20s+ waits on Overview.
@@ -1143,7 +1440,8 @@ class AnalyticsStore {
     for (final r in hourly) {
       final ev = n(r[1]), err = n(r[2]);
       if (ev > peakHourEvents) (peakHourEvents, peakHour) = (ev, n(r[0]));
-      if (err > peakErrorHourCount) (peakErrorHourCount, peakErrorHour) = (err, n(r[0]));
+      if (err > peakErrorHourCount)
+        (peakErrorHourCount, peakErrorHour) = (err, n(r[0]));
     }
     return {
       'usersAffectedByErrors': n(usersAffected.first[0]),
@@ -1153,12 +1451,22 @@ class AnalyticsStore {
       'peakErrorHourCount': peakErrorHourCount,
       'peakHourAvailable': peakHour != null,
       if (peakHour == null) 'peakHourReason': 'No events in this range.',
-      'hourlyActivity': hourly.map((r) => {'hour': r[0], 'events': r[1], 'errors': r[2], 'success': r[3]}).toList(),
-      'topFailingEndpoints': endpoints.map((r) => {'endpoint': r[0], 'count': r[1]}).toList(),
+      'hourlyActivity': hourly
+          .map((r) =>
+              {'hour': r[0], 'events': r[1], 'errors': r[2], 'success': r[3]})
+          .toList(),
+      'topFailingEndpoints':
+          endpoints.map((r) => {'endpoint': r[0], 'count': r[1]}).toList(),
       'topCrashScreens': const <Map<String, dynamic>>[],
-      'topErrorDevices': errorDevices.map((r) => {'device': r[0], 'count': r[1], 'installs': r[2]}).toList(),
-      'byEnvironment': byEnv.map((r) => {'environment': r[0], 'count': r[1]}).toList(),
-      'eventsByRelease': byRelease.map((r) => {'release': r[0], 'count': r[1], 'errors': 0, 'crashes': 0}).toList(),
+      'topErrorDevices': errorDevices
+          .map((r) => {'device': r[0], 'count': r[1], 'installs': r[2]})
+          .toList(),
+      'byEnvironment':
+          byEnv.map((r) => {'environment': r[0], 'count': r[1]}).toList(),
+      'eventsByRelease': byRelease
+          .map((r) =>
+              {'release': r[0], 'count': r[1], 'errors': 0, 'crashes': 0})
+          .toList(),
       'byDeployment': const <Map<String, dynamic>>[],
       'insightsLite': true,
     };
@@ -1297,7 +1605,8 @@ class AnalyticsStore {
     for (final r in hourly) {
       final ev = n(r[1]), err = n(r[2]);
       if (ev > peakHourEvents) (peakHourEvents, peakHour) = (ev, n(r[0]));
-      if (err > peakErrorHourCount) (peakErrorHourCount, peakErrorHour) = (err, n(r[0]));
+      if (err > peakErrorHourCount)
+        (peakErrorHourCount, peakErrorHour) = (err, n(r[0]));
     }
 
     return {
@@ -1308,13 +1617,25 @@ class AnalyticsStore {
       'peakErrorHourCount': peakErrorHourCount,
       'peakHourAvailable': peakHour != null,
       if (peakHour == null) 'peakHourReason': 'No events in this range.',
-      'hourlyActivity': hourly.map((r) => {'hour': r[0], 'events': r[1], 'errors': r[2], 'success': r[3]}).toList(),
-      'topFailingEndpoints': endpoints.map((r) => {'endpoint': r[0], 'count': r[1]}).toList(),
-      'topCrashScreens': screens.map((r) => {'screen': r[0], 'count': r[1]}).toList(),
-      'topErrorDevices': devices.map((r) => {'device': r[0], 'count': r[1], 'installs': r[2]}).toList(),
-      'byEnvironment': byEnv.map((r) => {'environment': r[0], 'count': r[1]}).toList(),
-      'eventsByRelease': byRelease.map((r) => {'release': r[0], 'count': r[1], 'errors': r[2], 'crashes': r[3]}).toList(),
-      'byDeployment': byDeploy.map((r) => {'tag': r[0], 'count': r[1]}).toList(),
+      'hourlyActivity': hourly
+          .map((r) =>
+              {'hour': r[0], 'events': r[1], 'errors': r[2], 'success': r[3]})
+          .toList(),
+      'topFailingEndpoints':
+          endpoints.map((r) => {'endpoint': r[0], 'count': r[1]}).toList(),
+      'topCrashScreens':
+          screens.map((r) => {'screen': r[0], 'count': r[1]}).toList(),
+      'topErrorDevices': devices
+          .map((r) => {'device': r[0], 'count': r[1], 'installs': r[2]})
+          .toList(),
+      'byEnvironment':
+          byEnv.map((r) => {'environment': r[0], 'count': r[1]}).toList(),
+      'eventsByRelease': byRelease
+          .map((r) =>
+              {'release': r[0], 'count': r[1], 'errors': r[2], 'crashes': r[3]})
+          .toList(),
+      'byDeployment':
+          byDeploy.map((r) => {'tag': r[0], 'count': r[1]}).toList(),
     };
   }
 
@@ -1332,8 +1653,10 @@ class AnalyticsStore {
     final cur = parseEventCursor(cursor);
 
     if (rollupReads || preferIdentityRollups(w)) {
-      final rows = await db.search(qParam, (s) => s.execute(
-        Sql.named('''
+      final rows = await db.search(
+          qParam,
+          (s) => s.execute(
+                Sql.named('''
           SELECT u.user_id,
                  u.first_seen_at,
                  u.last_seen_at,
@@ -1374,16 +1697,16 @@ class AnalyticsStore {
           ORDER BY u.last_seen_at DESC, u.user_id DESC
           LIMIT @lim
         '''),
-        parameters: {
-          'pid': projectId,
-          ...timeParams(w),
-          ...dateParams(w),
-          'lim': limit,
-          'q': qParam,
-          'ct': cur?.at,
-          'cid': cur?.id,
-        },
-      ));
+                parameters: {
+                  'pid': projectId,
+                  ...timeParams(w),
+                  ...dateParams(w),
+                  'lim': limit,
+                  'q': qParam,
+                  'ct': cur?.at,
+                  'cid': cur?.id,
+                },
+              ));
       return rows
           .map((r) => {
                 'userId': r[0],
@@ -1412,8 +1735,10 @@ class AnalyticsStore {
           .toList();
     }
 
-    final rows = await db.search(qParam, (s) => s.execute(
-      Sql.named('''
+    final rows = await db.search(
+        qParam,
+        (s) => s.execute(
+              Sql.named('''
         SELECT user_id,
                MIN(occurred_at) AS first_seen,
                MAX(occurred_at) AS last_seen,
@@ -1470,15 +1795,15 @@ class AnalyticsStore {
         ORDER BY MAX(occurred_at) DESC, user_id DESC
         LIMIT @lim
       '''),
-      parameters: {
-        'pid': projectId,
-        ...timeParams(w),
-        'lim': limit,
-        'q': qParam,
-        'ct': cur?.at,
-        'cid': cur?.id,
-      },
-    ));
+              parameters: {
+                'pid': projectId,
+                ...timeParams(w),
+                'lim': limit,
+                'q': qParam,
+                'ct': cur?.at,
+                'cid': cur?.id,
+              },
+            ));
     return rows
         .map((r) => {
               'userId': r[0],
@@ -1507,7 +1832,8 @@ class AnalyticsStore {
         .toList();
   }
 
-  Future<Map<String, dynamic>?> getUser(String projectId, String userId, {int days = 30, TimeWindow? window}) async {
+  Future<Map<String, dynamic>?> getUser(String projectId, String userId,
+      {int days = 30, TimeWindow? window}) async {
     final conn = await db.connect();
     final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
     final tp = timeParams(w);
@@ -1718,7 +2044,9 @@ class AnalyticsStore {
     final lastBuild = lv?[1]?.toString();
     String? lastAppVersionLabel;
     if (lastAppVersion != null && lastAppVersion.isNotEmpty) {
-      if (lastAppVersion.contains('+') || lastBuild == null || lastBuild.isEmpty) {
+      if (lastAppVersion.contains('+') ||
+          lastBuild == null ||
+          lastBuild.isEmpty) {
         lastAppVersionLabel = lastAppVersion;
       } else {
         lastAppVersionLabel = '$lastAppVersion+$lastBuild';
@@ -1737,7 +2065,9 @@ class AnalyticsStore {
       'lastAppVersion': lastAppVersion,
       'lastBuildNumber': lastBuild,
       'lastAppVersionLabel': lastAppVersionLabel,
-      'lastAppVersionSeenAt': lv?[5] == null ? null : (lv![5] as DateTime).toUtc().toIso8601String(),
+      'lastAppVersionSeenAt': lv?[5] == null
+          ? null
+          : (lv![5] as DateTime).toUtc().toIso8601String(),
       'environment': lv?[3] ?? p[5],
       'release': lv?[4] ?? p[6],
       'topCountry': p[7],
@@ -1755,22 +2085,22 @@ class AnalyticsStore {
       'lastSeenAt': (s[4] as DateTime).toUtc().toIso8601String(),
       'sessionCount': sessions.first[0],
       'deviceCount': devices.length,
-      'appVersions': versionHistory
-          .map((r) {
-            final ver = r[0]?.toString() ?? 'unknown';
-            final build = r[1]?.toString();
-            final label = ver.contains('+') || build == null || build.isEmpty ? ver : '$ver+$build';
-            return {
-              'appVersion': ver,
-              'buildNumber': build,
-              'label': label,
-              'firstSeenAt': (r[2] as DateTime).toUtc().toIso8601String(),
-              'lastSeenAt': (r[3] as DateTime).toUtc().toIso8601String(),
-              'eventCount': r[4],
-              'platform': r[5],
-            };
-          })
-          .toList(),
+      'appVersions': versionHistory.map((r) {
+        final ver = r[0]?.toString() ?? 'unknown';
+        final build = r[1]?.toString();
+        final label = ver.contains('+') || build == null || build.isEmpty
+            ? ver
+            : '$ver+$build';
+        return {
+          'appVersion': ver,
+          'buildNumber': build,
+          'label': label,
+          'firstSeenAt': (r[2] as DateTime).toUtc().toIso8601String(),
+          'lastSeenAt': (r[3] as DateTime).toUtc().toIso8601String(),
+          'eventCount': r[4],
+          'platform': r[5],
+        };
+      }).toList(),
       'devices': devices
           .map((r) => {
                 'installId': r[0],
@@ -1781,29 +2111,27 @@ class AnalyticsStore {
                 'eventCount': r[5],
               })
           .toList(),
-      'recentEvents': recent
-          .map((r) {
-            final uid = r[14]?.toString();
-            final iid = r[15]?.toString();
-            return {
-              'id': r[0],
-              'type': r[1],
-              'occurredAt': (r[2] as DateTime).toUtc().toIso8601String(),
-              'message': r[3],
-              'release': r[4],
-              'platform': r[5],
-              'environment': r[6],
-              'appVersion': r[7],
-              'route': r[8],
-              'deviceName': r[9],
-              'networkUrl': r[10],
-              'statusCode': r[11]?.toString(),
-              'category': r[12],
-              'level': r[13],
-              'isGuest': isGuestAppUser(userId: uid, installId: iid),
-            };
-          })
-          .toList(),
+      'recentEvents': recent.map((r) {
+        final uid = r[14]?.toString();
+        final iid = r[15]?.toString();
+        return {
+          'id': r[0],
+          'type': r[1],
+          'occurredAt': (r[2] as DateTime).toUtc().toIso8601String(),
+          'message': r[3],
+          'release': r[4],
+          'platform': r[5],
+          'environment': r[6],
+          'appVersion': r[7],
+          'route': r[8],
+          'deviceName': r[9],
+          'networkUrl': r[10],
+          'statusCode': r[11]?.toString(),
+          'category': r[12],
+          'level': r[13],
+          'isGuest': isGuestAppUser(userId: uid, installId: iid),
+        };
+      }).toList(),
     };
   }
 
@@ -1880,8 +2208,10 @@ class AnalyticsStore {
     final cur = parseEventCursor(cursor);
 
     if (rollupReads || preferIdentityRollups(w)) {
-      final rows = await db.search(qParam, (s) => s.execute(
-        Sql.named('''
+      final rows = await db.search(
+          qParam,
+          (s) => s.execute(
+                Sql.named('''
           SELECT d.install_id,
                  d.first_seen_at,
                  d.last_seen_at,
@@ -1920,43 +2250,43 @@ class AnalyticsStore {
           ORDER BY d.last_seen_at DESC, d.install_id DESC
           LIMIT @lim
         '''),
-        parameters: {
-          'pid': projectId,
-          ...timeParams(w),
-          ...dateParams(w),
-          'lim': limit,
-          'q': qParam,
-          'ct': cur?.at,
-          'cid': cur?.id,
-        },
-      ));
-      return rows
-          .map((r) {
-            final userCount = r[7] as int;
-            final guestEvents = r[6] as int;
-            return {
-              'installId': r[0],
-              'firstSeenAt': (r[1] as DateTime).toUtc().toIso8601String(),
-              'lastSeenAt': (r[2] as DateTime).toUtc().toIso8601String(),
-              'eventCount': r[3],
-              'errorCount': r[4],
-              'crashCount': r[5],
-              'sessionCount': 0,
-              'guestEventCount': guestEvents,
-              'userCount': userCount,
-              'deviceName': r[8],
-              'platform': r[9],
-              'appVersion': r[10],
-              'environment': r[11],
-              'country': r[12],
-              'guestOnly': userCount == 0 && guestEvents > 0,
-            };
-          })
-          .toList();
+                parameters: {
+                  'pid': projectId,
+                  ...timeParams(w),
+                  ...dateParams(w),
+                  'lim': limit,
+                  'q': qParam,
+                  'ct': cur?.at,
+                  'cid': cur?.id,
+                },
+              ));
+      return rows.map((r) {
+        final userCount = r[7] as int;
+        final guestEvents = r[6] as int;
+        return {
+          'installId': r[0],
+          'firstSeenAt': (r[1] as DateTime).toUtc().toIso8601String(),
+          'lastSeenAt': (r[2] as DateTime).toUtc().toIso8601String(),
+          'eventCount': r[3],
+          'errorCount': r[4],
+          'crashCount': r[5],
+          'sessionCount': 0,
+          'guestEventCount': guestEvents,
+          'userCount': userCount,
+          'deviceName': r[8],
+          'platform': r[9],
+          'appVersion': r[10],
+          'environment': r[11],
+          'country': r[12],
+          'guestOnly': userCount == 0 && guestEvents > 0,
+        };
+      }).toList();
     }
 
-    final rows = await db.search(qParam, (s) => s.execute(
-      Sql.named('''
+    final rows = await db.search(
+        qParam,
+        (s) => s.execute(
+              Sql.named('''
         SELECT install_id,
                MIN(occurred_at) AS first_seen,
                MAX(occurred_at) AS last_seen,
@@ -1997,15 +2327,15 @@ class AnalyticsStore {
         ORDER BY MAX(occurred_at) DESC, install_id DESC
         LIMIT @lim
       '''),
-      parameters: {
-        'pid': projectId,
-        ...timeParams(w),
-        'lim': limit,
-        'q': qParam,
-        'ct': cur?.at,
-        'cid': cur?.id,
-      },
-    ));
+              parameters: {
+                'pid': projectId,
+                ...timeParams(w),
+                'lim': limit,
+                'q': qParam,
+                'ct': cur?.at,
+                'cid': cur?.id,
+              },
+            ));
     return rows
         .map((r) => {
               'installId': r[0],
@@ -2027,7 +2357,8 @@ class AnalyticsStore {
         .toList();
   }
 
-  Future<Map<String, dynamic>?> getDevice(String projectId, String installId, {int days = 30, TimeWindow? window}) async {
+  Future<Map<String, dynamic>?> getDevice(String projectId, String installId,
+      {int days = 30, TimeWindow? window}) async {
     final conn = await db.connect();
     final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
     final tp = timeParams(w);
@@ -2132,29 +2463,27 @@ class AnalyticsStore {
                 'eventCount': r[6],
               })
           .toList(),
-      'recentEvents': recent
-          .map((r) {
-            final uid = r[14]?.toString();
-            final iid = r[15]?.toString();
-            return {
-              'id': r[0],
-              'type': r[1],
-              'occurredAt': (r[2] as DateTime).toUtc().toIso8601String(),
-              'message': r[3],
-              'release': r[4],
-              'platform': r[5],
-              'environment': r[6],
-              'appVersion': r[7],
-              'route': r[8],
-              'deviceName': r[9],
-              'networkUrl': r[10],
-              'statusCode': r[11]?.toString(),
-              'category': r[12],
-              'level': r[13],
-              'isGuest': isGuestAppUser(userId: uid, installId: iid),
-            };
-          })
-          .toList(),
+      'recentEvents': recent.map((r) {
+        final uid = r[14]?.toString();
+        final iid = r[15]?.toString();
+        return {
+          'id': r[0],
+          'type': r[1],
+          'occurredAt': (r[2] as DateTime).toUtc().toIso8601String(),
+          'message': r[3],
+          'release': r[4],
+          'platform': r[5],
+          'environment': r[6],
+          'appVersion': r[7],
+          'route': r[8],
+          'deviceName': r[9],
+          'networkUrl': r[10],
+          'statusCode': r[11]?.toString(),
+          'category': r[12],
+          'level': r[13],
+          'isGuest': isGuestAppUser(userId: uid, installId: iid),
+        };
+      }).toList(),
     };
   }
 
@@ -2173,8 +2502,14 @@ class AnalyticsStore {
     return db.timed(
       '3s',
       (conn) => rollupReads
-          ? _apiHitsFromRollups(conn, projectId, from: from, to: to, tz: tz, endpoint: endpoint)
-          : _apiHits(conn, projectId, from: from, to: to, tz: tz, endpoint: endpoint, promoted: promoted),
+          ? _apiHitsFromRollups(conn, projectId,
+              from: from, to: to, tz: tz, endpoint: endpoint)
+          : _apiHits(conn, projectId,
+              from: from,
+              to: to,
+              tz: tz,
+              endpoint: endpoint,
+              promoted: promoted),
     );
   }
 
@@ -2195,16 +2530,29 @@ class AnalyticsStore {
         FROM (SELECT COALESCE((SELECT name FROM pg_timezone_names WHERE name = @tz LIMIT 1), 'UTC') AS tz) z
         CROSS JOIN (SELECT settings FROM projects WHERE id = @pid) p
       '''),
-      parameters: {'pid': projectId, 'from': day(from), 'to': day(to), 'tz': tz},
+      parameters: {
+        'pid': projectId,
+        'from': day(from),
+        'to': day(to),
+        'tz': tz
+      },
     );
     if (bounds.isEmpty) throw ArgumentError('Project not found');
     final zone = bounds.first[0] as String;
     final since = (bounds.first[1] as DateTime).toUtc();
     final until = (bounds.first[2] as DateTime).toUtc();
-    final settings = bounds.first[3] is Map ? Map<String, dynamic>.from(bounds.first[3] as Map) : <String, dynamic>{};
+    final settings = bounds.first[3] is Map
+        ? Map<String, dynamic>.from(bounds.first[3] as Map)
+        : <String, dynamic>{};
 
     final filter = parseApiEndpointFilter(endpoint);
-    final params = {'pid': projectId, 'since': since, 'until': until, 'method': filter?.method, 'path': filter?.path};
+    final params = {
+      'pid': projectId,
+      'since': since,
+      'until': until,
+      'method': filter?.method,
+      'path': filter?.path
+    };
     final hits = '''
       WITH filtered AS (
         SELECT device_hour, method, route AS path, calls, success, errors, expected,
@@ -2262,7 +2610,8 @@ class AnalyticsStore {
 
     final sdk = ProjectRemoteConfig.fromSettings(settings).sdk.resolved();
     final retention = retentionFromSettings(settings);
-    final routineCutoff = DateTime.now().toUtc().subtract(Duration(days: retention.routineDays));
+    final routineCutoff =
+        DateTime.now().toUtc().subtract(Duration(days: retention.routineDays));
 
     return {
       'range': {
@@ -2281,7 +2630,8 @@ class AnalyticsStore {
           'incompleteBefore': routineCutoff.toIso8601String(),
         },
       },
-      if (filter != null) 'endpoint': '${filter.method ?? ''} ${filter.path}'.trim(),
+      if (filter != null)
+        'endpoint': '${filter.method ?? ''} ${filter.path}'.trim(),
       'totals': {
         'hits': sum('events'),
         'success': sum('success'),
@@ -2329,17 +2679,31 @@ class AnalyticsStore {
         FROM (SELECT COALESCE((SELECT name FROM pg_timezone_names WHERE name = @tz LIMIT 1), 'UTC') AS tz) z
         CROSS JOIN (SELECT settings FROM projects WHERE id = @pid) p
       '''),
-      parameters: {'pid': projectId, 'from': day(from), 'to': day(to), 'tz': tz},
+      parameters: {
+        'pid': projectId,
+        'from': day(from),
+        'to': day(to),
+        'tz': tz
+      },
     );
     if (bounds.isEmpty) throw ArgumentError('Project not found');
     final zone = bounds.first[0] as String;
     final since = (bounds.first[1] as DateTime).toUtc();
     final until = (bounds.first[2] as DateTime).toUtc();
-    final settings = bounds.first[3] is Map ? Map<String, dynamic>.from(bounds.first[3] as Map) : <String, dynamic>{};
+    final settings = bounds.first[3] is Map
+        ? Map<String, dynamic>.from(bounds.first[3] as Map)
+        : <String, dynamic>{};
 
     final filter = parseApiEndpointFilter(endpoint);
-    final params = {'pid': projectId, 'since': since, 'until': until, 'method': filter?.method, 'path': filter?.path};
-    const expectedSql = "COALESCE(payload->'network'->'readable'->>'faultKind', '') = 'expected'";
+    final params = {
+      'pid': projectId,
+      'since': since,
+      'until': until,
+      'method': filter?.method,
+      'path': filter?.path
+    };
+    const expectedSql =
+        "COALESCE(payload->'network'->'readable'->>'faultKind', '') = 'expected'";
     final hits = '''
       WITH hits AS (
         SELECT occurred_at, ${sqlIsSuccessEvent()} AS ok, ${sqlIsErrorEvent()} AS err, $expectedSql AS exp,
@@ -2402,7 +2766,8 @@ class AnalyticsStore {
 
     final sdk = ProjectRemoteConfig.fromSettings(settings).sdk.resolved();
     final retention = retentionFromSettings(settings);
-    final routineCutoff = DateTime.now().toUtc().subtract(Duration(days: retention.routineDays));
+    final routineCutoff =
+        DateTime.now().toUtc().subtract(Duration(days: retention.routineDays));
 
     return {
       'range': {
@@ -2421,7 +2786,8 @@ class AnalyticsStore {
           'incompleteBefore': routineCutoff.toIso8601String(),
         },
       },
-      if (filter != null) 'endpoint': '${filter.method ?? ''} ${filter.path}'.trim(),
+      if (filter != null)
+        'endpoint': '${filter.method ?? ''} ${filter.path}'.trim(),
       'totals': {
         'hits': sum('events'),
         'success': sum('success'),
@@ -2476,4 +2842,22 @@ int _routeHistogramP95({
     seen = next;
   }
   return 10000; // open-ended top bucket → "> 10s" in UI
+}
+
+class _FrictionDetectCtx {
+  const _FrictionDetectCtx({
+    required this.slowThresholdMs,
+    required this.expectedNetworkRules,
+    required this.networkFaultOverrides,
+    required this.latencyBaselines,
+    required this.hubScreens,
+    required this.ignoredEndpoints,
+  });
+
+  final int slowThresholdMs;
+  final List<ExpectedNetworkResponse> expectedNetworkRules;
+  final Map<int, NetworkFaultClass> networkFaultOverrides;
+  final Map<String, EndpointLatencyBaseline> latencyBaselines;
+  final Set<String> hubScreens;
+  final Set<String> ignoredEndpoints;
 }

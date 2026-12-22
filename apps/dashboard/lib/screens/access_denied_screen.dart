@@ -86,6 +86,15 @@ class AccessDeniedScreen extends StatelessWidget {
                             ),
                           ],
                           const SizedBox(height: 24),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: () => context.go('/projects'),
+                              icon: const Icon(Icons.arrow_back, size: 18),
+                              label: const Text('Projects'),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
                           Row(
                             children: [
                               Expanded(
