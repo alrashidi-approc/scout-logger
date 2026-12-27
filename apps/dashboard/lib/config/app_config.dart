@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// Loaded at startup from the server (`/api/dashboard/config`).
@@ -52,5 +53,15 @@ class AppConfig {
       }
     }
     throw StateError('Could not load /api/dashboard/config ($lastError)');
+  }
+
+  @visibleForTesting
+  static void debugInstall({String apiBaseUrl = ''}) {
+    _instance = AppConfig._(
+      apiBaseUrl: apiBaseUrl,
+      authRequired: false,
+      emailVerification: false,
+      signupEnabled: false,
+    );
   }
 }

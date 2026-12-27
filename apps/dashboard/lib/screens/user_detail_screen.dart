@@ -22,10 +22,11 @@ import '../widgets/ui/scout_segmented.dart';
 enum _UserTable { sessions, requests, screens }
 
 class UserDetailScreen extends StatefulWidget {
-  const UserDetailScreen({super.key, required this.projectId, required this.userId});
+  const UserDetailScreen({super.key, required this.projectId, required this.userId, this.api});
 
   final String projectId;
   final String userId;
+  final ScoutApi? api;
 
   @override
   State<UserDetailScreen> createState() => _UserDetailScreenState();
@@ -33,7 +34,7 @@ class UserDetailScreen extends StatefulWidget {
 
 class _UserDetailScreenState extends State<UserDetailScreen> {
   static const _pageSize = 50;
-  final _api = ScoutApi();
+  late final _api = widget.api ?? ScoutApi();
   Map<String, dynamic>? _user;
   List<Map<String, dynamic>> _sessions = [];
   List<Map<String, dynamic>> _requests = [];
