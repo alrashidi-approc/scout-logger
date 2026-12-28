@@ -615,6 +615,7 @@ Handler apiRoutes(
           'progress': scan['progress'],
           'cursor': scan['cursor'],
           'error': scan['error'],
+          'hasReport': scan['hasReport'],
         }),
         headers: {'Content-Type': 'application/json'},
       );

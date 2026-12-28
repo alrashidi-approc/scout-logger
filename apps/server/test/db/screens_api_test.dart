@@ -3,9 +3,11 @@ library;
 
 import 'dart:convert';
 
+import 'package:postgres/postgres.dart';
 import 'package:scout_models/scout_models.dart';
 import 'package:scout_server/app.dart';
 import 'package:scout_server/config/server_config.dart';
+import 'package:scout_server/patterns/journey_runner.dart';
 import 'package:scout_server/store/analytics_store.dart';
 import 'package:scout_server/store/scout_store.dart';
 import 'package:shelf/shelf.dart';
@@ -106,5 +108,73 @@ Future<void> main() async {
     expect(ok.statusCode, 200);
     final got = jsonDecode(await (await api('GET', '/api/projects/$pid/patterns/critical-screens')).readAsString()) as Map;
     expect(got['criticalScreens'], ['/login']);
+  });
+
+  test('GET screens omits unnamed routes and critical screens reject them', () async {
+    final project = await store.createProject(name: 'screens-junk', publicUrl: config.publicUrl);
+    final pid = project['id'] as String;
+    await (await db.connect()).execute(
+      Sql.named('''
+        INSERT INTO project_screens (project_id, canonical_key, display_name) VALUES
+          (@pid, '/home', '/home'),
+          (@pid, \$\$instance of 'dialogroute<dynamic>'\$\$, \$\$instance of 'dialogroute<dynamic>'\$\$),
+          (@pid, '/settings', 'DialogRoute'),
+          (@pid, 'aya<ka>', 'Aya<ka>'),
+          (@pid, 'ayb<ka>', 'Ayb<ka>'),
+          (@pid, 'zqa<void>', 'Zqa<void>'),
+          (@pid, '_wr<xha>', '_wR<xha>')
+      '''),
+      parameters: {'pid': pid},
+    );
+    expect(screenMergeSuggestions(['aya<ka>', 'ayb<ka>']), isNotEmpty);
+    final listed = await api('GET', '/api/projects/$pid/screens');
+    expect(listed.statusCode, 200);
+    final body = jsonDecode(await listed.readAsString()) as Map<String, dynamic>;
+    expect((body['screens'] as List).map((s) => (s as Map)['canonicalKey']), ['/home']);
+    expect(body['suggestions'], isEmpty);
+
+    final bad = await api('PUT', '/api/projects/$pid/patterns/critical-screens', body: {
+      'criticalScreens': ["instance of 'dialogroute<dynamic>'", 'aya<ka>'],
+    });
+    expect(bad.statusCode, 400);
+  });
+
+  test('journey runner skips unnamed routes from events and route trails', () async {
+    final project = await store.createProject(name: 'screens-journey', publicUrl: config.publicUrl);
+    final pid = project['id'] as String;
+    final conn = await db.connect();
+    await conn.execute(
+      Sql.named('''
+        INSERT INTO app_sessions (id, project_id, started_at, last_seen_at, route_trail)
+        VALUES ('jr-1', @pid, now(), now(), ARRAY['_DropdownRoute', 'Zqa<void>', '/profile'])
+      '''),
+      parameters: {'pid': pid},
+    );
+    await JourneyRunner(db, patterns: const []).runBatch(
+      projectId: pid,
+      eventsById: {
+        'jr-1': [
+          {
+            'type': 'log',
+            'occurredAt': DateTime.now().toUtc().toIso8601String(),
+            'payload': {
+              'screen': {'currentRoute': "Instance of 'MaterialPageRoute<dynamic>'"},
+              'screenTrail': [
+                {'route': 'DialogRoute'},
+                {'route': 'Aya<ka>'},
+                {'route': '/checkout'},
+              ],
+            },
+          },
+        ],
+      },
+      endedById: const {},
+      slowThresholdMs: 3000,
+    );
+    final rows = await conn.execute(
+      Sql.named('SELECT canonical_key FROM project_screens WHERE project_id = @pid'),
+      parameters: {'pid': pid},
+    );
+    expect(rows.map((r) => r[0]), unorderedEquals(['/checkout', '/profile']));
   });
 }

@@ -16,7 +16,9 @@ Future<void> main() async {
     await conn.execute('''
       INSERT INTO events (id, project_id, type, occurred_at, session_id, payload, is_heartbeat)
       VALUES ('e1', 'scan_chunk', 'network', '2026-12-20T10:05:00Z', 's1',
-              '{"screen":{"currentRoute":"/pay"},"network":{"method":"GET","url":"/pay"}}', false)
+              '{"screen":{"currentRoute":"/pay"},"network":{"method":"GET","url":"/pay"},
+                "breadcrumbs":[{"type":"log","message":"noise"},{"type":"lifecycle","message":"background"},
+                               {"type":"action","message":"tap"},{"type":"net","message":"Went offline"}]}', false)
     ''');
     final chunk = await readEventChunk(
       db: db,
@@ -27,5 +29,18 @@ Future<void> main() async {
     expect(chunk.events, hasLength(1));
     expect(chunk.events.single.containsKey('userId'), isFalse);
     expect(chunk.events.single['sessionId'], 's1');
+    final crumbs = (chunk.events.single['payload'] as Map)['breadcrumbs'] as List;
+    expect(crumbs.map((c) => (c as Map)['message']), ['background', 'tap', 'Went offline']);
+
+    final screens = await readEventChunk(
+      db: db,
+      projectId: 'scan_chunk',
+      from: DateTime.utc(2026, 12, 20, 10),
+      to: DateTime.utc(2026, 12, 20, 11),
+      screensOnly: true,
+    );
+    expect(screens.events.single['payload'], {
+      'screen': {'currentRoute': '/pay'},
+    });
   });
 }

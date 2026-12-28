@@ -391,14 +391,10 @@ class AnalyticsStore {
 
     final rows = await conn.execute(
       Sql.named('''
-        SELECT $_payload->'breadcrumbs' AS crumbs, $_payload->'screenTrail' AS trail, occurred_at
-        FROM events
-        WHERE project_id = @pid AND session_id = @sid
-          AND $sqlHideSessionHeartbeat
-        ORDER BY GREATEST(
-          CASE WHEN jsonb_typeof($_payload->'breadcrumbs') = 'array' THEN jsonb_array_length($_payload->'breadcrumbs') ELSE 0 END,
-          CASE WHEN jsonb_typeof($_payload->'screenTrail') = 'array' THEN jsonb_array_length($_payload->'screenTrail') ELSE 0 END
-        ) DESC, occurred_at DESC
+        SELECT e.p->'breadcrumbs' AS crumbs, e.p->'screenTrail' AS trail, e.occurred_at
+        FROM (SELECT @sid::text AS sid) s
+        CROSS JOIN LATERAL ($_frictionSessionEvents) e
+        ORDER BY $_trailLength DESC, e.occurred_at DESC
         LIMIT 1
       '''),
       parameters: {'pid': projectId, 'sid': sessionId},
@@ -597,15 +593,10 @@ class AnalyticsStore {
 
     final trailRows = await conn.execute(
       Sql.named('''
-        SELECT DISTINCT ON (session_id) session_id, $_payload->'breadcrumbs' AS crumbs, $_payload->'screenTrail' AS trail
-        FROM events
-        WHERE project_id = @pid
-          AND session_id = ANY(@ids)
-          AND $sqlHideSessionHeartbeat
-        ORDER BY session_id, GREATEST(
-          CASE WHEN jsonb_typeof($_payload->'breadcrumbs') = 'array' THEN jsonb_array_length($_payload->'breadcrumbs') ELSE 0 END,
-          CASE WHEN jsonb_typeof($_payload->'screenTrail') = 'array' THEN jsonb_array_length($_payload->'screenTrail') ELSE 0 END
-        ) DESC, occurred_at DESC
+        SELECT DISTINCT ON (s.sid) s.sid, e.p->'breadcrumbs' AS crumbs, e.p->'screenTrail' AS trail
+        FROM unnest(@ids::text[]) AS s(sid)
+        CROSS JOIN LATERAL ($_frictionSessionEvents) e
+        ORDER BY s.sid, $_trailLength DESC, e.occurred_at DESC
       '''),
       parameters: {'pid': projectId, 'ids': ids},
     );
@@ -616,12 +607,10 @@ class AnalyticsStore {
 
     final eventRows = await conn.execute(
       Sql.named('''
-        SELECT session_id, type, occurred_at, $_payload, content_type
-        FROM events
-        WHERE project_id = @pid
-          AND session_id = ANY(@ids)
-          AND $sqlHideSessionHeartbeat
-        ORDER BY session_id, occurred_at ASC
+        SELECT s.sid, e.type, e.occurred_at, ${sqlDetectorPayload('e.p')}, e.content_type
+        FROM unnest(@ids::text[]) AS s(sid)
+        CROSS JOIN LATERAL ($_frictionSessionEvents) e
+        ORDER BY s.sid, e.occurred_at ASC
       '''),
       parameters: {'pid': projectId, 'ids': ids},
     );
@@ -709,14 +698,29 @@ class AnalyticsStore {
     ];
   }
 
+  /// Latest events of session `s.sid`, capped so one long session cannot
+  /// exhaust memory.
+  String get _frictionSessionEvents => '''
+    SELECT type, occurred_at, content_type, $_payload AS p
+    FROM events
+    WHERE project_id = @pid AND session_id = s.sid AND $sqlHideSessionHeartbeat
+    ORDER BY occurred_at DESC
+    LIMIT 1000
+  ''';
+
+  static const _trailLength = '''GREATEST(
+    CASE WHEN jsonb_typeof(e.p->'breadcrumbs') = 'array' THEN jsonb_array_length(e.p->'breadcrumbs') ELSE 0 END,
+    CASE WHEN jsonb_typeof(e.p->'screenTrail') = 'array' THEN jsonb_array_length(e.p->'screenTrail') ELSE 0 END
+  )''';
+
   Future<List<Map<String, dynamic>>> _sessionFrictionEvents(
       Session conn, String projectId, String sessionId) async {
     final rows = await conn.execute(
       Sql.named('''
-        SELECT type, occurred_at, $_payload, content_type
-        FROM events
-        WHERE project_id = @pid AND session_id = @sid AND $sqlHideSessionHeartbeat
-        ORDER BY occurred_at ASC
+        SELECT e.type, e.occurred_at, ${sqlDetectorPayload('e.p')}, e.content_type
+        FROM (SELECT @sid::text AS sid) s
+        CROSS JOIN LATERAL ($_frictionSessionEvents) e
+        ORDER BY e.occurred_at ASC
       '''),
       parameters: {'pid': projectId, 'sid': sessionId},
     );
@@ -1841,23 +1845,12 @@ class AnalyticsStore {
 
     final stats = await conn.execute(
       Sql.named('''
-        WITH user_installs AS (
-          SELECT DISTINCT install_id
-          FROM events
-          WHERE project_id = @pid AND user_id = @uid AND install_id IS NOT NULL AND user_id <> install_id
-        ),
-        merged AS (
+        WITH merged AS (
           SELECT type, occurred_at, country, payload, is_error
           FROM events
           WHERE project_id = @pid
             AND $sqlHideSessionHeartbeat
-            AND (
-              user_id = @uid
-              OR (
-                install_id IN (SELECT install_id FROM user_installs)
-                AND $guestSql
-              )
-            )
+            AND $userOrGuestEventsSql
             AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
             AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
         )
@@ -1872,20 +1865,22 @@ class AnalyticsStore {
       '''),
       parameters: {'pid': projectId, 'uid': userId, ...tp},
     );
-    if (stats.isEmpty || stats.first[0] == 0) return null;
+    final idle = stats.first[0] == 0;
+    if (idle) {
+      final known = await conn.execute(
+        Sql.named('SELECT 1 FROM events WHERE project_id = @pid AND user_id = @uid LIMIT 1'),
+        parameters: {'pid': projectId, 'uid': userId},
+      );
+      if (known.isEmpty) return null;
+    }
 
     final guestOnly = await conn.execute(
       Sql.named('''
-        WITH user_installs AS (
-          SELECT DISTINCT install_id
-          FROM events
-          WHERE project_id = @pid AND user_id = @uid AND install_id IS NOT NULL AND user_id <> install_id
-        )
         SELECT COUNT(*)::int
         FROM events
         WHERE project_id = @pid
           AND $sqlHideSessionHeartbeat
-          AND install_id IN (SELECT install_id FROM user_installs)
+          AND user_id = ANY($userInstallsSql)
           AND $guestSql
           AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
           AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
@@ -1923,11 +1918,6 @@ class AnalyticsStore {
 
     final recent = await conn.execute(
       Sql.named('''
-        WITH user_installs AS (
-          SELECT DISTINCT install_id
-          FROM events
-          WHERE project_id = @pid AND user_id = @uid AND install_id IS NOT NULL AND user_id <> install_id
-        )
         SELECT id, type, occurred_at, message, release, platform, environment, app_version,
                COALESCE(route, payload->'screen'->>'currentRoute') AS route,
                COALESCE($_payload->'device'->>'deviceName', $_payload->'device'->>'model') AS device_name,
@@ -1940,13 +1930,7 @@ class AnalyticsStore {
         FROM events
         WHERE project_id = @pid
           AND $sqlHideSessionHeartbeat
-          AND (
-            user_id = @uid
-            OR (
-              install_id IN (SELECT install_id FROM user_installs)
-              AND $guestSql
-            )
-          )
+          AND $userOrGuestEventsSql
         ORDER BY occurred_at DESC LIMIT 20
       '''),
       parameters: {'pid': projectId, 'uid': userId},
@@ -1978,12 +1962,16 @@ class AnalyticsStore {
                 WHERE e2.project_id = @pid AND e2.user_id = @uid
                   AND e2.install_id IS NOT NULL AND e2.user_id <> e2.install_id
                 ORDER BY e2.occurred_at DESC LIMIT 1)
-        FROM events
+        FROM ${idle ? '''(
+          SELECT * FROM events
+          WHERE project_id = @pid AND $sqlHideSessionHeartbeat AND user_id = @uid
+          ORDER BY occurred_at DESC LIMIT 50
+        ) events''' : '''events
         WHERE project_id = @pid AND $sqlHideSessionHeartbeat AND user_id = @uid
           AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
-          AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
+          AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)'''}
       '''),
-      parameters: {'pid': projectId, 'uid': userId, ...tp},
+      parameters: {'pid': projectId, 'uid': userId, if (!idle) ...tp},
     );
 
     // Last version by time (not MAX text) — for support "does this user need an update?"
@@ -2081,8 +2069,8 @@ class AnalyticsStore {
       'eventCount': s[0],
       'errorCount': s[1],
       'crashCount': s[2],
-      'firstSeenAt': (s[3] as DateTime).toUtc().toIso8601String(),
-      'lastSeenAt': (s[4] as DateTime).toUtc().toIso8601String(),
+      'firstSeenAt': (s[3] as DateTime?)?.toUtc().toIso8601String(),
+      'lastSeenAt': (s[4] as DateTime?)?.toUtc().toIso8601String(),
       'sessionCount': sessions.first[0],
       'deviceCount': devices.length,
       'appVersions': versionHistory.map((r) {
@@ -2145,39 +2133,29 @@ class AnalyticsStore {
     final w = window ?? TimeWindow.lastDays(days.clamp(1, 90));
     final uid = userId.trim();
     if (uid.isEmpty) return const [];
-    final guestSql = guestUserSql();
     final rows = await conn.execute(
       Sql.named('''
-        WITH user_installs AS (
-          SELECT DISTINCT install_id
-          FROM events
-          WHERE project_id = @pid AND user_id = @uid AND install_id IS NOT NULL AND user_id <> install_id
-        )
-        SELECT COALESCE(
-                 NULLIF(TRIM($_payload->'screen'->>'currentRoute'), ''),
-                 NULLIF(TRIM(route), '')
-               ) AS screen,
+        SELECT screen,
                COUNT(*)::int,
                COUNT(*) FILTER (WHERE ${sqlIsErrorEvent()})::int,
                COUNT(*) FILTER (WHERE type = 'network')::int,
                MAX(occurred_at)
-        FROM events
-        WHERE project_id = @pid
-          AND $sqlHideSessionHeartbeat
-          AND (
-            user_id = @uid
-            OR (
-              install_id IN (SELECT install_id FROM user_installs)
-              AND $guestSql
-            )
-          )
-          AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
-          AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
-          AND COALESCE(
-                NULLIF(TRIM($_payload->'screen'->>'currentRoute'), ''),
-                NULLIF(TRIM(route), '')
-              ) IS NOT NULL
-        GROUP BY 1
+        FROM (
+          SELECT COALESCE(
+                   NULLIF(TRIM($_payload->'screen'->>'currentRoute'), ''),
+                   NULLIF(TRIM(route), '')
+                 ) AS screen,
+                 type, is_error, occurred_at
+          FROM events
+          WHERE project_id = @pid
+            AND $sqlHideSessionHeartbeat
+            AND $userOrGuestEventsSql
+            AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
+            AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
+          OFFSET 0
+        ) e
+        WHERE screen IS NOT NULL
+        GROUP BY screen
         ORDER BY MAX(occurred_at) DESC
         LIMIT 200
       '''),

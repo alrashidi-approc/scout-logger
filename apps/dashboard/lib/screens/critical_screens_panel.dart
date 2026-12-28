@@ -103,8 +103,6 @@ class _CriticalScreensPanelState extends State<CriticalScreensPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('The tool never decides this for you', style: TextStyle(color: AppTheme.muted)),
-        const SizedBox(height: 12),
         for (final s in widget.screens)
           if (s['aliasOf'] == null)
             CheckboxListTile(

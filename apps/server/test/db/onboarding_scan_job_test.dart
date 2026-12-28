@@ -91,7 +91,15 @@ Future<void> main() async {
             'errorType': 'receiveTimeout',
           },
         }),
-      event('s-to', 'session', 5, {'action': 'end'}),
+      event('s-to', 'session', 5, {
+        'action': 'end',
+        'screen': {'currentRoute': "Instance of 'MaterialPageRoute<dynamic>'"},
+        'screenTrail': [
+          {'route': '_DropdownRoute'},
+          {'route': '_wR<xha>'},
+          {'route': '/checkout'},
+        ],
+      }),
     ]);
     final before = await conn.execute(Sql.named('SELECT count(*)::int FROM events WHERE project_id = @pid'), parameters: {'pid': pid});
     final job = OnboardingScanJob(db, patternsEnabled: true, ignoreOffPeak: true);
@@ -115,5 +123,61 @@ Future<void> main() async {
     expect(text.toLowerCase().contains('timeout') || text.contains('empCardImageM') || text.contains('receive_timeout'), isTrue);
     final after = await conn.execute(Sql.named('SELECT count(*)::int FROM events WHERE project_id = @pid'), parameters: {'pid': pid});
     expect(after.first[0], before.first[0]);
+    final screens = await conn.execute(
+      Sql.named('SELECT canonical_key FROM project_screens WHERE project_id = @pid'),
+      parameters: {'pid': pid},
+    );
+    expect(screens.map((r) => r[0]), unorderedEquals(['/card', '/checkout']));
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  final peak = DateTime.utc(2026, 12, 20, 9);
+
+  Future<String> quickScan(OnboardingScanJob job, String pid, {required bool manual}) async {
+    final id = await job.enqueue(pid, manual: manual);
+    await (await db.connect()).execute(
+      Sql.named('''
+        UPDATE onboarding_scans
+        SET cursor = jsonb_build_object('phase', 'sessions', 'hour', @hour::text)
+        WHERE id = @id
+      '''),
+      parameters: {'id': id, 'hour': DateTime.now().toUtc().add(const Duration(hours: 1)).toIso8601String()},
+    );
+    return id;
+  }
+
+  Future<Object?> statusOf(String id) async => (await (await db.connect()).execute(
+        Sql.named('SELECT status FROM onboarding_scans WHERE id = @id'),
+        parameters: {'id': id},
+      ))
+          .first[0];
+
+  test('manual enqueue promotes an automatic scan and runs it outside off-peak', () async {
+    final pid = await project('scan_promote');
+    final job = OnboardingScanJob(db, patternsEnabled: true);
+    final id = await quickScan(job, pid, manual: false);
+    expect(await job.enqueue(pid, manual: true), id);
+    final stats = await (await db.connect()).execute(
+      Sql.named("SELECT stats->>'manual' FROM onboarding_scans WHERE id = @id"),
+      parameters: {'id': id},
+    );
+    expect(stats.first[0], 'true');
+    await job.pause(id);
+    expect(await job.enqueue(pid, manual: true), id);
+    expect(await statusOf(id), 'paused');
+    await job.resume(id);
+    await job.runDue(now: peak);
+    expect(await statusOf(id), 'done');
+  });
+
+  test('older automatic scan does not block a manual scan outside off-peak', () async {
+    final a = await project('scan_auto_a');
+    final b = await project('scan_manual_b');
+    final job = OnboardingScanJob(db, patternsEnabled: true);
+    final auto = await quickScan(job, a, manual: false);
+    final manual = await quickScan(job, b, manual: true);
+    await job.runDue(now: peak);
+    expect(await statusOf(auto), 'queued');
+    expect(await statusOf(manual), 'done');
+    await job.cancel(auto);
+  });
 }

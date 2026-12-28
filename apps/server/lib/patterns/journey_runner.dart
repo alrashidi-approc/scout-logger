@@ -127,9 +127,9 @@ class JourneyRunner {
 
   void _collectScreens(List<Map<String, dynamic>> events, Map<String, ({String display, int events})> screens) {
     void add(String? raw) {
-      if (raw == null || raw.trim().isEmpty) return;
+      if (raw == null || isUnnamedScreenRoute(raw)) return;
       final key = normalizeScreenKey(raw);
-      if (key.isEmpty) return;
+      if (isUnnamedScreenRoute(key)) return;
       final prev = screens[key];
       screens[key] = (display: raw.trim(), events: (prev?.events ?? 0) + 1);
     }
@@ -177,7 +177,7 @@ class JourneyRunner {
       if (trail is! List) continue;
       for (final raw in trail) {
         final key = normalizeScreenKey(raw.toString());
-        if (key.isEmpty) continue;
+        if (isUnnamedScreenRoute(raw.toString()) || isUnnamedScreenRoute(key)) continue;
         screens[key] = (display: raw.toString(), events: (screens[key]?.events ?? 0) + 1);
       }
     }

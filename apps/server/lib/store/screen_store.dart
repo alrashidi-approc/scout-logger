@@ -29,6 +29,7 @@ class ScreenStore {
     );
     final screens = [
       for (final r in rows)
+        if (!_unnamed('${r[0]}') && !_unnamed('${r[1] ?? ''}'))
         {
           'canonicalKey': r[0],
           'displayName': _display(r[1]?.toString() ?? ''),
@@ -99,12 +100,13 @@ class ScreenStore {
     final patterns = settings['patterns'] is Map ? Map<String, dynamic>.from(settings['patterns'] as Map) : <String, dynamic>{};
     final raw = patterns['criticalScreens'];
     if (raw is! List) return const [];
-    return [for (final s in raw) normalizeScreenKey(s.toString())];
+    return [for (final s in raw) if (!_unnamed(s.toString())) normalizeScreenKey(s.toString())];
   }
 
   Future<List<String>> setCriticalScreens(String projectId, List<String> keys) async {
     final normalized = [for (final k in keys) normalizeScreenKey(k)];
     if (normalized.any((k) => k.isEmpty)) throw ArgumentError('critical screen keys must be catalog entries');
+    if (keys.any(_unnamed)) throw ArgumentError('unnamed routes cannot be critical screens');
     final conn = await db.connect();
     if (normalized.isNotEmpty) {
       final found = await conn.execute(
@@ -133,6 +135,8 @@ class ScreenStore {
     );
     return normalized;
   }
+
+  bool _unnamed(String raw) => isUnnamedScreenRoute(raw) || isUnnamedScreenRoute(normalizeScreenKey(raw));
 
   String _display(String raw) {
     final clipped = raw.length > 120 ? raw.substring(0, 120) : raw;

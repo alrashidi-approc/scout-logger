@@ -560,6 +560,19 @@ String sqlFullPayload({String alias = '', bool details = true}) {
   return 'COALESCE((SELECT payload FROM event_details WHERE event_id = $id AND received_at = $recv), $col)';
 }
 
+/// Drops breadcrumbs that friction and journey detection never read.
+/// Every event repeats the session's breadcrumb buffer, so loading it whole
+/// for long sessions can exhaust server memory.
+String sqlDetectorPayload(String p) => '''
+CASE WHEN jsonb_typeof($p->'breadcrumbs') = 'array' THEN
+  jsonb_set($p, '{breadcrumbs}', COALESCE((
+    SELECT jsonb_agg(c ORDER BY n)
+    FROM jsonb_array_elements($p->'breadcrumbs') WITH ORDINALITY AS b(c, n)
+    WHERE c->>'type' IN ('lifecycle', 'action')
+       OR lower(COALESCE(c->>'message', c->>'name', '')) ~ 'went offline|back online'
+  ), '[]'::jsonb))
+ELSE $p END''';
+
 String sqlFullEnrichment({String alias = '', bool details = true}) {
   final col = alias.isEmpty ? 'enrichment' : '$alias.enrichment';
   if (!details) return col;

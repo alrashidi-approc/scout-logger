@@ -25,9 +25,10 @@ Future<ScanChunk> readEventChunk({
   required DateTime from,
   required DateTime to,
   bool payloadSplit = true,
+  bool screensOnly = false,
 }) async {
   try {
-    final events = await db.timed('5s', (session) => _load(session, projectId, from, to, payloadSplit));
+    final events = await db.timed('5s', (session) => _load(session, projectId, from, to, payloadSplit, screensOnly));
     return ScanChunk(from: from, to: to, events: events, skipped: false);
   } on PeriodTimeoutException {
     if (to.difference(from) > const Duration(minutes: 15)) {
@@ -42,6 +43,7 @@ Future<ScanChunk> readEventChunk({
           from: cursor,
           to: end,
           payloadSplit: payloadSplit,
+          screensOnly: screensOnly,
         );
         if (part.skipped) {
           return ScanChunk(from: from, to: to, events: const [], skipped: true, split: true);
@@ -61,13 +63,17 @@ Future<List<Map<String, dynamic>>> _load(
   DateTime from,
   DateTime to,
   bool payloadSplit,
+  bool screensOnly,
 ) async {
-  final payload = sqlFullPayload(details: payloadSplit);
+  final payload = screensOnly
+      ? "jsonb_strip_nulls(jsonb_build_object('screen', d.p->'screen', 'screenTrail', d.p->'screenTrail'))"
+      : sqlDetectorPayload('d.p');
   final rows = await session.execute(
     Sql.named('''
       SELECT id, type, occurred_at, received_at, session_id, release, platform, country,
              status_code, route, failure_kind, is_error, issue_id, $payload
       FROM events
+      CROSS JOIN LATERAL (SELECT ${sqlFullPayload(details: payloadSplit)} AS p OFFSET 0) d
       WHERE project_id = @pid
         AND occurred_at >= @from AND occurred_at < @to
         AND $sqlHideSessionHeartbeat

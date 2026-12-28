@@ -95,7 +95,20 @@ class OnboardingScanJob {
       '''),
       parameters: {'pid': projectId},
     );
-    if (active.isNotEmpty) return active.first[0] as String;
+    if (active.isNotEmpty) {
+      final id = active.first[0] as String;
+      if (manual) {
+        await conn.execute(
+          Sql.named('''
+            UPDATE onboarding_scans
+            SET stats = COALESCE(stats, '{}'::jsonb) || '{"manual": true}'::jsonb, updated_at = now()
+            WHERE id = @id
+          '''),
+          parameters: {'id': id},
+        );
+      }
+      return id;
+    }
     final id = newId();
     final to = DateTime.now().toUtc();
     final from = to.subtract(const Duration(days: 30));
@@ -123,7 +136,8 @@ class OnboardingScanJob {
     final conn = await db.connect();
     final rows = await conn.execute(
       Sql.named('''
-        SELECT id, status, progress, cursor, error
+        SELECT id, status, progress, cursor, error,
+               EXISTS (SELECT 1 FROM onboarding_reports r WHERE r.project_id = @pid)
         FROM onboarding_scans
         WHERE project_id = @pid
         ORDER BY created_at DESC
@@ -138,6 +152,7 @@ class OnboardingScanJob {
       'progress': rows.first[2],
       'cursor': _map(rows.first[3]),
       'error': rows.first[4] == null ? null : redactText('${rows.first[4]}'),
+      'hasReport': rows.first[5] == true,
     };
   }
 
@@ -220,19 +235,19 @@ class OnboardingScanJob {
       SELECT id, project_id, status, window_from, window_to, cursor, stats
       FROM onboarding_scans
       WHERE status IN ('queued', 'running')
-      ORDER BY created_at
-      LIMIT 1
+      ORDER BY (status = 'running') DESC, created_at
     ''');
-    if (rows.isEmpty) return;
-    final stats = _map(rows.first[6]);
-    final manual = stats['manual'] == true;
-    if (!ignoreOffPeak && !manual && !_inOffPeak(at)) return;
+    final allowAuto = ignoreOffPeak || _inOffPeak(at);
+    final row = rows
+        .where((r) => r[2] == 'running' || allowAuto || _map(r[6])['manual'] == true)
+        .firstOrNull;
+    if (row == null) return;
     await _runScan(
-      id: rows.first[0] as String,
-      projectId: rows.first[1] as String,
-      from: (rows.first[3] as DateTime).toUtc(),
-      to: (rows.first[4] as DateTime).toUtc(),
-      cursor: _map(rows.first[5]),
+      id: row[0] as String,
+      projectId: row[1] as String,
+      from: (row[3] as DateTime).toUtc(),
+      to: (row[4] as DateTime).toUtc(),
+      cursor: _map(row[5]),
     );
   }
 
@@ -627,6 +642,7 @@ class OnboardingScanJob {
         from: hour,
         to: end.isBefore(to) ? end : to,
         payloadSplit: payloadSplit,
+        screensOnly: true,
       );
       final screens = <String, String>{};
       for (final e in chunk.events) {
@@ -647,7 +663,7 @@ class OnboardingScanJob {
         }
       }
       for (final e in screens.entries) {
-        if (e.key.isEmpty) continue;
+        if (isUnnamedScreenRoute(e.value) || isUnnamedScreenRoute(e.key)) continue;
         final display = e.value.length > 120 ? e.value.substring(0, 120) : e.value;
         await conn.execute(
           Sql.named('''
@@ -977,5 +993,14 @@ class OnboardingScanJob {
     return t.contains('stuck') || t.contains('loading') || t.contains('timeout');
   }
 
-  Map<String, dynamic> _map(Object? raw) => raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+  Map<String, dynamic> _map(Object? raw) {
+    if (raw is String) {
+      try {
+        raw = jsonDecode(raw);
+      } on FormatException {
+        return {};
+      }
+    }
+    return raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+  }
 }

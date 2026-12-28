@@ -117,6 +117,8 @@ class FrictionSignal {
       };
 }
 
+final _genericTypeRoute = RegExp(r'^_?[A-Za-z0-9_$]+<.+>$');
+
 /// True for Flutter unnamed / system / obfuscated routes that are not screens.
 bool isUnnamedScreenRoute(String raw) {
   final s = raw.trim();
@@ -138,6 +140,7 @@ bool isUnnamedScreenRoute(String raw) {
   ];
   if (markers.any(lower.contains)) return true;
   if (!s.startsWith('/')) {
+    if (_genericTypeRoute.hasMatch(s)) return true;
     final head = s.split('<').first;
     if (head.length <= 4) return true;
   }

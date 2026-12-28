@@ -130,4 +130,28 @@ Future<void> main() async {
     expect(byRoute['/home']?['errorCount'], 1);
     expect(byRoute['/home']?['requestCount'], 1);
   });
+
+  test('getUser merges guest events and keeps the profile for an empty window', () async {
+    final user = await analytics.getUser(pid, 'alice', window: window);
+    expect(user?['eventCount'], 4);
+    expect(user?['guestEventCount'], 1);
+
+    final idle = await analytics.getUser(
+      pid,
+      'alice',
+      window: TimeWindow(since: now.add(const Duration(days: 1)).toIso8601String()),
+    );
+    expect(idle?['eventCount'], 0);
+    expect(idle?['firstSeenAt'], isNull);
+    expect(idle?['installId'], 'install-alice');
+    expect(idle?['platform'], 'ios');
+
+    expect(await analytics.getUser(pid, 'nobody', window: window), isNull);
+  });
+
+  test('listEvents userId includes merged guest events', () async {
+    final page = await store.listEvents(pid, userId: 'alice', window: window);
+    final users = {for (final e in page['events'] as List) (e as Map)['userId']};
+    expect(users, {'alice', 'install-alice'});
+  });
 }

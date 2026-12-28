@@ -101,8 +101,19 @@ void main() {
     expect(isUnnamedScreenRoute('Hya'), isTrue);
     expect(isUnnamedScreenRoute('_FR<Hha>'), isTrue);
     expect(isUnnamedScreenRoute(''), isTrue);
+    for (final route in [
+      "Instance of 'DialogRoute<dynamic>'",
+      'ModalBottomSheetRoute<String>',
+      'Aya<ka>',
+      'Zqa<void>',
+      '_wR<xha>',
+      'Abcde<void>',
+    ]) {
+      expect(isUnnamedScreenRoute(route), isTrue, reason: route);
+    }
     expect(isUnnamedScreenRoute('/eProccess_services'), isFalse);
     expect(isUnnamedScreenRoute('/home_screen'), isFalse);
+    expect(isUnnamedScreenRoute('/splash'), isFalse);
   });
 
   test('frictionBaselineRoute strips rollup host prefixes', () {

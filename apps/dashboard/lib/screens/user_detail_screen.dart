@@ -174,7 +174,7 @@ class _UserDetailScreenState extends State<UserDetailScreen> {
     });
     try {
       final results = await Future.wait([
-        _api.fetchUser(widget.projectId, widget.userId, period: const PeriodFilter.days(90)),
+        _api.fetchUser(widget.projectId, widget.userId, period: _period),
         _api.fetchSessionsPage(widget.projectId, period: _period, limit: _pageSize, userId: widget.userId),
         _api.fetchEvents(
           widget.projectId,

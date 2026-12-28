@@ -89,6 +89,8 @@ Future<void> main() async {
         }),
       },
     );
+    final withReport = await api(on, 'GET', '/api/projects/$pid/onboarding/scan');
+    expect((jsonDecode(await withReport.readAsString()) as Map)['hasReport'], isTrue);
     final report = await api(on, 'GET', '/api/projects/$pid/onboarding/report');
     expect(report.statusCode, 200);
     final reportRaw = await report.readAsString();
