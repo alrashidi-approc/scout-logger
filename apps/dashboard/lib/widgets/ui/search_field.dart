@@ -10,10 +10,14 @@ class ScoutSearchField extends StatefulWidget {
     required this.onSubmitted,
     this.initialValue,
     this.width,
+    this.onChanged,
+    this.controller,
   });
 
   final String hint;
   final ValueChanged<String> onSubmitted;
+  final ValueChanged<String>? onChanged;
+  final TextEditingController? controller;
   final String? initialValue;
   final double? width;
 
@@ -27,12 +31,12 @@ class _ScoutSearchFieldState extends State<ScoutSearchField> {
   @override
   void initState() {
     super.initState();
-    _controller = TextEditingController(text: widget.initialValue);
+    _controller = widget.controller ?? TextEditingController(text: widget.initialValue);
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    if (widget.controller == null) _controller.dispose();
     super.dispose();
   }
 
@@ -55,6 +59,7 @@ class _ScoutSearchFieldState extends State<ScoutSearchField> {
             child: TextField(
               controller: _controller,
               onSubmitted: widget.onSubmitted,
+              onChanged: widget.onChanged,
               style: ScoutType.body(color: t.ink),
               decoration: InputDecoration(
                 isDense: true,

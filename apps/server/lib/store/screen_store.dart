@@ -52,6 +52,36 @@ class ScreenStore {
     };
   }
 
+  /// Catalog labels for the Session Timeline; empty on schemas without the catalog.
+  Future<List<Map<String, dynamic>>> labels(String projectId) async {
+    final conn = await db.connect();
+    try {
+      final rows = await conn.execute(
+        Sql.named('''
+          SELECT canonical_key, display_name, alias_of, alias_confirmed
+          FROM project_screens
+          WHERE project_id = @pid
+          ORDER BY sessions DESC, last_seen DESC
+          LIMIT 500
+        '''),
+        parameters: {'pid': projectId},
+      );
+      return [
+        for (final r in rows)
+          if (!_unnamed('${r[0]}'))
+            {
+              'canonicalKey': r[0],
+              'displayName': _display(r[1]?.toString() ?? ''),
+              'aliasOf': r[2],
+              'aliasConfirmed': r[3] == true,
+            },
+      ];
+    } on ServerException catch (e) {
+      if (e.code == '42P01' || e.code == '42703') return [];
+      rethrow;
+    }
+  }
+
   Future<void> merge(String projectId, {required String keep, required String alias}) async {
     final keepKey = normalizeScreenKey(keep);
     final aliasKey = normalizeScreenKey(alias);

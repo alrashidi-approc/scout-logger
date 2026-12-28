@@ -1264,7 +1264,8 @@ Handler apiRoutes(
       final guard = await _projectGuard(request, id, authStore);
       if (guard != null) return guard;
       await store.closeStaleSessions(projectId: id);
-      final events = await store.listSessionEvents(id, sessionId);
+      final detail = await store.sessionTimelineEvents(id, sessionId);
+      final events = detail.events;
       var timeline = await analytics.sessionTimeline(id, sessionId);
       if (timeline == null && events.isEmpty) return jsonErr('Session not found', status: 404);
       timeline ??= {
@@ -1278,6 +1279,10 @@ Handler apiRoutes(
       };
       timeline['events'] = events;
       timeline['eventCount'] = events.length;
+      timeline['eventsTruncated'] = detail.truncated;
+      timeline['screenTrail'] = detail.screenTrail;
+      timeline['screens'] = await screenStore.labels(id);
+      timeline['timelineConfig'] = detail.timelineConfig;
       return Response.ok(jsonEncode({'ok': true, 'session': timeline}), headers: {'Content-Type': 'application/json'});
     });
   });

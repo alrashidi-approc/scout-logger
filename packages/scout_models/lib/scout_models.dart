@@ -11,6 +11,7 @@ export 'src/expected_network.dart';
 export 'src/route.dart';
 export 'src/screen_key.dart';
 export 'src/session_inference.dart';
+export 'src/session_timeline_groups.dart';
 export 'src/pattern.dart';
 export 'src/semantic_role.dart';
 export 'src/shared_shape.dart';

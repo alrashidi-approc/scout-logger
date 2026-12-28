@@ -3219,28 +3219,223 @@ class ScoutStore {
     String sessionId, {
     int limit = 200,
   }) async {
-    if (sessionId.isEmpty) return [];
+    return (await sessionTimelineEvents(projectId, sessionId, limit: limit))
+        .events;
+  }
+
+  /// Enriched session events plus the navigation trail and project settings
+  /// the grouped Session Timeline needs.
+  Future<
+      ({
+        List<Map<String, dynamic>> events,
+        bool truncated,
+        List<Map<String, dynamic>> screenTrail,
+        Map<String, dynamic> timelineConfig,
+      })> sessionTimelineEvents(
+    String projectId,
+    String sessionId, {
+    int limit = 200,
+  }) async {
     final conn = await db.connect();
+    final settingsRow = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    final settings = _asMap(settingsRow.firstOrNull?[0]);
+    final sdk = ProjectRemoteConfig.fromSettings(settings).sdk.resolved();
+    final sdkJson = sdk.toJson();
+    final timelineConfig = <String, dynamic>{
+      'expectedNetworkResponses': sdkJson['expectedNetworkResponses'] ?? [],
+      'networkFaultByStatusCode': sdkJson['networkFaultByStatusCode'] ?? {},
+      'networkIgnoreStatusCodes': sdkJson['networkIgnoreStatusCodes'] ?? [],
+      'networkSlowThresholdMs': sdk.networkSlowThresholdMs ?? 3000,
+      'ignoredEndpoints': _frictionFromSettings(settings)['ignoredEndpoints'],
+    };
+    if (sessionId.isEmpty) {
+      return (
+        events: <Map<String, dynamic>>[],
+        truncated: false,
+        screenTrail: <Map<String, dynamic>>[],
+        timelineConfig: timelineConfig,
+      );
+    }
+
+    final lim = limit.clamp(1, 500);
+    String steps(String key, [String where = '']) => '''
+      (SELECT jsonb_agg(DISTINCT jsonb_build_object(
+          'route', t->>'route',
+          'screenName', COALESCE(t->>'screenName', t->'data'->>'screenName'),
+          'navigationType', COALESCE(t->>'navigationType', t->>'navType', t->'data'->>'navigationType'),
+          'at', COALESCE(t->>'at', t->>'timestamp')))
+       FROM s,
+       jsonb_array_elements(CASE WHEN jsonb_typeof(s.p->'$key') = 'array' THEN s.p->'$key' ELSE '[]'::jsonb END) t
+       WHERE s.n <= @lim AND jsonb_typeof(t) = 'object' $where)''';
+
     final rows = await conn.execute(
       Sql.named('''
-        SELECT id, type, occurred_at, message, country,
-               COALESCE(level, ${_payload()}->>'level') AS level,
-               COALESCE(route, ${_payload()}->'screen'->>'currentRoute') AS route,
-               ${_payload()}->'network'->>'url' AS network_url,
-               COALESCE(status_code::text, ${_payload()}->'network'->>'statusCode') AS status_code,
-               COALESCE(category, ${_payload()}->>'category') AS category
-        FROM events
-        WHERE project_id = @pid AND session_id = @sid AND $sqlHideSessionHeartbeat
-        ORDER BY occurred_at ASC
-        LIMIT @lim
+        WITH s AS MATERIALIZED (
+          SELECT e.*, d.p, row_number() OVER (ORDER BY e.occurred_at ASC) AS n
+          FROM (
+            SELECT id, type, occurred_at, message, country, level, route,
+                   status_code, category, content_type, issue_id, payload, received_at
+            FROM events
+            WHERE project_id = @pid AND session_id = @sid AND $sqlHideSessionHeartbeat
+            ORDER BY occurred_at ASC
+            LIMIT @lim::int + 1
+          ) e
+          CROSS JOIN LATERAL (SELECT ${_payload('e')} AS p OFFSET 0) d
+        )
+        SELECT s.id, s.type, s.occurred_at, s.message, s.country,
+               COALESCE(s.level, s.p->>'level') AS level,
+               COALESCE(s.route, s.p->'screen'->>'currentRoute') AS route,
+               COALESCE(s.p->'network'->>'url', s.p->'network'->>'path') AS network_url,
+               COALESCE(s.status_code::text, s.p->'network'->>'statusCode') AS status_code,
+               COALESCE(s.category, s.p->>'category') AS category,
+               s.content_type,
+               jsonb_build_object(
+                 'network', CASE WHEN jsonb_typeof(s.p->'network') = 'object' THEN jsonb_build_object(
+                   'method', s.p->'network'->'method',
+                   'durationMs', s.p->'network'->'durationMs',
+                   'contentType', s.p->'network'->'contentType',
+                   'content-type', s.p->'network'->'content-type',
+                   'error', s.p->'network'->'error',
+                   'errorType', s.p->'network'->'errorType',
+                   'hasResponse', s.p->'network'->'hasResponse',
+                   'failure', s.p->'network'->'failure',
+                   'readable', jsonb_build_object('failureKind', s.p->'network'->'readable'->'failureKind'),
+                   'traceId', s.p->'network'->'traceId',
+                   'deviceOnline', s.p->'network'->'deviceOnline',
+                   'headerType', (
+                     SELECT h.value FROM jsonb_each_text(
+                       CASE WHEN jsonb_typeof(s.p->'network'->'response'->'headers') = 'object'
+                            THEN s.p->'network'->'response'->'headers' ELSE '{}'::jsonb END) h
+                     WHERE lower(h.key) = 'content-type' LIMIT 1)
+                 ) END,
+                 'screen', s.p->'screen',
+                 'action', CASE WHEN jsonb_typeof(s.p->'action') = 'object'
+                                THEN jsonb_build_object('name', s.p->'action'->'name')
+                                ELSE s.p->'action' END,
+                 'traceId', s.p->'traceId',
+                 'deviceOnline', s.p->'device'->'isOnline'
+               ) AS extra,
+               i.status, i.title, s.p->'network'->>'url' IS NULL,
+               CASE WHEN s.n = 1 THEN ${steps('screenTrail')} END AS trail,
+               CASE WHEN s.n = 1 THEN ${steps('breadcrumbs', "AND t->>'type' = 'navigation'")} END AS crumbs
+        FROM s
+        LEFT JOIN issues i ON i.id = s.issue_id AND i.project_id = @pid
+        ORDER BY s.n
       '''),
-      parameters: {
-        'pid': projectId,
-        'sid': sessionId,
-        'lim': limit.clamp(1, 500)
-      },
+      parameters: {'pid': projectId, 'sid': sessionId, 'lim': lim},
     );
-    return rows.map((r) => _compactEventRow(r)).toList();
+
+    final rules = IssueRules.fromSettings(settings);
+    final keys = mergeExtraKeys(settings: settings);
+    String? text(Object? v) {
+      if (v == null || v is Map || v is List) return null;
+      final s = v.toString().trim();
+      return s.isEmpty ? null : redactText(s, extraKeys: keys);
+    }
+
+    bool? flag(Object? v) => switch (v) {
+          bool b => b,
+          'true' => true,
+          'false' => false,
+          _ => null,
+        };
+
+    final events = <Map<String, dynamic>>[];
+    for (final r in rows.take(lim)) {
+      final event = _compactEventRow(r);
+      if (r[14] == true && event['networkUrl'] is String) {
+        event['networkUrl'] =
+            redactUrl(event['networkUrl'] as String, extraKeys: keys);
+      }
+      final extra = _asMap(_jsonField(r[11]));
+      final network = _asMap(extra['network']);
+      final screen = _asMap(extra['screen']);
+      final action = extra['action'];
+      final http = r[1] == 'network' || event['networkUrl'] != null;
+      final rawDuration = network['durationMs'];
+      final duration = rawDuration is num
+          ? rawDuration
+          : num.tryParse('${rawDuration ?? ''}'.trim());
+      final error = network['error'] is Map
+          ? text(_asMap(network['error'])['message'])
+          : text(network['error']);
+      final online = flag(network['deviceOnline']) ?? flag(extra['deviceOnline']);
+      final ignored = r[12] == 'ignored' ||
+          (rules.ignoresAnything &&
+              rules.ignoreReason(
+                    texts: [r[13]?.toString(), r[3]?.toString(), error],
+                    culprit: r[1] == 'network' ? r[6]?.toString() : null,
+                  ) !=
+                  null);
+      final screenName = text(screen['screenName']);
+      events.add({
+        ...event,
+        'method': text(network['method']),
+        'durationMs': duration != null && duration.isFinite && duration.abs() < 1e12
+            ? duration.round()
+            : null,
+        'contentType': text(r[10]) ??
+            text(network['contentType']) ??
+            text(network['content-type']) ??
+            text(network['headerType']),
+        'error': error,
+        'errorType': text(network['errorType']),
+        'hasResponse': flag(network['hasResponse']),
+        'failureKind': http
+            ? text(inferNetworkFailureKind({
+                ...network,
+                'statusCode': event['statusCode'],
+                'hasResponse': flag(network['hasResponse']),
+              }))
+            : null,
+        'traceId': text(network['traceId']) ?? text(extra['traceId']),
+        if (online != null) 'deviceOnline': online,
+        'screenRoute': text(screen['currentRoute']) ?? screenName,
+        'screenName': screenName,
+        'actionName': action is Map ? text(action['name']) : null,
+        'sessionAction': action is String ? text(action) : null,
+        if (ignored) 'ignoredByProject': true,
+      });
+    }
+
+    var trail = rows.isEmpty ? null : _jsonField(rows.first[15]);
+    if (trail is! List || trail.isEmpty) {
+      trail = rows.isEmpty ? null : _jsonField(rows.first[16]);
+    }
+    final seen = <String>{};
+    final screenTrail = <({DateTime at, Map<String, dynamic> step})>[];
+    if (trail is List) {
+      for (final raw in trail) {
+        final t = _asMap(raw);
+        final at = DateTime.tryParse('${t['at'] ?? ''}')?.toUtc();
+        final route = text(t['route']);
+        final screenName = text(t['screenName']);
+        if (at == null || (route == null && screenName == null)) continue;
+        final nav = text(t['navigationType']);
+        final iso = at.toIso8601String();
+        if (!seen.add('${route ?? screenName}|$iso|$nav')) continue;
+        screenTrail.add((
+          at: at,
+          step: {
+            'route': route,
+            'screenName': screenName,
+            'navigationType': nav,
+            'at': iso,
+          },
+        ));
+      }
+    }
+    screenTrail.sort((a, b) => a.at.compareTo(b.at));
+
+    return (
+      events: events,
+      truncated: rows.length > lim,
+      screenTrail: [for (final t in screenTrail) t.step],
+      timelineConfig: timelineConfig,
+    );
   }
 
   Future<Map<String, dynamic>> sdkHealth(String projectId,

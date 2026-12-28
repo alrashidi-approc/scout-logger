@@ -7,7 +7,7 @@ import '../services/dashboard_log_service.dart';
 import '../services/api_client.dart';
 import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
-import '../widgets/event_detail_widgets.dart';
+import '../widgets/grouped_session_timeline.dart';
 import '../utils/friction_view.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
@@ -189,36 +189,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
               ),
             ),
           ],
-          if (events.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Text('All events in session', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                  const SizedBox(height: 8),
-                  const Text('Errors, network, logs, and sessions in chronological order.', style: TextStyle(color: AppTheme.muted, fontSize: 13)),
-                  const SizedBox(height: 12),
-                  SessionTimeline(
-                    events: events,
-                    onEventTap: (e) => context.push('/p/$pid/events/${e['id']}'),
-                  ),
-                ]),
-              ),
-            ),
-          ],
           const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Breadcrumb timeline', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                const SizedBox(height: 8),
-                const Text('Navigation, actions, network, and errors during this visit.', style: TextStyle(color: AppTheme.muted, fontSize: 13)),
-                const SizedBox(height: 16),
-                BreadcrumbTrail(items: timeline),
-              ]),
-            ),
+          GroupedSessionTimeline(
+            session: s,
+            onEventTap: (e) => context.push('/p/$pid/events/${e['id']}'),
           ),
         ],
       ),
