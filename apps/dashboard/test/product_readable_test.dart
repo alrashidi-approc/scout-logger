@@ -49,6 +49,23 @@ void main() {
       expect(chips.map((c) => c['label']), containsAll(['Failure Layer', 'Step', 'Outcome', 'Security VPN']));
     });
 
+    test('keeps blocked and device UUIDs exact and ahead of readable', () {
+      const blocked = '4F17D4A0-F8C8-459D-B49B-8AA8375C11FD';
+      const device = '94D9E8EB-F603-44CC-8033-1391C9DAFF07';
+      final r = productReadableFrom({
+        'event': 'device_guard_block',
+        'readable': 'CASE: $blocked\nDEVICE: $device',
+        'blockedId': blocked,
+        'deviceId': device,
+      });
+      expect(r['lines'], [
+        'Blocked ID: $blocked',
+        'Device ID: $device',
+        'Event: Device Guard Block',
+        'Readable: CASE: $blocked\nDEVICE: $device',
+      ]);
+    });
+
     test('error_message wins title over layer/outcome', () {
       final r = productReadableFrom({
         'error_code': 'OCR_001',

@@ -3,10 +3,20 @@ Map<String, dynamic> productReadableFrom(Map<String, dynamic> fields) {
   if (fields.isEmpty) return const {};
 
   final lines = <String>[];
-  for (final e in fields.entries) {
-    if (e.value is Map || e.value is List) continue;
-    final line = productHumanLine(e.key, e.value);
+  // Keep support ids first and exact so they can be copied into the allow list.
+  const lead = ['blockedId', 'deviceId'];
+  void addLine(String key, dynamic value) {
+    if (value is Map || value is List) return;
+    final line = productHumanLine(key, value);
     if (line != null) lines.add(line);
+  }
+
+  for (final key in lead) {
+    if (fields.containsKey(key)) addLine(key, fields[key]);
+  }
+  for (final e in fields.entries) {
+    if (lead.contains(e.key)) continue;
+    addLine(e.key, e.value);
   }
   if (lines.isEmpty) return const {};
 
@@ -72,13 +82,18 @@ String prettyProductScalar(dynamic v) {
   if (v is bool) return v ? 'enabled' : 'disabled';
   final s = v.toString().trim();
   if (s.startsWith('/') || s.contains('://') || s.contains('@')) return s;
-  // Keep machine codes (OCR_001, HTTP_422) intact for triage copy/paste.
+  // Keep machine codes (OCR_001, HTTP_422) and UUIDs intact for triage copy/paste.
   if (RegExp(r'^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$').hasMatch(s) &&
       RegExp(r'\d').hasMatch(s)) {
     return s;
   }
+  if (_uuid.hasMatch(s)) return s;
   return _prettyScalar(v);
 }
+
+final _uuid = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
 
 String _title(Map<String, dynamic> fields, List<String> lines) {
   String? pick(String k) {
@@ -123,6 +138,7 @@ String _prettyScalar(dynamic v) {
   if (v is bool) return v ? 'enabled' : 'disabled';
   final s = v.toString().trim();
   if (s.contains(' ')) return s;
+  if (_uuid.hasMatch(s)) return s;
   if (s.contains('_') || s.contains('-')) {
     return s.split(RegExp(r'[_\-]+')).where((p) => p.isNotEmpty).map(_aliasOrTitle).join(' ');
   }
