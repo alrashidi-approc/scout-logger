@@ -55,16 +55,19 @@ Response jsonErr(String message, {int status = 400}) => Response(
 const maxBodyBytes = 10 * 1024 * 1024;
 
 class BodyTooLargeException implements Exception {
+  BodyTooLargeException([this.limit = maxBodyBytes]);
+  final int limit;
+
   @override
-  String toString() => 'Request body exceeds $maxBodyBytes bytes';
+  String toString() => 'Request body exceeds $limit bytes';
 }
 
-/// Throws [BodyTooLargeException] past [maxBodyBytes] without buffering the rest of the stream.
-Future<String> readBody(Request request) async {
-  if ((request.contentLength ?? 0) > maxBodyBytes) throw BodyTooLargeException();
+/// Throws [BodyTooLargeException] past [maxBytes] without buffering the rest of the stream.
+Future<String> readBody(Request request, {int maxBytes = maxBodyBytes}) async {
+  if ((request.contentLength ?? 0) > maxBytes) throw BodyTooLargeException(maxBytes);
   final bytes = BytesBuilder(copy: false);
   await for (final chunk in request.read()) {
-    if (bytes.length + chunk.length > maxBodyBytes) throw BodyTooLargeException();
+    if (bytes.length + chunk.length > maxBytes) throw BodyTooLargeException(maxBytes);
     bytes.add(chunk);
   }
   return utf8.decode(bytes.takeBytes());

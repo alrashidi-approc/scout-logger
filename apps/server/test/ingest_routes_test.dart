@@ -4,6 +4,7 @@ import 'package:scout_models/scout_models.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 
+import 'package:scout_server/middleware/http_utils.dart';
 import 'package:scout_server/middleware/rate_limit.dart';
 import 'package:scout_server/routes/ingest_routes.dart';
 import 'package:scout_server/services/geo_enricher.dart';
@@ -59,9 +60,45 @@ void main() {
 
   test('returns 413 for oversized body', () async {
     final store = _FakeStore();
-    final res = await ingestRoutes(store, GeoEnricher(enabled: false))(post('x' * (10 * 1024 * 1024 + 1)));
+    final res = await ingestRoutes(store, GeoEnricher(enabled: false))(Request(
+      'POST',
+      Uri.parse('http://localhost/v1/events/batch'),
+      headers: {'authorization': 'Bearer sk_live_test', 'content-length': '${maxIngestBodyBytes + 1}'},
+      body: const Stream<List<int>>.empty(),
+    ));
     expect(res.statusCode, 413);
+    expect(await res.readAsString(), contains('$maxIngestBodyBytes'));
     expect(store.ingested, isNull);
+  });
+
+  test('accepts large batches one at a time and clips their breadcrumbs', () async {
+    final store = _FakeStore();
+    final handler = ingestRoutes(store, GeoEnricher(enabled: false));
+    final crumb = 'c' * 1000;
+    final body = jsonEncode({
+      'events': [
+        {
+          'type': 'log',
+          'payload': {
+            'message': 'm' * (maxBodyBytes + 1),
+            'breadcrumbs': [
+              {'type': 'log', 'message': crumb, 'name': crumb, 'label': crumb},
+            ],
+          },
+        },
+      ],
+    });
+    final first = handler(post(body));
+    final second = await handler(post(body));
+    expect(second.statusCode, 503);
+    expect((await first).statusCode, 202);
+    final payload = store.ingested?.single.payload ?? const {};
+    expect(payload['message'], hasLength(maxBodyBytes + 1));
+    final stored = (payload['breadcrumbs'] as List).single as Map;
+    for (final k in ['message', 'name', 'label']) {
+      expect(stored[k], hasLength(256));
+    }
+    expect((await handler(post(body))).statusCode, 202);
   });
 
   test('per-install soft limit returns 429 with Retry-After', () async {

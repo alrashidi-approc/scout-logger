@@ -14,12 +14,18 @@ import '../util/ingest_envelope.dart';
 
 const maxBatchEvents = 1000;
 
+/// Shipped SDKs resend their whole queue (up to 200 events) and retry 413s forever.
+const maxIngestBodyBytes = 50 * 1024 * 1024;
+const _largeBatchCrumbChars = 256;
+
 Handler ingestRoutes(
   ScoutStore store,
   GeoEnricher geo, {
   RateLimiter? installLimiter,
   IngestCrypto? crypto,
 }) {
+  // Large batches are memory-heavy to decode and decrypt, so handle one at a time.
+  var largeInFlight = false;
   return (Request request) async {
     if (request.method != 'POST') return jsonErr('Method not allowed', status: 405);
 
@@ -30,8 +36,18 @@ Handler ingestRoutes(
     if (project == null) return jsonErr('Invalid ingest key', status: 401);
     final projectId = project['projectId'] as String;
 
+    final length = request.contentLength ?? 0;
+    var large = length > maxBodyBytes && length <= maxIngestBodyBytes;
+    if (large) {
+      if (largeInFlight) return jsonErr('ingest busy', status: 503);
+      largeInFlight = true;
+    }
     try {
-      final raw = await readBody(request);
+      final raw = await readBody(request, maxBytes: maxIngestBodyBytes);
+      if (!large && raw.length > maxBodyBytes) {
+        if (largeInFlight) return jsonErr('ingest busy', status: 503);
+        large = largeInFlight = true;
+      }
       var decoded = jsonDecode(raw);
       var encrypted = false;
       if (looksLikeIngestEnvelope(decoded)) {
@@ -52,6 +68,20 @@ Handler ingestRoutes(
       if (events.length > maxBatchEvents) {
         stderr.writeln('ingest: dropped ${events.length - maxBatchEvents} events over batch cap (project $projectId)');
         events = events.sublist(0, maxBatchEvents);
+      }
+      if (large) {
+        stderr.writeln('ingest: large batch of ${raw.length} chars, ${events.length} events (project $projectId)');
+        for (final e in events) {
+          if (e.payload['breadcrumbs'] case final List crumbs) {
+            for (final c in crumbs.whereType<Map>()) {
+              for (final k in const ['message', 'name', 'label']) {
+                if (c[k] case final String s when s.length > _largeBatchCrumbChars) {
+                  c[k] = s.substring(0, _largeBatchCrumbChars);
+                }
+              }
+            }
+          }
+        }
       }
 
       if (installLimiter != null) {
@@ -95,6 +125,8 @@ Handler ingestRoutes(
       return jsonErr(busy.contains(e.code) ? 'ingest busy' : e.toString(), status: 503);
     } catch (e) {
       return jsonErr(e.toString(), status: 503);
+    } finally {
+      if (large) largeInFlight = false;
     }
   };
 }
