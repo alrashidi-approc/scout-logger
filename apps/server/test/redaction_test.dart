@@ -28,6 +28,19 @@ void main() {
       expect(keyIsSensitive('userId'), isFalse);
       expect(keyIsSensitive('id'), isFalse);
     });
+
+    test('query keys ignore the allowlist and match concat/case/encoding', () {
+      expect(keyIsSensitiveQuery('SecurityPassword'), isTrue);
+      expect(keyIsSensitiveQuery('CIVIL_ID'), isTrue);
+      expect(keyIsSensitiveQuery('civilId'), isTrue);
+      expect(keyIsSensitiveQuery('userId'), isTrue);
+      expect(keyIsSensitiveQuery('session_id'), isTrue);
+      expect(keyIsSensitiveQuery('userpassword'), isTrue);
+      expect(keyIsSensitiveQuery('accesstoken'), isTrue);
+      expect(keyIsSensitiveQuery('passenger'), isFalse);
+      expect(keyIsSensitiveQuery('bypass'), isFalse);
+      expect(keyIsSensitiveQuery(Uri.encodeQueryComponent('civilId')), isTrue);
+    });
   });
 
   group('redactUrl', () {
@@ -86,6 +99,20 @@ void main() {
       expect(out, contains('/reset/{token}/done'));
       expect(out, isNot(contains('SECRET_VALUE_1')));
     });
+
+    test('relative URLs, fragments, user-info, and personal query keys', () {
+      final rel = redactUrl('/outbox?securityPassword=SECRET_VALUE_1&civilId=SECRET_VALUE_2&ok=1');
+      expect(rel, isNot(contains('SECRET_VALUE_')));
+      expect(rel, contains('ok=1'));
+      final frag = redactUrl('https://x.test/a#civilId=SECRET_VALUE_3&ok=1');
+      expect(frag, isNot(contains('SECRET_VALUE_3')));
+      final creds = redactUrl('https://user:SECRET_VALUE_4@x.test/a?ok=1');
+      expect(creds, isNot(contains('SECRET_VALUE_4')));
+      expect(creds, contains('ok=1'));
+      final ids = redactUrl('https://x.test/a?userId=SECRET_VALUE_5&sessionId=SECRET_VALUE_6&passenger=1');
+      expect(ids, isNot(contains('SECRET_VALUE_')));
+      expect(ids, contains('passenger=1'));
+    });
   });
 
   group('redactText / headers / body', () {
@@ -124,6 +151,11 @@ void main() {
       final form = redactJsonBody('loginUser=SECRET_VALUE_1&passenger=1&otp=SECRET_VALUE_2');
       expect(form, isNot(contains('SECRET_VALUE_')));
       expect(form, contains('passenger=1'));
+
+      final mixed = redactJsonBody(
+        'GET https://x.test/outbox?securityPassword=SECRET_VALUE_8&civilId=SECRET_VALUE_9',
+      );
+      expect(mixed, isNot(contains('SECRET_VALUE_')));
     });
 
     test('curl string', () {
@@ -172,6 +204,31 @@ void main() {
       expect((p['user'] as Map)['id'], 'u1');
       expect((p['user'] as Map)['sessionId'], 's1');
       expect((p['user'] as Map)['securityPassword'], kRedacted);
+    });
+
+    test('breadcrumb label/name, numeric civilId, extra keys, idempotent', () {
+      final once = redactPayload({
+        'breadcrumbs': [
+          {
+            'url': 'https://x.test/outbox?securityPassword=SECRET_VALUE_1&civilId=99',
+            'message': 'GET ?civilId=99',
+            'label': 'open ?securityPassword=SECRET_VALUE_1',
+            'name': 'open ?securityPassword=SECRET_VALUE_1',
+            'civilId': 99,
+          },
+        ],
+        'screenTrail': [
+          {'route': '/outbox?civilId=99'},
+        ],
+        'custom': {'employeeBadge': 'SECRET_VALUE_2', 'passenger': 1},
+      }, extraKeys: {'employeeBadge'});
+      final encoded = once.payload.toString();
+      expect(encoded, isNot(contains('SECRET_VALUE_')));
+      expect(encoded, isNot(contains('civilId=99')));
+      expect((once.payload['custom'] as Map)['employeeBadge'], kRedacted);
+      expect((once.payload['custom'] as Map)['passenger'], 1);
+      final twice = redactPayload(once.payload, extraKeys: {'employeeBadge'});
+      expect(twice.payload['breadcrumbs'].toString(), once.payload['breadcrumbs'].toString());
     });
 
     test('normalizeRoute and empCardImageM fingerprint unchanged', () {

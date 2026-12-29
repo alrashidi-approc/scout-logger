@@ -750,8 +750,10 @@ SimpleTimelineEntry eventTimelineEntry(Map<String, dynamic> e, {bool highlight =
       ? classifyNetworkFault({'statusCode': int.tryParse(status)})
       : null;
   return SimpleTimelineEntry(
-    title: str(e['message']) ?? type,
-    subtitle: url ?? (route != null && route != '—' ? route : null),
+    title: safeText(str(e['message']) ?? type),
+    subtitle: url != null
+        ? safeText(url)
+        : (route != null && route != '—' ? safeText(route) : null),
     meta: [
       _timelineTime(str(e['occurredAt'])),
       if (fault != null && fault.faultClass != NetworkFaultClass.success) fault.label else level ?? type,
@@ -787,12 +789,13 @@ class BreadcrumbTrail extends StatelessWidget {
         SimpleTimeline(
           entries: items.map((step) {
             final route = str(step['route']);
-            final label = str(step['label']) ??
+            final rawLabel = str(step['label']) ??
                 str(step['name']) ??
                 str(step['screenName']) ??
                 str(step['route']) ??
                 str(step['message']) ??
                 'Screen';
+            final label = safeText(rawLabel);
             final time = str(step['timestamp']) ?? str(step['at']) ?? str(step['time']);
             final nav = parseNavTransition(step);
             final meta = [
@@ -802,7 +805,7 @@ class BreadcrumbTrail extends StatelessWidget {
             ].join(' · ');
             return SimpleTimelineEntry(
               title: label,
-              subtitle: route != null && route != label ? route : null,
+              subtitle: route != null && route != rawLabel ? safeText(route) : null,
               meta: meta.isEmpty ? null : meta,
               highlight: identical(step, items.last),
             );
@@ -984,12 +987,12 @@ SimpleTimelineEntry activityTimelineEntry(Map<String, dynamic> step, {bool highl
   final method = str(step['method']);
   final status = str(step['statusCode']);
   final url = str(step['url']) ?? str(step['path']);
-  final title = str(step['message']) ??
+  final title = safeText(str(step['message']) ??
       str(step['label']) ??
       str(step['name']) ??
       (method != null && url != null ? '$method $url' : null) ??
       type ??
-      'step';
+      'step');
   final time = str(step['timestamp']) ?? str(step['at']) ?? str(step['occurredAt']);
   final meta = [
     if (time != null) _timelineTime(time),

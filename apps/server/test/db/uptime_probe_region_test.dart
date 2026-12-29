@@ -109,6 +109,22 @@ Future<void> main() async {
         },
       );
 
+  IngestEvent failCall({required String installId, int? statusCode}) => IngestEvent(
+        type: 'network',
+        timestamp: DateTime.now().toUtc().toIso8601String(),
+        payload: {
+          'device': {'installId': installId},
+          'network': {
+            'method': 'GET',
+            'url': 'https://mobileserver.epa.gov.kw/inbox',
+            if (statusCode != null) 'statusCode': statusCode,
+            'hasResponse': statusCode != null,
+            if (statusCode == null) 'error': 'TimeoutException',
+            if (statusCode == null) 'errorType': 'TimeoutException',
+          },
+        },
+      );
+
   test('EPA probe timeouts + 500 device successes mark unreachable from probe and do not alert', () async {
     final pid = await newProject();
     await saveTarget(pid);
@@ -135,6 +151,89 @@ Future<void> main() async {
     final pid = await newProject();
     await saveTarget(pid);
     alerts.clear();
+
+    await monitor.checkProject(
+      projectId: pid,
+      projectName: pid,
+      uptime: await health.getUptime(pid),
+    );
+    await monitor.lastConfirm;
+    expect((await health.getUptime(pid)).targets.single.lastStatus, 'down');
+    expect(alerts, ['https://mobileserver.epa.gov.kw']);
+  });
+
+  test('geo-restricted host with employee successes stays expected and does not alert', () async {
+    final pid = await newProject();
+    await saveTarget(pid, reachability: kUptimeReachabilityGeoRestricted);
+    alerts.clear();
+    await store.ingestBatch(
+      projectId: pid,
+      keyId: 'k',
+      enrichment: const {},
+      events: [for (var i = 0; i < 20; i++) okCall()],
+    );
+
+    await monitor.checkProject(
+      projectId: pid,
+      projectName: pid,
+      uptime: await health.getUptime(pid),
+    );
+    await monitor.lastConfirm;
+    expect((await health.getUptime(pid)).targets.single.lastStatus, kUptimeStatusProbeUnreachable);
+    expect(alerts, isEmpty);
+  });
+
+  test('geo-restricted 4xx-only traffic stays expected and does not alert', () async {
+    final pid = await newProject();
+    await saveTarget(pid, reachability: kUptimeReachabilityGeoRestricted);
+    alerts.clear();
+    await store.ingestBatch(
+      projectId: pid,
+      keyId: 'k',
+      enrichment: const {},
+      events: [
+        for (var i = 0; i < 12; i++) failCall(installId: 'a$i', statusCode: 404),
+      ],
+    );
+
+    await monitor.checkProject(
+      projectId: pid,
+      projectName: pid,
+      uptime: await health.getUptime(pid),
+    );
+    await monitor.lastConfirm;
+    expect((await health.getUptime(pid)).targets.single.lastStatus, kUptimeStatusProbeUnreachable);
+    expect(alerts, isEmpty);
+  });
+
+  test('geo-restricted no employee traffic stays expected and does not alert', () async {
+    final pid = await newProject();
+    await saveTarget(pid, reachability: kUptimeReachabilityGeoRestricted);
+    alerts.clear();
+
+    await monitor.checkProject(
+      projectId: pid,
+      projectName: pid,
+      uptime: await health.getUptime(pid),
+    );
+    await monitor.lastConfirm;
+    expect((await health.getUptime(pid)).targets.single.lastStatus, kUptimeStatusProbeUnreachable);
+    expect(alerts, isEmpty);
+  });
+
+  test('geo-restricted 5xx storm across devices confirms DOWN and alerts', () async {
+    final pid = await newProject();
+    await saveTarget(pid, reachability: kUptimeReachabilityGeoRestricted);
+    alerts.clear();
+    await store.ingestBatch(
+      projectId: pid,
+      keyId: 'k',
+      enrichment: const {},
+      events: [
+        for (var i = 0; i < 6; i++) failCall(installId: 'phone-a', statusCode: 503),
+        for (var i = 0; i < 6; i++) failCall(installId: 'phone-b', statusCode: 503),
+      ],
+    );
 
     await monitor.checkProject(
       projectId: pid,

@@ -8,6 +8,7 @@ import '../config/app_config.dart';
 import 'api_client.dart';
 import 'project_access_service.dart';
 import 'screen_cache.dart';
+import '../utils/identity_mode_cache.dart';
 
 class AuthService extends ChangeNotifier {
   AuthService._();
@@ -155,6 +156,7 @@ class AuthService extends ChangeNotifier {
     _user = null;
     ProjectAccessService.instance.clear();
     ScreenCache.instance.clear();
+    invalidateIdentityMode();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_tokenKey);
     if (!silent) notifyListeners();

@@ -9,6 +9,7 @@ import 'sdk_config.dart';
 
 const kSessionIdleGap = Duration(seconds: 30);
 const kSessionBurstWindow = Duration(seconds: 3);
+const kSessionWriteReadWindow = Duration(milliseconds: 1500);
 const kSessionMaxRequestDuration = Duration(minutes: 30);
 
 enum SessionTimelineStatus { ok, slow, error }
@@ -316,7 +317,12 @@ List<ScreenVisit> groupSessionTimeline({
         while (f + 1 < navs.length && !navs[f + 1].at.isAfter(end)) {
           f++;
         }
-        if (f > origin) item._finishedOnScreen = visits[f].label;
+        if (f > origin) {
+          final dest = visits[f];
+          item._finishedOnScreen = dest.visitCount > 1 && dest.visitNumber != null
+              ? '${dest.label} #${dest.visitNumber}'
+              : dest.label;
+        }
       }
     }
     if (startup.items.isNotEmpty) {
@@ -337,13 +343,19 @@ List<ScreenVisit> groupSessionTimeline({
     for (var i = 0; i < split.length; i++)
       _visit(
         split[i],
-        'visit-$i',
+        _visitId(split[i], i),
         split[i].kind == ScreenVisitKind.activity
             ? 'Activity ${++activity}'
             : split[i].label,
         burstWindow,
       ),
   ];
+}
+
+String _visitId(_Segment s, int i) {
+  final route = normalizeScreenKey(s.route ?? s.label);
+  final t = s.startedAt?.toUtc().toIso8601String() ?? '$i';
+  return '${s.kind.name}|$route|${s.visitNumber ?? 0}|$t|$i';
 }
 
 class _Segment {
@@ -476,12 +488,15 @@ SessionTimelineItem _item(
 
   final type = _str(e['type']) ?? 'event';
   final netUrl = _str(e['networkUrl']) ?? _str(net['url']) ?? _str(net['path']);
-  final http = type == 'network' || netUrl != null;
+  final methodRaw = _str(e['method']) ?? _str(net['method']);
+  final errorLike = type == 'error' || type == 'crash' || type == 'log';
+  final http = !errorLike &&
+      (type == 'network' || (methodRaw != null && netUrl != null));
   final screen = payload['screen'] is Map ? payload['screen'] as Map : const {};
   final action = payload['action'];
-  final url = http ? netUrl ?? _str(e['route']) : null;
+  final url = http ? netUrl : null;
   final path = url == null ? null : _path(url);
-  final method = http ? _str(f('method'))?.toUpperCase() : null;
+  final method = http ? methodRaw?.toUpperCase() : null;
   final status = http ? int.tryParse('${f('statusCode') ?? ''}') : null;
 
   final end = _time(e['occurredAt']) ?? _time(e['timestamp']) ?? _time(e['at']);
@@ -551,10 +566,17 @@ SessionTimelineItem _item(
         ignoredEndpoint ||
         (status != null && config.networkIgnoreStatusCodes.contains(status));
     if (!suppressed) {
-      isError = known &&
-          classifyNetworkFault(network,
-                  faultOverrides: config.networkFaultOverrides)
-              .operationalError;
+      final override =
+          status != null && config.networkFaultOverrides.containsKey(status);
+      if (override) {
+        isError = known &&
+            classifyNetworkFault(network,
+                    faultOverrides: config.networkFaultOverrides)
+                .operationalError;
+      } else if (known) {
+        isError = (status != null && status >= 400) ||
+            _transportFailure(hasResponse, status, error, errorType, network);
+      }
       isSlow = duration != null && duration >= config.networkSlowThresholdMs;
     }
     background = ignoredEndpoint || expected != null
@@ -636,6 +658,43 @@ const _writeMethods = {'POST', 'PUT', 'PATCH', 'DELETE'};
 
 bool _isRead(SessionTimelineItem i) =>
     i.method == null || i.method == 'GET' || i.method == 'HEAD';
+
+bool _transportFailure(
+  bool? hasResponse,
+  int? status,
+  String? error,
+  String? errorType,
+  Map<String, dynamic> network,
+) {
+  if (hasResponse == false) return true;
+  final kind = inferNetworkFailureKind(network);
+  if (kind != null &&
+      kind != 'http_error' &&
+      (kNetworkFailureKinds.contains(kind) || kind == 'unknown')) {
+    return status == null || hasResponse != true;
+  }
+  if (status == null &&
+      ((error != null && error.isNotEmpty) ||
+          (errorType != null && errorType.isNotEmpty))) {
+    return true;
+  }
+  return false;
+}
+
+bool _writeItem(SessionTimelineItem i) => _writeMethods.contains(i.method);
+
+bool _coupledRead(SessionTimelineItem read, SessionTimelineItem write) {
+  final rt = read.traceId, wt = write.traceId;
+  if (rt != null && wt != null && rt == wt) return true;
+  final rs = read.startTime, ws = write.startTime;
+  if (rs == null || ws == null || rs.isBefore(ws)) return false;
+  if (rs.difference(ws) <= kSessionWriteReadWindow) return true;
+  final we = write.endTime;
+  if (we != null && !rs.isBefore(we) && rs.difference(we) <= kSessionWriteReadWindow) {
+    return true;
+  }
+  return false;
+}
 
 String? _backgroundReason(String? method, String path, String? contentType) {
   final ct = (contentType ?? '').toLowerCase().trim();
@@ -727,15 +786,36 @@ ScreenVisit _visit(_Segment s, String id, String label, Duration window) {
     }
   }
 
+  requests.sort(_byStart);
   final bursts = <_Burst>[];
+  final used = <SessionTimelineItem>{};
+
+  final writes = [for (final r in requests) if (_writeItem(r)) r];
+  for (final w in writes) {
+    bursts.add(_Burst(ActionBurstKind.action, w));
+    used.add(w);
+  }
+  for (final r in requests) {
+    if (used.contains(r) || !_isRead(r)) continue;
+    SessionTimelineItem? nearest;
+    for (final w in writes) {
+      final ws = w.startTime, rs = r.startTime;
+      if (ws == null || rs == null || ws.isAfter(rs)) continue;
+      if (nearest == null || ws.isAfter(nearest.startTime!)) nearest = w;
+    }
+    if (nearest == null || !_coupledRead(r, nearest)) continue;
+    final burst = bursts.firstWhere((b) => identical(b.lead, nearest));
+    burst.members.add(r);
+    used.add(r);
+  }
+
   final segStart = s.startedAt;
-  var k = 0;
   if (s.kind == ScreenVisitKind.screen && !s.continued && segStart != null) {
     _Burst? load;
-    while (k < requests.length &&
-        _isRead(requests[k]) &&
-        (requests[k].startTime ?? segStart).difference(segStart) <= window) {
-      final r = requests[k++];
+    for (final r in requests) {
+      if (used.contains(r) || !_isRead(r) || r.startTime == null) continue;
+      if (r.startTime!.difference(segStart) > window) continue;
+      used.add(r);
       if (load == null) {
         load = _Burst(ActionBurstKind.screenLoad, r);
         bursts.add(load);
@@ -745,34 +825,19 @@ ScreenVisit _visit(_Segment s, String id, String label, Duration window) {
     }
   }
 
-  _Burst? current;
-  SessionTimelineItem? prev;
-  for (; k < requests.length; k++) {
-    final r = requests[k];
+  final leftover = [for (final r in requests) if (!used.contains(r)) r];
+  _Burst? reads;
+  SessionTimelineItem? prevRead;
+  for (final r in leftover) {
     final start = r.startTime ?? DateTime(0);
-    final prevEnd = prev?.endTime;
+    final prevEnd = prevRead?.endTime ?? prevRead?.startTime;
     final near = prevEnd != null && start.difference(prevEnd) <= window;
-    final write = _writeMethods.contains(r.method);
-    if (current != null &&
-        near &&
-        (current.kind == ActionBurstKind.action || !write)) {
-      current.members.add(r);
-    } else if (write) {
-      final action = _Burst(ActionBurstKind.action, r);
-      if (current != null && near) {
-        final pulled = [
-          for (final m in current.members)
-            if (start.difference(m.endTime ?? start) <= window) m,
-        ];
-        current.members.removeWhere(pulled.contains);
-        if (current.members.isEmpty) bursts.remove(current);
-        action.members.insertAll(0, pulled);
-      }
-      bursts.add(current = action);
+    if (reads != null && near) {
+      reads.members.add(r);
     } else {
-      bursts.add(current = _Burst(ActionBurstKind.read, r));
+      bursts.add(reads = _Burst(ActionBurstKind.read, r));
     }
-    prev = r;
+    prevRead = r;
   }
 
   for (final a in actions) {
@@ -818,15 +883,16 @@ ScreenVisit _visit(_Segment s, String id, String label, Duration window) {
   }
 
   final entries = <SessionTimelineEntry>[...standalone];
-  for (var n = 0; n < bursts.length; n++) {
-    final b = bursts[n];
+  for (final b in bursts) {
     final members = b.members..sort(_byStart);
     entries.add(ActionBurst(
-      id: '$id-burst-$n',
+      id: '$id-burst-${b.kind.name}-${b.lead.index}',
       kind: b.kind,
       label: b.kind == ActionBurstKind.screenLoad
           ? 'Screen Load'
-          : _burstLabel(b.lead),
+          : b.kind == ActionBurstKind.read
+              ? 'Requests'
+              : _burstLabel(b.lead),
       items: List.unmodifiable(members),
       rollup: SessionTimelineRollup._of(members),
     ));

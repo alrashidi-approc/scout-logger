@@ -173,6 +173,15 @@ void main() {
       ),
       isFalse,
     );
+    expect(
+      uptimeShouldStartConfirm(
+        previousStatus: kUptimeStatusProbeUnreachable,
+        reachable: false,
+        confirmInFlight: false,
+        allowFromExpected: true,
+      ),
+      isTrue,
+    );
     final samples = [
       UptimeProbeSample(
         url: 'https://mobileserver.epa.gov.kw',
@@ -224,6 +233,61 @@ void main() {
         fallbackStatus: 'down',
       ),
       'down',
+    );
+  });
+
+  test('geo-restricted device health pages only on collapsed multi-device server fails', () {
+    expect(
+      uptimeDeviceOutage(const UptimeDeviceSnapshot(successes: 4, serverFails: 40, failDevices: 8)),
+      isFalse,
+    );
+    expect(
+      uptimeDeviceOutage(const UptimeDeviceSnapshot(successes: 0, serverFails: 9, failDevices: 4)),
+      isFalse,
+    );
+    expect(
+      uptimeDeviceOutage(const UptimeDeviceSnapshot(successes: 0, serverFails: 12, failDevices: 1)),
+      isFalse,
+    );
+    expect(
+      uptimeDeviceOutage(const UptimeDeviceSnapshot(successes: 0, serverFails: 12, failDevices: 3)),
+      isTrue,
+    );
+    expect(
+      uptimeGeoRestrictedDeviceStatus(
+        previousStatus: kUptimeStatusProbeUnreachable,
+        snap: const UptimeDeviceSnapshot(successes: 20, serverFails: 30, failDevices: 6),
+      ),
+      kUptimeStatusProbeUnreachable,
+    );
+    expect(
+      uptimeGeoRestrictedDeviceStatus(
+        previousStatus: kUptimeStatusProbeUnreachable,
+        snap: const UptimeDeviceSnapshot(),
+      ),
+      kUptimeStatusProbeUnreachable,
+    );
+    expect(
+      uptimeGeoRestrictedDeviceStatus(
+        previousStatus: kUptimeStatusProbeUnreachable,
+        snap: const UptimeDeviceSnapshot(serverFails: 12, failDevices: 3),
+      ),
+      'confirming',
+    );
+    expect(
+      uptimeGeoRestrictedDeviceStatus(
+        previousStatus: 'down',
+        snap: const UptimeDeviceSnapshot(serverFails: 12, failDevices: 3),
+      ),
+      'down',
+    );
+    expect(
+      uptimeStatusIsExpected('confirming', expectedReachability: kUptimeReachabilityGeoRestricted),
+      isFalse,
+    );
+    expect(
+      uptimeStatusIsExpected('down', expectedReachability: kUptimeReachabilityGeoRestricted),
+      isFalse,
     );
   });
 

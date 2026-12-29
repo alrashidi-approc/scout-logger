@@ -180,4 +180,94 @@ Future<void> main() async {
     final detail = await store.sessionTimelineEvents(pid, 'tl-2');
     expect(detail.screenTrail.map((t) => t['route']), ['/a']);
   });
+
+  test('redacts secrets on ingest and on legacy read', () async {
+    final project = await store.createProject(name: 'timeline-redact', publicUrl: config.publicUrl);
+    final pid = project['id'] as String;
+    final conn = await db.connect();
+    await conn.execute(
+      Sql.named('UPDATE projects SET settings = @s::jsonb WHERE id = @id'),
+      parameters: {
+        'id': pid,
+        's': jsonEncode({
+          'redaction': {
+            'extraKeys': ['employeeBadge'],
+          },
+        }),
+      },
+    );
+    const secretUrl =
+        'https://api.example.com/outbox?securityPassword=SYNTH_PASS_1&civilId=SYNTH_CIVIL_1&employeeBadge=SYNTH_BADGE_1';
+    final now = DateTime.now().toUtc().toIso8601String();
+    await store.ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
+      IngestEvent(type: 'session', timestamp: now, payload: {
+        'action': 'start',
+        'sessionId': 'tl-redact',
+        'user': {'sessionId': 'tl-redact'},
+        'screen': {'currentRoute': secretUrl},
+      }),
+      IngestEvent(type: 'network', timestamp: now, payload: {
+        'sessionId': 'tl-redact',
+        'user': {'sessionId': 'tl-redact'},
+        'message': 'GET $secretUrl',
+        'network': {'method': 'GET', 'url': secretUrl, 'statusCode': 200, 'durationMs': 10},
+        'breadcrumbs': [
+          {
+            'type': 'http',
+            'url': secretUrl,
+            'message': 'GET $secretUrl',
+            'label': 'GET $secretUrl',
+            'name': 'GET $secretUrl',
+          },
+        ],
+        'screenTrail': [
+          {'route': secretUrl, 'at': now, 'navigationType': 'push'},
+        ],
+      }),
+    ]);
+
+    Future<void> expectMasked(String body) async {
+      expect(body, isNot(contains('SYNTH_PASS_1')));
+      expect(body, isNot(contains('SYNTH_CIVIL_1')));
+      expect(body, isNot(contains('SYNTH_BADGE_1')));
+    }
+
+    final timeline = await api('GET', '/api/projects/$pid/sessions/tl-redact/timeline');
+    expect(timeline.statusCode, 200);
+    await expectMasked(await timeline.readAsString());
+
+    final eventId = (await (await db.connect()).execute(
+      Sql.named("SELECT id FROM events WHERE project_id = @pid AND type = 'network' LIMIT 1"),
+      parameters: {'pid': pid},
+    ))
+        .first[0] as String;
+    final detail = await api('GET', '/api/projects/$pid/events/$eventId');
+    expect(detail.statusCode, 200);
+    await expectMasked(await detail.readAsString());
+
+    final leak = {
+      'message': 'GET $secretUrl',
+      'network': {'url': secretUrl, 'method': 'GET'},
+      'breadcrumbs': [
+        {'url': secretUrl, 'message': secretUrl, 'label': secretUrl, 'name': secretUrl},
+      ],
+      'screenTrail': [
+        {'route': secretUrl},
+      ],
+      'redaction': {'v': 1, 'n': 1},
+    };
+    await conn.execute(
+      Sql.named('UPDATE events SET message = @m, payload = @p::jsonb, route = @r WHERE id = @id'),
+      parameters: {'m': 'GET $secretUrl', 'p': jsonEncode(leak), 'r': secretUrl, 'id': eventId},
+    );
+    await conn.execute(
+      Sql.named('UPDATE event_details SET payload = @p::jsonb WHERE event_id = @id'),
+      parameters: {'p': jsonEncode(leak), 'id': eventId},
+    );
+
+    final timeline2 = await api('GET', '/api/projects/$pid/sessions/tl-redact/timeline');
+    await expectMasked(await timeline2.readAsString());
+    final detail2 = await api('GET', '/api/projects/$pid/events/$eventId');
+    await expectMasked(await detail2.readAsString());
+  });
 }

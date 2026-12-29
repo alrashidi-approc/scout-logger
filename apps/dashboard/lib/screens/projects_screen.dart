@@ -11,6 +11,7 @@ import '../utils/clipboard.dart';
 import '../utils/responsive.dart';
 import '../utils/screen_load.dart';
 import '../widgets/page_header.dart';
+import '../widgets/shell.dart' show cacheProjectName;
 
 class ProjectsScreen extends StatefulWidget {
   const ProjectsScreen({super.key});
@@ -76,6 +77,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       final projects = await _api.fetchProjects();
       ProjectAccessService.instance.mergeFromProjects(projects);
       ScreenCache.instance.write(_cacheKey, projects);
+      for (final p in projects) {
+        final id = p['id']?.toString();
+        final name = p['name']?.toString();
+        if (id != null && name != null) cacheProjectName(id, name);
+      }
       if (mounted) setState(() {
         _projects = projects;
         _hasData = true;

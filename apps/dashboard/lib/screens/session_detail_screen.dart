@@ -107,7 +107,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     final friction = jsonListMaps(s['friction']);
     final started = DateTime.tryParse(s['startedAt'] as String? ?? '');
     final ended = DateTime.tryParse(s['endedAt'] as String? ?? '');
-    final lastSeen = DateTime.tryParse(s['lastSeenAt'] as String? ?? '');
+    final lastSeen = sessionLastActive(s);
     final pid = widget.projectId;
     final isActive = s['isActive'] == true || s['endedAt'] == null;
     final sessionUserId = s['userId']?.toString();
@@ -160,7 +160,11 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
           ),
           if (affected.isNotEmpty) ...[
             const SizedBox(height: 16),
-            AffectedUsersPanel(projectId: pid, users: affected),
+            AffectedUsersPanel(
+              key: ValueKey('affected-$pid-${widget.sessionId}'),
+              projectId: pid,
+              users: affected,
+            ),
           ],
           if (friction.isNotEmpty) ...[
             const SizedBox(height: 16),
@@ -217,4 +221,23 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     if (sec < 60) return '${sec}s';
     return '${sec ~/ 60}m ${sec % 60}s';
   }
+}
+
+DateTime? sessionLastActive(Map<String, dynamic> session) {
+  DateTime? last;
+  void consider(Object? raw) {
+    final t = DateTime.tryParse('$raw');
+    if (t == null) return;
+    if (last == null || t.isAfter(last!)) last = t;
+  }
+
+  consider(session['lastSeenAt']);
+  consider(session['startedAt']);
+  for (final e in jsonListMaps(session['events'])) {
+    consider(e['occurredAt']);
+  }
+  for (final step in [...jsonListMaps(session['timeline']), ...jsonListMaps(session['screenTrail'])]) {
+    consider(step['at'] ?? step['timestamp'] ?? step['time']);
+  }
+  return last;
 }

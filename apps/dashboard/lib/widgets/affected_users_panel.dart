@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 
 import '../services/api_client.dart';
 import '../theme/app_theme.dart';
+import '../utils/identity_mode_cache.dart';
 import '../utils/user_identity.dart';
 
 /// First N affected users with masked labels; Reveal for owner + Identity=Full.
@@ -13,21 +14,26 @@ class AffectedUsersPanel extends StatefulWidget {
     required this.users,
     this.totalCount,
     this.shared = false,
+    this.api,
   });
 
   final String projectId;
   final List<Map<String, String?>> users;
   final int? totalCount;
   final bool shared;
+  final ScoutApi? api;
 
   @override
   State<AffectedUsersPanel> createState() => _AffectedUsersPanelState();
 }
 
-class _AffectedUsersPanelState extends State<AffectedUsersPanel> {
+class _AffectedUsersPanelState extends State<AffectedUsersPanel> with AutomaticKeepAliveClientMixin {
   String? _identityMode;
   final Set<String> _revealed = {};
   bool _ready = false;
+
+  @override
+  bool get wantKeepAlive => true;
 
   @override
   void initState() {
@@ -36,21 +42,12 @@ class _AffectedUsersPanelState extends State<AffectedUsersPanel> {
   }
 
   Future<void> _loadIdentity() async {
-    try {
-      final settings = await ScoutApi().fetchProjectSettings(widget.projectId);
-      final mode = settings['identityMode']?.toString();
-      if (!mounted) return;
-      setState(() {
-        _identityMode = mode == 'off' || mode == 'full' || mode == 'hashed' ? mode : 'hashed';
-        _ready = true;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _identityMode = 'hashed';
-        _ready = true;
-      });
-    }
+    final mode = await loadIdentityMode(widget.projectId, api: widget.api);
+    if (!mounted) return;
+    setState(() {
+      _identityMode = mode;
+      _ready = true;
+    });
   }
 
   bool get _canReveal =>
@@ -65,6 +62,7 @@ class _AffectedUsersPanelState extends State<AffectedUsersPanel> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     if (widget.users.isEmpty) return const SizedBox.shrink();
     final total = widget.totalCount ?? widget.users.length;
 

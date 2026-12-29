@@ -174,11 +174,11 @@ void main() {
       screenTrail: [nav('/home', 0)],
     ).single;
     expect(visit.bursts.map((b) => b.label),
-        ['Screen Load', 'POST submitrequest']);
+        ['Screen Load', 'Requests', 'POST submitrequest']);
     expect(ids(visit.bursts[0].items), [load1['id'], load2['id']]);
-    expect(ids(visit.bursts[1].items),
-        [pre['id'], post['id'], err['id'], after['id']]);
-    expect(visit.bursts[1].rollup.errorCount, 1);
+    expect(ids(visit.bursts[1].items), [pre['id']]);
+    expect(ids(visit.bursts[2].items), [post['id'], err['id'], after['id']]);
+    expect(visit.bursts[2].rollup.errorCount, 1);
     expect(visit.entries.whereType<SessionTimelineItem>().map((i) => i.event),
         [lone, loneErr]);
   });
@@ -193,7 +193,7 @@ void main() {
       screenTrail: [nav('/home', 0)],
     ).single;
     final burst = visit.bursts.single;
-    expect(burst.label, 'GET orders');
+    expect(burst.label, 'Requests');
     expect(ids(burst.items), [tap['id'], a['id'], b['id'], traced['id']]);
   });
 
@@ -344,5 +344,131 @@ void main() {
         ids(all)..sort(), [for (final e in events) e['id'] as String]..sort());
     expect(visits.first.bursts.first.label, 'Screen Load');
     expect(visits.last.items.last.startTime, isNull);
+  });
+
+  test('coupled read after an early write stays off Screen Load', () {
+    final load = req('/api/profile', 0.4);
+    final post = req('/api/submitrequest', 1, method: 'POST');
+    final follow = req('/api/items', 1.4);
+    final later = req('/api/status', 2.8);
+    final visit = groupSessionTimeline(
+      events: [later, follow, post, load],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.bursts.map((b) => b.label),
+        ['Screen Load', 'POST submitrequest']);
+    expect(ids(visit.bursts[0].items), [load['id'], later['id']]);
+    expect(ids(visit.bursts[1].items), [post['id'], follow['id']]);
+  });
+
+  test('one write per action burst', () {
+    final g1 = req('/api/a', 0.2),
+        g2 = req('/api/b', 0.4),
+        g3 = req('/api/c', 0.6),
+        g4 = req('/api/d', 0.8);
+    final submit = req('/api/submitrequest', 2, method: 'POST');
+    final seen = req('/api/updateseen', 2.4, method: 'POST');
+    final visit = groupSessionTimeline(
+      events: [g1, g2, g3, g4, submit, seen],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.bursts.map((b) => b.label),
+        ['Screen Load', 'POST submitrequest', 'POST updateseen']);
+    expect(visit.bursts.where((b) => b.kind == ActionBurstKind.action), hasLength(2));
+    expect(
+        visit.bursts
+            .where((b) => b.items.where((i) => i.method == 'POST').length > 1),
+        isEmpty);
+  });
+
+  test('late write stays separate from a following uncoupled read', () {
+    final post = req('/empCardImageM', 10, method: 'POST', status: 503, ms: 200);
+    final get = req('/outbox', 12.7);
+    final submit = req('/request/submit', 12.9, method: 'POST');
+    final visit = groupSessionTimeline(
+      events: [submit, get, post],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.bursts.map((b) => b.label),
+        ['POST empCardImageM', 'Requests', 'POST submit']);
+    expect(visit.bursts[0].rollup.errorCount, 1);
+    expect(ids(visit.bursts[1].items), [get['id']]);
+    expect(ids(visit.bursts[2].items), [submit['id']]);
+
+    final image = req('/card.png', 10, method: 'POST', status: 503, ms: 200);
+    final bg = groupSessionTimeline(
+      events: [image, get, submit],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(bg.items.any((i) => i.event['id'] == image['id'] && i.isBackground),
+        isTrue);
+    expect(bg.bursts.any((b) => b.items.any((i) => i.event['id'] == image['id'])),
+        isFalse);
+
+    final expected = req('/api/card', 10, method: 'POST', status: 404, ms: 200);
+    final cfg = groupSessionTimeline(
+      events: [expected, get, submit],
+      screenTrail: [nav('/home', 0)],
+      config: const SessionTimelineConfig(expectedNetworkResponses: [
+        ExpectedNetworkResponse(path: '/api/card', statusCodes: [404])
+      ]),
+    ).single;
+    expect(
+        cfg.bursts.any((b) => b.items.any((i) => i.event['id'] == expected['id'])),
+        isFalse);
+  });
+
+  test('422 is an error; expected 404 is not; transport is', () {
+    expect(only(req('/api/x', 0, status: 422)).isError, isTrue);
+    final expected = only(
+        req('/api/card', 0, status: 404),
+        const SessionTimelineConfig(expectedNetworkResponses: [
+          ExpectedNetworkResponse(path: '/api/card', statusCodes: [404])
+        ]));
+    expect(expected.isError, isFalse);
+    expect(only(req('/api/card', 0, status: 503)).isError, isTrue);
+    expect(
+        only({
+          ...req('/api/x', 0, status: null),
+          'hasResponse': false,
+          'error': 'connection refused',
+        }).isError,
+        isTrue);
+    final visit = groupSessionTimeline(
+      events: [req('/api/x', 1, status: 422)],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.rollup.errorCount, 1);
+  });
+
+  test('error labels and destination visit numbers', () {
+    final err = only(ev('error', 1, {
+      'message': 'boom',
+      'errorType': 'ServerFailure',
+      'networkUrl': 'https://api.example.com/x',
+    }));
+    expect(err.isHttp, isFalse);
+
+    final r = req('/api/feed', 1, ms: 5000);
+    final visits = groupSessionTimeline(
+      events: [r, ev('log', 12)],
+      screenTrail: [
+        nav('/home', 0),
+        nav('/list', 3),
+        nav('/home', 10, 'pop'),
+      ],
+    );
+    expect(visits.first.items.single.finishedOnScreen, 'List');
+    final late = req('/api/feed', 11, ms: 4000);
+    final again = groupSessionTimeline(
+      events: [late],
+      screenTrail: [
+        nav('/home', 0),
+        nav('/list', 3),
+        nav('/home', 10, 'pop'),
+        nav('/list', 13),
+      ],
+    );
+    expect(again.expand((v) => v.items).single.finishedOnScreen, 'List #2');
   });
 }

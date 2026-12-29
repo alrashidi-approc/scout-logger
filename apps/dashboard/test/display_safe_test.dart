@@ -25,4 +25,11 @@ void main() {
     expect(out.length, lessThanOrEqualTo(81));
     expect(out, isNot(contains('SECRET_VALUE_1')));
   });
+
+  test('hides civilId and userId query values', () {
+    final out = safeText('https://x.test/outbox?civilId=SYNTH_CIVIL_1&userId=SYNTH_USER_1&ok=1');
+    expect(out, isNot(contains('SYNTH_CIVIL_1')));
+    expect(out, isNot(contains('SYNTH_USER_1')));
+    expect(out, contains('ok=1'));
+  });
 }

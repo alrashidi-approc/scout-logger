@@ -516,6 +516,92 @@ class ScoutStore {
     return rows.first[0] as int;
   }
 
+  /// Employee calls to [host] in the last [kUptimeDeviceWindowMinutes].
+  ///
+  /// Successes include stored 2xx/3xx plus route-hour rollup successes, so
+  /// `errorsAndSlow` projects are not treated as silent outages. Server fails
+  /// are 5XX or operational no-response; 4XX and expected rules are ignored.
+  Future<UptimeDeviceSnapshot> recentHostDeviceHealth(
+      String projectId, String host) async {
+    final h = host.trim().toLowerCase();
+    if (h.isEmpty) return const UptimeDeviceSnapshot();
+    final conn = await db.connect();
+    final payload = _payload();
+    final code = '''
+      COALESCE(
+        status_code,
+        CASE
+          WHEN ($payload->'network'->>'statusCode') ~ '^[0-9]{1,9}\$'
+          THEN ($payload->'network'->>'statusCode')::int
+        END
+      )
+    ''';
+    final hostMatch = '''
+      (
+        lower(coalesce($payload->'network'->>'url', '')) LIKE 'https://' || @host || '/%'
+        OR lower(coalesce($payload->'network'->>'url', '')) LIKE 'http://' || @host || '/%'
+        OR lower(coalesce($payload->'network'->>'url', '')) = 'https://' || @host
+        OR lower(coalesce($payload->'network'->>'url', '')) = 'http://' || @host
+        OR lower(coalesce($payload->'network'->>'url', '')) LIKE 'https://' || @host || ':%'
+        OR lower(coalesce($payload->'network'->>'url', '')) LIKE 'http://' || @host || ':%'
+      )
+    ''';
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT
+          count(*) FILTER (WHERE is_success IS TRUE)::int,
+          count(*) FILTER (
+            WHERE is_error IS TRUE
+              AND (
+                $code >= 500
+                OR (
+                  $code IS NULL
+                  AND lower(coalesce($payload->'network'->>'hasResponse', 'false')) <> 'true'
+                )
+              )
+          )::int,
+          count(DISTINCT coalesce(nullif(install_id, ''), id)) FILTER (
+            WHERE is_error IS TRUE
+              AND (
+                $code >= 500
+                OR (
+                  $code IS NULL
+                  AND lower(coalesce($payload->'network'->>'hasResponse', 'false')) <> 'true'
+                )
+              )
+          )::int
+        FROM events
+        WHERE project_id = @pid
+          AND type = 'network'
+          AND created_at >= now() - (@mins::int * interval '1 minute')
+          AND $hostMatch
+      '''),
+      parameters: {
+        'pid': projectId,
+        'host': h,
+        'mins': kUptimeDeviceWindowMinutes,
+      },
+    );
+    var successes = rows.first[0] as int;
+    if (successes == 0) {
+      final rolled = await conn.execute(
+        Sql.named('''
+          SELECT COALESCE(SUM(success), 0)::int
+          FROM rollup_route_hour
+          WHERE project_id = @pid
+            AND receive_hour >= date_trunc('hour', now() - interval '1 hour')
+        '''),
+        parameters: {'pid': projectId},
+      );
+      successes = rolled.first[0] as int;
+    }
+    return UptimeDeviceSnapshot(
+      successes: successes,
+      serverFails: rows.first[1] as int,
+      failDevices: rows.first[2] as int,
+    );
+  }
+
   final _reclassifyAgain = <String, bool>{};
 
   Future<Map<String, dynamic>?> findProjectByIngestKey(String rawKey) async {
@@ -1406,11 +1492,13 @@ class ScoutStore {
     }
 
     if (isSessionHeartbeat(type, payload)) {
+      final redacted =
+          redactPayload(payload, extraKeys: redactExtraKeys).payload;
       await _trackAppSession(
         conn,
         projectId: projectId,
         userId: userId,
-        payload: payload,
+        payload: redacted,
         occurredAt: occurredAt,
       );
       return;
@@ -3154,7 +3242,36 @@ class ScoutStore {
       userId: event['userId'] as String?,
       installId: event['installId'] as String?,
     );
-    return event;
+    final settingsRow = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    return redactReadMap(event,
+        extraKeys:
+            mergeExtraKeys(settings: _asMap(settingsRow.firstOrNull?[0])));
+  }
+
+  Future<Set<String>> projectRedactKeys(String projectId) async {
+    final conn = await db.connect();
+    final settingsRow = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    return mergeExtraKeys(settings: _asMap(settingsRow.firstOrNull?[0]));
+  }
+
+  Future<DateTime?> sessionMaxOccurredAt(
+      String projectId, String sessionId) async {
+    final conn = await db.connect();
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT MAX(occurred_at) FROM events
+        WHERE project_id = @pid AND session_id = @sid
+      '''),
+      parameters: {'pid': projectId, 'sid': sessionId},
+    );
+    final v = rows.firstOrNull?[0];
+    return v is DateTime ? v.toUtc() : null;
   }
 
   Future<List<Map<String, dynamic>>> _sessionEventsAround(
@@ -3211,7 +3328,22 @@ class ScoutStore {
       },
     );
 
-    return rows.map((r) => _compactEventRow(r, highlightId: eventId)).toList();
+    return [
+      for (final r in rows)
+        () {
+          final row = _compactEventRow(r, highlightId: eventId);
+          if (row['message'] is String) {
+            row['message'] = redactText(row['message'] as String);
+          }
+          if (row['route'] is String) {
+            row['route'] = redactUrl(row['route'] as String);
+          }
+          if (row['networkUrl'] is String) {
+            row['networkUrl'] = redactUrl(row['networkUrl'] as String);
+          }
+          return row;
+        }(),
+    ];
   }
 
   Future<List<Map<String, dynamic>>> listSessionEvents(
@@ -3316,7 +3448,8 @@ class ScoutStore {
                                 THEN jsonb_build_object('name', s.p->'action'->'name')
                                 ELSE s.p->'action' END,
                  'traceId', s.p->'traceId',
-                 'deviceOnline', s.p->'device'->'isOnline'
+                 'deviceOnline', s.p->'device'->'isOnline',
+                 'errorType', COALESCE(s.p->>'errorType', s.p->>'exceptionType', s.p->>'exception')
                ) AS extra,
                i.status, i.title, s.p->'network'->>'url' IS NULL,
                CASE WHEN s.n = 1 THEN ${steps('screenTrail')} END AS trail,
@@ -3336,6 +3469,13 @@ class ScoutStore {
       return s.isEmpty ? null : redactText(s, extraKeys: keys);
     }
 
+    String? urlText(Object? v) {
+      if (v == null || v is Map || v is List) return null;
+      final s = v.toString().trim();
+      if (s.isEmpty) return null;
+      return redactUrl(s, extraKeys: keys);
+    }
+
     bool? flag(Object? v) => switch (v) {
           bool b => b,
           'true' => true,
@@ -3346,9 +3486,16 @@ class ScoutStore {
     final events = <Map<String, dynamic>>[];
     for (final r in rows.take(lim)) {
       final event = _compactEventRow(r);
-      if (r[14] == true && event['networkUrl'] is String) {
+      if (event['networkUrl'] is String) {
         event['networkUrl'] =
             redactUrl(event['networkUrl'] as String, extraKeys: keys);
+      }
+      if (event['message'] is String) {
+        event['message'] =
+            redactText(event['message'] as String, extraKeys: keys);
+      }
+      if (event['route'] is String) {
+        event['route'] = redactUrl(event['route'] as String, extraKeys: keys);
       }
       final extra = _asMap(_jsonField(r[11]));
       final network = _asMap(extra['network']);
@@ -3362,7 +3509,8 @@ class ScoutStore {
       final error = network['error'] is Map
           ? text(_asMap(network['error'])['message'])
           : text(network['error']);
-      final online = flag(network['deviceOnline']) ?? flag(extra['deviceOnline']);
+      final online =
+          flag(network['deviceOnline']) ?? flag(extra['deviceOnline']);
       final ignored = r[12] == 'ignored' ||
           (rules.ignoresAnything &&
               rules.ignoreReason(
@@ -3374,15 +3522,16 @@ class ScoutStore {
       events.add({
         ...event,
         'method': text(network['method']),
-        'durationMs': duration != null && duration.isFinite && duration.abs() < 1e12
-            ? duration.round()
-            : null,
+        'durationMs':
+            duration != null && duration.isFinite && duration.abs() < 1e12
+                ? duration.round()
+                : null,
         'contentType': text(r[10]) ??
             text(network['contentType']) ??
             text(network['content-type']) ??
             text(network['headerType']),
         'error': error,
-        'errorType': text(network['errorType']),
+        'errorType': text(network['errorType']) ?? text(extra['errorType']),
         'hasResponse': flag(network['hasResponse']),
         'failureKind': http
             ? text(inferNetworkFailureKind({
@@ -3411,7 +3560,7 @@ class ScoutStore {
       for (final raw in trail) {
         final t = _asMap(raw);
         final at = DateTime.tryParse('${t['at'] ?? ''}')?.toUtc();
-        final route = text(t['route']);
+        final route = urlText(t['route']) ?? text(t['route']);
         final screenName = text(t['screenName']);
         if (at == null || (route == null && screenName == null)) continue;
         final nav = text(t['navigationType']);
@@ -4769,9 +4918,11 @@ class ScoutStore {
     final action = payload['action']?.toString();
     final sid = payload['sessionId']?.toString();
     if (sid == null || action == null) return;
-    final route = payload['screen'] is Map
+    final rawRoute = payload['screen'] is Map
         ? (payload['screen'] as Map)['currentRoute']?.toString()
         : payload['route']?.toString();
+    final route =
+        rawRoute == null || rawRoute.isEmpty ? rawRoute : redactUrl(rawRoute);
     // Append route with consecutive dedupe; keep last 50.
     const appendTrail = '''
       route_trail = CASE

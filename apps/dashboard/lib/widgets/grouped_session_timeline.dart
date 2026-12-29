@@ -41,6 +41,7 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
 
   String get _query => _search.text.trim().toLowerCase();
   bool get _filtering => _problemsOnly || _hideBackground || _query.isNotEmpty;
+  bool get _autoOpen => _problemsOnly || _query.isNotEmpty;
 
   @override
   void initState() {
@@ -95,7 +96,14 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
             if (b.rollup.hasProblems) b.id,
         ],
     };
-    if (_expanded.isEmpty && _visits.isNotEmpty) _expanded.add(_visits.first.id);
+    if (_expanded.isEmpty) {
+      for (final v in _visits) {
+        if (v.entries.isNotEmpty || v.background.isNotEmpty) {
+          _expanded.add(v.id);
+          break;
+        }
+      }
+    }
   }
 
   void _clearFilters() {
@@ -111,10 +119,10 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
       });
 
   bool _isOpen(String id, {bool autoOpen = true}) =>
-      _filtering && autoOpen ? !_filterToggled.contains(id) : _expanded.contains(id);
+      _autoOpen && autoOpen ? !_filterToggled.contains(id) : _expanded.contains(id);
 
   void _toggle(String id, {bool autoOpen = true}) => setState(() {
-        final set = _filtering && autoOpen ? _filterToggled : _expanded;
+        final set = _autoOpen && autoOpen ? _filterToggled : _expanded;
         if (!set.remove(id)) set.add(id);
       });
 
@@ -127,13 +135,13 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
     if (_query.isEmpty || parentMatch) return true;
     return _matches([
       i.method,
-      i.url,
       i.path,
-      '${i.method ?? ''} ${i.path ?? ''}',
+      if (i.url != null) safePathQuery(i.url!),
+      _itemTitle(i),
       i.statusCode,
       i.actionName,
-      i.event['message'],
-      i.event['error'],
+      i.event['message'] == null ? null : safeText('${i.event['message']}'),
+      i.event['error'] == null ? null : safeText('${i.event['error']}'),
       i.event['errorType'],
     ]);
   }
@@ -271,6 +279,44 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
 
   Widget _visitCard(_Shown s) {
     final v = s.visit;
+    final empty = v.entries.isEmpty && v.background.isEmpty;
+    if (empty) {
+      return Container(
+        key: ValueKey(v.id),
+        margin: const EdgeInsets.only(bottom: ScoutSpace.s8),
+        padding: const EdgeInsets.all(ScoutSpace.s12),
+        decoration: BoxDecoration(
+          border: Border.all(color: AppTheme.border),
+          borderRadius: BorderRadius.circular(ScoutRadii.r12),
+        ),
+        child: Row(children: [
+          Icon(
+            switch (v.kind) {
+              ScreenVisitKind.screen => Icons.smartphone_outlined,
+              ScreenVisitKind.startup => Icons.rocket_launch_outlined,
+              ScreenVisitKind.activity => Icons.timeline,
+            },
+            size: 18,
+            color: _t.blue,
+          ),
+          const SizedBox(width: ScoutSpace.s8),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Wrap(
+                spacing: ScoutSpace.s8,
+                runSpacing: ScoutSpace.s4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(v.label, style: ScoutType.uiLabel(color: _t.ink).copyWith(fontWeight: FontWeight.w700)),
+                  if (v.visitLabel case final n?) _chip(n),
+                ],
+              ),
+              _summary(v.rollup, v.startedAt),
+            ]),
+          ),
+        ]),
+      );
+    }
     final open = _isOpen(v.id);
     final bgId = '${v.id}-bg';
     final bgAuto = _query.isNotEmpty;
@@ -427,13 +473,20 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
         ],
       );
 
-  Widget _itemRow(SessionTimelineItem i) {
+  String _itemTitle(SessionTimelineItem i) {
     final e = i.event;
     final message = e['message']?.toString();
+    if (i.isHttp) {
+      final shown = i.url != null ? safePathQuery(i.url!) : (i.path ?? message ?? 'request');
+      return [i.method, shown].whereType<String>().join(' ');
+    }
+    return i.actionName ?? e['errorType']?.toString() ?? message ?? i.type;
+  }
+
+  Widget _itemRow(SessionTimelineItem i) {
+    final e = i.event;
     final error = e['error']?.toString();
-    final title = i.isHttp
-        ? [i.method, i.path ?? message ?? 'request'].whereType<String>().join(' ')
-        : i.actionName ?? message ?? i.type;
+    final title = _itemTitle(i);
     final color = i.isError
         ? AppTheme.error
         : i.isSlow
@@ -456,7 +509,7 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Tooltip(
-                message: safeText(i.url ?? title),
+                message: i.isHttp && i.url != null ? safePathQuery(i.url!) : safeText(title),
                 child: Text(safeText(title),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
@@ -476,7 +529,6 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
                       if (!i.isHttp) i.type,
                       if (i.statusCode != null) 'HTTP ${i.statusCode}',
                       if (duration != null) _duration(duration),
-                      if (i.timingUnavailable) 'timing unknown',
                     ].join(' · '),
                     style: ScoutType.small(color: color).copyWith(fontSize: 12),
                   ),

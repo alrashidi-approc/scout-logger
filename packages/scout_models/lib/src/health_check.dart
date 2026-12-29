@@ -204,6 +204,15 @@ const kUptimeProbeRetentionDays = 30;
 /// Default window for uptime history UI and share links.
 const kUptimeHistoryDefaultDays = 7;
 
+/// Employee-traffic window used when a host is Expected (region).
+const kUptimeDeviceWindowMinutes = 10;
+
+/// Minimum 5XX / no-response calls before a geo-restricted host can go DOWN.
+const kUptimeDeviceMinServerFails = 10;
+
+/// Minimum distinct installs on those failures (avoids one bad phone).
+const kUptimeDeviceMinFailDevices = 2;
+
 bool _isHttpUrl(String raw) {
   final u = raw.trim();
   if (u.isEmpty) return false;
@@ -265,7 +274,46 @@ String uptimeStatusLabel(String status) => switch (status) {
 bool uptimeStatusIsExpected(String? status, {String? expectedReachability}) {
   if (status == kUptimeStatusProbeUnreachable) return true;
   return parseUptimeReachability(expectedReachability) == kUptimeReachabilityGeoRestricted &&
-      status != 'down';
+      status != 'down' &&
+      status != 'confirming';
+}
+
+/// Snapshot of employee calls to one host in [kUptimeDeviceWindowMinutes].
+class UptimeDeviceSnapshot {
+  const UptimeDeviceSnapshot({
+    this.successes = 0,
+    this.serverFails = 0,
+    this.failDevices = 0,
+  });
+
+  final int successes;
+  final int serverFails;
+  final int failDevices;
+
+  String get detail =>
+      'Devices: $serverFails server failures · $successes successes · $failDevices devices';
+}
+
+/// True when employee traffic shows the host is failing for users in-region.
+///
+/// Successes keep the host up. 4XX is ignored by the caller. No traffic is
+/// unknown, not down — overnight silence must not page.
+bool uptimeDeviceOutage(UptimeDeviceSnapshot snap) {
+  if (snap.successes > 0) return false;
+  return snap.serverFails >= kUptimeDeviceMinServerFails &&
+      snap.failDevices >= kUptimeDeviceMinFailDevices;
+}
+
+/// Overlay device health on a geo-restricted probe result.
+///
+/// Probe-only failure stays [kUptimeStatusProbeUnreachable]. Device outage
+/// uses the same confirming / down path as a public host.
+String uptimeGeoRestrictedDeviceStatus({
+  required String? previousStatus,
+  required UptimeDeviceSnapshot snap,
+}) {
+  if (!uptimeDeviceOutage(snap)) return kUptimeStatusProbeUnreachable;
+  return uptimeStatusAfterProbe(previousStatus: previousStatus, reachable: false);
 }
 
 /// Persist geo-restricted when the probe cannot reach a host that devices still can.
@@ -463,10 +511,12 @@ bool uptimeShouldStartConfirm({
   required String? previousStatus,
   required bool reachable,
   required bool confirmInFlight,
+  bool allowFromExpected = false,
 }) {
   if (reachable || confirmInFlight) return false;
   // Already in a confirmed outage — periodic checks stay quiet.
-  if (previousStatus == 'down' || previousStatus == kUptimeStatusProbeUnreachable || previousStatus == 'disabled') {
+  if (previousStatus == 'down' || previousStatus == 'disabled') return false;
+  if (previousStatus == kUptimeStatusProbeUnreachable && !allowFromExpected) {
     return false;
   }
   // First failure (ok/null), or stranded `confirming` after a process restart.

@@ -34,6 +34,7 @@ import '../health_check/uptime_monitor.dart';
 import '../util/dates.dart';
 import '../util/rollup_reads.dart';
 import '../util/dashboard_links.dart';
+import '../util/redaction.dart';
 import 'admin_routes.dart';
 
 Set<String> _shapeRoles(dynamic node) {
@@ -1283,6 +1284,25 @@ Handler apiRoutes(
       timeline['screenTrail'] = detail.screenTrail;
       timeline['screens'] = await screenStore.labels(id);
       timeline['timelineConfig'] = detail.timelineConfig;
+      DateTime? last;
+      void consider(Object? raw) {
+        final t = raw is DateTime ? raw.toUtc() : DateTime.tryParse('$raw')?.toUtc();
+        if (t == null) return;
+        if (last == null || t.isAfter(last!)) last = t;
+      }
+      consider(timeline['lastSeenAt']);
+      consider(timeline['startedAt']);
+      for (final e in events) {
+        consider(e['occurredAt']);
+      }
+      for (final step in [...?(timeline['timeline'] as List?), ...detail.screenTrail]) {
+        if (step is! Map) continue;
+        consider(step['at'] ?? step['timestamp'] ?? step['time']);
+      }
+      if (detail.truncated) consider(await store.sessionMaxOccurredAt(id, sessionId));
+      if (last != null) timeline['lastSeenAt'] = last!.toIso8601String();
+      final keys = await store.projectRedactKeys(id);
+      timeline = redactReadMap(Map<String, dynamic>.from(timeline), extraKeys: keys);
       return Response.ok(jsonEncode({'ok': true, 'session': timeline}), headers: {'Content-Type': 'application/json'});
     });
   });

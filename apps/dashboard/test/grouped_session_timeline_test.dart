@@ -83,15 +83,15 @@ void main() {
   testWidgets('expands a collapsed visit and opens events', (tester) async {
     Map<String, dynamic>? tapped;
     await _pump(tester, _session(), onTap: (e) => tapped = e);
-    expect(find.text('Screen Load'), findsNothing);
+    expect(find.text('GET /api/feed'), findsNothing);
     expect(find.text('POST /api/orders'), findsOneWidget);
 
     await tester.tap(find.text('Home'));
     await tester.pumpAndSettle();
-    expect(find.text('Screen Load'), findsOneWidget);
+    expect(find.text('Screen Load'), findsWidgets);
     expect(find.text('GET /api/feed'), findsNothing);
 
-    await tester.tap(find.text('Screen Load'));
+    await tester.tap(find.text('Screen Load').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('GET /api/feed'));
     expect(tapped?['id'], '1');
@@ -126,7 +126,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Background / media'), findsNothing);
     expect(find.text('GET /static/banner.png'), findsNothing);
-    expect(find.text('GET /api/feed'), findsOneWidget);
+    expect(find.text('Screen Load'), findsWidgets);
   });
 
   testWidgets('search filters by screen, endpoint, error and status', (tester) async {
@@ -177,7 +177,7 @@ void main() {
       size: const Size(320, 2000),
     );
     expect(find.text('Home'), findsOneWidget);
-    expect(find.textContaining('timing unknown'), findsOneWidget);
+    expect(find.textContaining('timing unknown'), findsNothing);
     expect(find.text('Finished after leaving → Next'), findsOneWidget);
     expect(find.textContaining('Showing the first 2 events'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -200,5 +200,73 @@ void main() {
       ],
     });
     expect(find.byType(BreadcrumbTrail), findsOneWidget);
+  });
+
+  testWidgets('422 stays visible under Errors & Slow only', (tester) async {
+    await _pump(tester, {
+      ..._session(),
+      'events': [
+        _req('v', '/api/validate', 1, method: 'POST', status: 422),
+      ],
+    });
+    await tester.tap(find.text('Errors & Slow only'));
+    await tester.pumpAndSettle();
+    expect(find.text('POST /api/validate'), findsOneWidget);
+  });
+
+  testWidgets('grouped URL shows path and redacted query', (tester) async {
+    await _pump(tester, {
+      'id': 'q1',
+      'startedAt': _at(0),
+      'screenTrail': [
+        {'route': '/home_screen', 'navigationType': 'push', 'at': _at(0)},
+      ],
+      'events': [
+        {
+          ..._req('q', '/outbox', 1),
+          'networkUrl':
+              'https://api.example.com/outbox?securityPassword=SYNTH_PASS_1&ok=1',
+        },
+      ],
+    });
+    expect(find.text('Screen Load'), findsOneWidget);
+    await tester.tap(find.text('Screen Load'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('/outbox?'), findsOneWidget);
+    expect(find.textContaining('SYNTH_PASS_1'), findsNothing);
+    expect(find.textContaining('api.example.com'), findsNothing);
+  });
+
+  testWidgets('Hide background keeps expansion', (tester) async {
+    await _pump(tester, _session());
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    expect(find.text('Screen Load'), findsWidgets);
+    await tester.tap(find.text('Hide background'));
+    await tester.pumpAndSettle();
+    expect(find.text('Screen Load'), findsWidgets);
+    await tester.tap(find.text('Hide background'));
+    await tester.pumpAndSettle();
+    expect(find.text('Screen Load'), findsWidgets);
+  });
+
+  testWidgets('empty visits are compact and hide under filters', (tester) async {
+    await _pump(tester, {
+      'id': 'empty-visit',
+      'startedAt': _at(0),
+      'screenTrail': [
+        {'route': '/home_screen', 'navigationType': 'push', 'at': _at(0)},
+        {'route': '/checkout_screen', 'navigationType': 'push', 'at': _at(20)},
+      ],
+      'events': [_req('1', '/api/pay', 21, method: 'POST', status: 500)],
+    });
+    expect(find.text('Home'), findsOneWidget);
+    expect(find.text('Checkout'), findsOneWidget);
+    expect(find.byIcon(Icons.expand_more), findsNothing);
+
+    await tester.tap(find.text('Errors & Slow only'));
+    await tester.pumpAndSettle();
+    expect(find.text('Home'), findsNothing);
+    expect(find.text('Checkout'), findsOneWidget);
   });
 }

@@ -15,6 +15,7 @@ import '../utils/date_range.dart';
 import '../utils/issue_rules.dart';
 import '../utils/project_roles.dart';
 import '../utils/responsive.dart';
+import '../utils/identity_mode_cache.dart';
 import '../utils/screen_load.dart';
 import '../utils/ui_visibility.dart';
 import '../widgets/page_header.dart';
@@ -559,6 +560,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           'apiHits': {'visible': _apiHitsVisible},
         });
         _writeCache();
+        invalidateIdentityMode(widget.projectId);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
               content: Text(

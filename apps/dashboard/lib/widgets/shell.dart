@@ -10,7 +10,9 @@ import '../services/api_client.dart';
 import '../services/auth_service.dart';
 import '../services/environment_state.dart';
 import '../services/period_state.dart';
+import '../services/screen_cache.dart';
 import '../theme/app_theme.dart';
+import '../utils/screen_load.dart';
 import '../theme/scout_tokens.dart';
 import '../theme/scout_typography.dart';
 import '../utils/date_range.dart';
@@ -22,6 +24,29 @@ import 'filter_bar.dart';
 import 'period_picker.dart';
 import 'scout_logo.dart';
 import 'ui/count_badge.dart';
+
+final _projectNames = <String, String>{};
+
+String? cachedProjectName(String id) {
+  final mem = _projectNames[id];
+  if (mem != null && mem.isNotEmpty) return mem;
+  final projects = ScreenCache.instance.read<List<Map<String, dynamic>>>(screenCacheKey('projects'));
+  if (projects == null) return null;
+  for (final p in projects) {
+    if ('${p['id']}' == id) {
+      final name = p['name']?.toString();
+      if (name != null && name.isNotEmpty) {
+        _projectNames[id] = name;
+        return name;
+      }
+    }
+  }
+  return null;
+}
+
+void cacheProjectName(String id, String name) {
+  if (name.isNotEmpty) _projectNames[id] = name;
+}
 
 class DashboardShell extends StatefulWidget {
   const DashboardShell(
@@ -75,21 +100,35 @@ class _DashboardShellState extends State<DashboardShell> {
     }
     unawaited(_loadEnvFacets(id));
     try {
-      final settings = await _api.fetchProjectSettings(id);
+      final settings = await withScreenLoadTimeout(_api.fetchProjectSettings(id));
+      if (!mounted || widget.projectId != id) return;
       final name = settings['projectName'] as String?;
-      if (mounted) {
-        setState(() {
-          _projectName = name ?? id;
-          _applyNavSettings(settings);
-        });
-      }
+      if (name != null && name.isNotEmpty) cacheProjectName(id, name);
+      setState(() {
+        _projectName = (name != null && name.isNotEmpty) ? name : (cachedProjectName(id) ?? id);
+        _applyNavSettings(settings);
+      });
     } catch (_) {
-      if (mounted) {
-        setState(() {
-          _projectName = id;
-          _wafVisible = true;
-        });
+      if (!mounted || widget.projectId != id) return;
+      var name = cachedProjectName(id);
+      if (name == null) {
+        try {
+          final projects = await withScreenLoadTimeout(_api.fetchProjects());
+          if (!mounted || widget.projectId != id) return;
+          ScreenCache.instance.write(screenCacheKey('projects'), projects);
+          for (final p in projects) {
+            final pid = '${p['id']}';
+            final n = p['name']?.toString();
+            if (n != null && n.isNotEmpty) cacheProjectName(pid, n);
+          }
+          name = cachedProjectName(id);
+        } catch (_) {}
       }
+      if (!mounted || widget.projectId != id) return;
+      setState(() {
+        _projectName = name ?? id;
+        _wafVisible = true;
+      });
     }
   }
 

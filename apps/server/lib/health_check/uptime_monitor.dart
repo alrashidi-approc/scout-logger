@@ -111,12 +111,8 @@ class UptimeMonitorScheduler {
       final previous = target.lastStatus;
       final inFlight = _confirming.contains(key);
 
-      if (reachable) {
-        _bumpConfirm(key);
-        _confirming.remove(key);
-      }
-
       var status = uptimeStatusAfterProbe(previousStatus: previous, reachable: reachable);
+      UptimeDeviceSnapshot? device;
       if (!reachable) {
         status = uptimeRegionAwareStatus(
           probeStatus: probe['status']?.toString(),
@@ -125,16 +121,37 @@ class UptimeMonitorScheduler {
           deviceSuccessesLastHour: await _deviceSuccesses(projectId, target.url),
           fallbackStatus: status,
         );
+        if (target.expectedReachability == kUptimeReachabilityGeoRestricted) {
+          device = await _deviceHealth(projectId, target.url);
+          status = uptimeGeoRestrictedDeviceStatus(previousStatus: previous, snap: device);
+        }
       }
-      final next = _targetFromProbe(target, probe, status: status);
+      final recovered = reachable ||
+          (target.expectedReachability == kUptimeReachabilityGeoRestricted &&
+              status == kUptimeStatusProbeUnreachable);
+      if (recovered) {
+        _bumpConfirm(key);
+        _confirming.remove(key);
+      }
+      var next = _targetFromProbe(target, probe, status: status);
+      if (device != null && uptimeDeviceOutage(device)) {
+        next = next.copyWith(lastDetail: device.detail);
+      }
       updated.add(next);
-      unawaited(_recordProbe(projectId: projectId, url: target.url, probe: probe, status: status));
+      unawaited(_recordProbe(
+        projectId: projectId,
+        url: target.url,
+        probe: probe,
+        status: status,
+        detail: next.lastDetail,
+      ));
 
       if (status != kUptimeStatusProbeUnreachable &&
           uptimeShouldStartConfirm(
             previousStatus: previous,
             reachable: reachable,
             confirmInFlight: inFlight,
+            allowFromExpected: target.expectedReachability == kUptimeReachabilityGeoRestricted,
           )) {
         toConfirm.add(next);
       }
@@ -179,11 +196,25 @@ class UptimeMonitorScheduler {
     }
   }
 
+  Future<UptimeDeviceSnapshot> _deviceHealth(String projectId, String url) async {
+    final store = scout;
+    if (store == null) return const UptimeDeviceSnapshot();
+    final host = Uri.tryParse(url.trim())?.host ?? '';
+    if (host.isEmpty) return const UptimeDeviceSnapshot();
+    try {
+      return await store.recentHostDeviceHealth(projectId, host);
+    } catch (e) {
+      stderr.writeln('uptime device-health query error ($projectId $url): $e');
+      return const UptimeDeviceSnapshot();
+    }
+  }
+
   Future<void> _recordProbe({
     required String projectId,
     required String url,
     required Map<String, dynamic> probe,
     required String status,
+    String? detail,
   }) async {
     try {
       await healthStore.appendUptimeProbe(
@@ -191,7 +222,7 @@ class UptimeMonitorScheduler {
         url: url.trim(),
         status: status,
         latencyMs: (probe['latencyMs'] as num?)?.toInt(),
-        detail: probe['detail']?.toString() ?? probe['status']?.toString(),
+        detail: detail ?? probe['detail']?.toString() ?? probe['status']?.toString(),
       );
     } catch (e) {
       stderr.writeln('uptime probe history error ($projectId $url): $e');
@@ -202,13 +233,14 @@ class UptimeMonitorScheduler {
     UptimeTarget target,
     Map<String, dynamic> probe, {
     required String status,
+    String? detail,
   }) {
     return learnUptimeGeoRestricted(
       target.copyWith(
         lastStatus: status,
         lastCheckedAt: DateTime.now().toUtc(),
         lastLatencyMs: (probe['latencyMs'] as num?)?.toInt(),
-        lastDetail: probe['detail']?.toString() ?? probe['status']?.toString(),
+        lastDetail: detail ?? probe['detail']?.toString() ?? probe['status']?.toString(),
       ),
       status: status,
     );
@@ -224,12 +256,18 @@ class UptimeMonitorScheduler {
     final targets = [
       for (final t in current.targets)
         if (t.url.trim() == url.trim())
-          _targetFromProbe(t, probe, status: status)
+          _targetFromProbe(t, probe, status: status, detail: probe['deviceDetail']?.toString())
         else
           t,
     ];
     await healthStore.saveUptime(projectId, current.copyWith(targets: targets));
-    await _recordProbe(projectId: projectId, url: url, probe: probe, status: status);
+    await _recordProbe(
+      projectId: projectId,
+      url: url,
+      probe: probe,
+      status: status,
+      detail: probe['deviceDetail']?.toString(),
+    );
   }
 
   Future<void> _confirmDown({
@@ -272,17 +310,24 @@ class UptimeMonitorScheduler {
       for (final t in current.targets) {
         if (t.url.trim() == url.trim()) target = t;
       }
-      final status = uptimeRegionAwareStatus(
+      var status = uptimeRegionAwareStatus(
         probeStatus: probe['status']?.toString(),
         probeDetail: probe['detail']?.toString(),
         expectedReachability: target?.expectedReachability ?? kUptimeReachabilityPublic,
         deviceSuccessesLastHour: await _deviceSuccesses(projectId, url),
         fallbackStatus: 'down',
       );
+      if (target?.expectedReachability == kUptimeReachabilityGeoRestricted) {
+        final device = await _deviceHealth(projectId, url);
+        status = uptimeDeviceOutage(device) ? 'down' : kUptimeStatusProbeUnreachable;
+        if (uptimeDeviceOutage(device)) {
+          probe = {...probe, 'deviceDetail': device.detail};
+        }
+      }
       await _persistTargetStatus(projectId: projectId, url: url, probe: probe, status: status);
       if (status != 'down') return;
 
-      final detail = probe['detail']?.toString() ?? 'unreachable';
+      final detail = probe['deviceDetail']?.toString() ?? probe['detail']?.toString() ?? 'unreachable';
       final latencyMs = (probe['latencyMs'] as num?)?.toInt();
       try {
         final injected = onDownAlert;

@@ -822,7 +822,7 @@ class _UptimeStatusRow extends StatelessWidget {
             ),
           if (expected)
             const Text(
-              'Expected from this probe region — not treated as an outage.',
+              'Expected from this probe region — employee traffic is used to detect a real outage.',
               style: TextStyle(fontSize: 12),
             ),
           if (detail != null && !expected)

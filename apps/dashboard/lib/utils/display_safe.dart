@@ -4,7 +4,7 @@ const _hidden = '[hidden]';
 
 final _camelSplit = RegExp(r'[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+');
 final _sepSplit = RegExp(r'[_\-.\s]+');
-final _queryPair = RegExp(r'([?&]?)([^=&\s#]+)=([^&\s#]*)');
+final _queryPair = RegExp(r'([?&]?)([^=&\s#?/]+)=([^&\s#]*)');
 final _jwt = RegExp(r'eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+');
 final _amz = RegExp(r'(X-Amz-[^=&\s]+)=([^&\s]*)', caseSensitive: false);
 
@@ -27,23 +27,37 @@ const _denyWords = {
   'apikey',
   'api_key',
   'key',
+  'username',
+  'email',
+  'phone',
+  'mobile',
   'securpass',
   'securuser',
   'securitypassword',
   'loginuser',
   'civilid',
   'nationalid',
+  'userid',
+  'sessionid',
+  'userpassword',
+  'accesstoken',
 };
 
 bool _keySensitive(String key) {
-  final compact = key.toLowerCase().replaceAll(RegExp(r'[_\-.\s]'), '');
-  if ({'id', 'userid', 'sessionid', 'path', 'url', 'route', 'message'}.contains(compact)) {
+  var decoded = key;
+  if (key.contains('%')) {
+    try {
+      decoded = Uri.decodeQueryComponent(key);
+    } catch (_) {}
+  }
+  final compact = decoded.toLowerCase().replaceAll(RegExp(r'[_\-.\s]'), '');
+  if ({'id', 'path', 'url', 'route', 'message'}.contains(compact)) {
     return false;
   }
   if (_denyWords.contains(compact)) return true;
-  if (key.toLowerCase().startsWith('x-amz-')) return true;
+  if (decoded.toLowerCase().startsWith('x-amz-')) return true;
   final words = <String>[];
-  for (final part in key.split(_sepSplit)) {
+  for (final part in decoded.split(_sepSplit)) {
     if (part.isEmpty) continue;
     words.addAll(_camelSplit.allMatches(part).map((m) => m.group(0)!.toLowerCase()));
   }
@@ -92,4 +106,18 @@ bool isSensitiveDisplayKey(String key) => _keySensitive(key);
 String safeHeaderValue(String key, String value, {bool revealed = false}) {
   if (revealed) return value;
   return isSensitiveDisplayKey(key) ? _hidden : safeText(value);
+}
+
+/// Path + redacted query, without scheme or host.
+String safePathQuery(String url) {
+  final safe = safeText(url);
+  final noHash = safe.split('#').first;
+  final q = noHash.indexOf('?');
+  final pathPart = q < 0 ? noHash : noHash.substring(0, q);
+  final query = q < 0 ? '' : noHash.substring(q);
+  final scheme = pathPart.indexOf('://');
+  if (scheme < 0) return '$pathPart$query';
+  final slash = pathPart.indexOf('/', scheme + 3);
+  final path = slash < 0 ? '/' : pathPart.substring(slash);
+  return '$path$query';
 }
