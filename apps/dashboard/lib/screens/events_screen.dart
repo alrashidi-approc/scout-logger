@@ -33,6 +33,7 @@ class EventsScreen extends StatefulWidget {
     this.initialOffset = 0,
     this.initialView = 'focus',
     this.initialGroupKey,
+    this.api,
   });
 
   final String projectId;
@@ -48,6 +49,7 @@ class EventsScreen extends StatefulWidget {
   final int initialOffset;
   final String initialView;
   final String? initialGroupKey;
+  final ScoutApi? api;
 
   @override
   State<EventsScreen> createState() => _EventsScreenState();
@@ -56,7 +58,12 @@ class EventsScreen extends StatefulWidget {
 class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
   static const _pageSize = 50;
 
+  @override
+  late final api = widget.api ?? ScoutApi();
+
   final _scroll = ScrollController();
+  int _loadGen = 0;
+  bool _loadMoreError = false;
   List<Map<String, dynamic>> _events = [];
   List<Map<String, dynamic>> _groups = [];
   int _offset = 0;
@@ -74,7 +81,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
   @override
   String get projectId => widget.projectId;
 
-  bool get _isGrouped => _view == 'grouped' && (_groupKey == null || _groupKey!.isEmpty);
+  bool get _isGrouped =>
+      _view == 'grouped' && (_groupKey == null || _groupKey!.isEmpty);
 
   String get _cacheKey => screenCacheKey(
         'events',
@@ -95,8 +103,23 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       );
 
   static const _levelOptions = [null, 'error', 'info', 'warning', 'success'];
-  static const _kindOptions = [null, 'errors', 'crash', 'network', 'session', 'log', 'span'];
-  static const _categoryOptions = [null, 'network', 'system', 'crashing', 'logic', 'ui'];
+  static const _kindOptions = [
+    null,
+    'errors',
+    'crash',
+    'network',
+    'session',
+    'log',
+    'span'
+  ];
+  static const _categoryOptions = [
+    null,
+    'network',
+    'system',
+    'crashing',
+    'logic',
+    'ui'
+  ];
 
   bool _ignoreGlobalPeriod = false;
   bool _ignoreGlobalEnv = false;
@@ -136,6 +159,18 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     if (!_restore()) _load();
   }
 
+  void _clearRows() {
+    _events = [];
+    _groups = [];
+    _total = 0;
+    _offset = 0;
+    _cursor = null;
+    _hasMore = false;
+    _loadingMore = false;
+    _loadMoreError = false;
+    hasData = false;
+  }
+
   @override
   void dispose() {
     PeriodState.instance.removeListener(_onGlobalPeriod);
@@ -154,9 +189,11 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       _cursor = null;
     });
     _syncUrl();
+    _loadGen++;
     if (_restore()) {
       setState(() {});
     } else {
+      setState(_clearRows);
       _load();
     }
   }
@@ -172,16 +209,19 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       _cursor = null;
     });
     _syncUrl();
+    _loadGen++;
     if (_restore()) {
       setState(() {});
     } else {
+      setState(_clearRows);
       _load();
     }
   }
 
   void _onScroll() {
     if (!_scroll.hasClients || !_hasMore || _loadingMore || loading) return;
-    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) _loadMore();
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240)
+      _loadMore();
   }
 
   bool _restore() {
@@ -193,7 +233,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     final groups = cached['groups'];
     _groups = groups is List ? groups.cast<Map<String, dynamic>>() : [];
     _offset = cached['offset'] as int? ?? 0;
-    _total = cached['total'] as int? ?? (_isGrouped ? _groups.length : _events.length);
+    _total = cached['total'] as int? ??
+        (_isGrouped ? _groups.length : _events.length);
     _hasMore = cached['hasMore'] == true;
     restoreFacets(cached);
     return true;
@@ -220,10 +261,13 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     if (search.isNotEmpty) q['q'] = search;
     if (_country != null) q['country'] = _country!;
     q.addAll(facetQuery);
-    if (_view != 'focus' || _groupKey != null) q['view'] = _groupKey != null ? 'all' : _view;
+    if (_view != 'focus' || _groupKey != null)
+      q['view'] = _groupKey != null ? 'all' : _view;
     if (_groupKey != null) q['group'] = _groupKey!;
     if (_offset > 0) q['offset'] = '$_offset';
-    final uri = Uri(path: '/p/${widget.projectId}/events', queryParameters: q.isEmpty ? null : q);
+    final uri = Uri(
+        path: '/p/${widget.projectId}/events',
+        queryParameters: q.isEmpty ? null : q);
     context.go(uri.toString());
   }
 
@@ -232,6 +276,7 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       _offset = 0;
       _cursor = null;
     }
+    final gen = ++_loadGen;
     return loadList(
       () => api.fetchEvents(
         widget.projectId,
@@ -253,17 +298,25 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       (page) {
         _events = jsonListMaps(page['events']);
         _groups = jsonListMaps(page['groups']);
-        _total = page['total'] as int? ?? (_isGrouped ? _groups.length : _events.length);
+        _total = page['total'] as int? ??
+            (_isGrouped ? _groups.length : _events.length);
         _hasMore = page['hasMore'] == true;
         _offset = page['offset'] as int? ?? _offset;
         _cursor = page['nextCursor'] as String?;
+        _loadMoreError = false;
       },
+      isCurrent: () => gen == _loadGen,
+      onFailed: _clearRows,
     );
   }
 
   Future<void> _loadMore() async {
     if (_loadingMore || !_hasMore) return;
-    setState(() => _loadingMore = true);
+    final gen = _loadGen;
+    setState(() {
+      _loadingMore = true;
+      _loadMoreError = false;
+    });
     try {
       final page = await api.fetchEvents(
         widget.projectId,
@@ -282,7 +335,7 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
         view: _groupKey != null ? 'all' : _view,
         groupKey: _groupKey,
       );
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         if (_isGrouped) {
           _groups = [..._groups, ...jsonListMaps(page['groups'])];
@@ -295,7 +348,12 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
       });
       writeCache();
     } catch (_) {
-      if (mounted) setState(() => _loadingMore = false);
+      if (mounted && gen == _loadGen) {
+        setState(() {
+          _loadingMore = false;
+          _loadMoreError = true;
+        });
+      }
     }
   }
 
@@ -350,13 +408,16 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     if (setEnvironment || clearEnvironment) {
       _ignoreGlobalEnv = true;
       EnvironmentState.instance.bindProject(widget.projectId);
-      EnvironmentState.instance.setEnvironment(clearEnvironment ? null : environment);
+      EnvironmentState.instance
+          .setEnvironment(clearEnvironment ? null : environment);
       _ignoreGlobalEnv = false;
     }
     _syncUrl();
+    _loadGen++;
     if (_restore()) {
       setState(() {});
     } else {
+      setState(_clearRows);
       _load();
     }
   }
@@ -376,7 +437,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
     if (appVersion != null) parts.add('v$appVersion');
     if (deviceName != null) parts.add(deviceName!);
     final shown = _isGrouped ? _groups.length : _events.length;
-    if (_total == 0) return '${parts.join(' · ')} · 0 ${_isGrouped ? 'groups' : 'events'}';
+    if (_total == 0)
+      return '${parts.join(' · ')} · 0 ${_isGrouped ? 'groups' : 'events'}';
     return '${parts.join(' · ')} · showing $shown of $_total';
   }
 
@@ -420,7 +482,11 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                     title: 'Events',
                     subtitle: _filterSummary(),
                     period: period,
-                    actions: [IconButton(onPressed: () => _load(resetOffset: true), icon: const Icon(Icons.refresh))],
+                    actions: [
+                      IconButton(
+                          onPressed: () => _load(resetOffset: true),
+                          icon: const Icon(Icons.refresh))
+                    ],
                   ),
                 ),
               ),
@@ -435,7 +501,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                           ButtonSegment(
                             value: 'focus',
                             label: Text(Labels.errorsOnly.label),
-                            icon: const Icon(Icons.center_focus_strong, size: 16),
+                            icon:
+                                const Icon(Icons.center_focus_strong, size: 16),
                           ),
                           ButtonSegment(
                             value: 'all',
@@ -449,16 +516,19 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                           ),
                         ],
                         selected: {_groupKey != null ? 'all' : _view},
-                        onSelectionChanged: (s) => _apply(view: s.first, clearGroup: true),
+                        onSelectionChanged: (s) =>
+                            _apply(view: s.first, clearGroup: true),
                       ),
                       if (_groupKey != null) ...[
                         const SizedBox(height: 10),
                         Align(
                           alignment: Alignment.centerLeft,
                           child: TextButton.icon(
-                            onPressed: () => _apply(view: 'grouped', clearGroup: true),
+                            onPressed: () =>
+                                _apply(view: 'grouped', clearGroup: true),
                             icon: const Icon(Icons.arrow_back, size: 16),
-                            label: Text('Back to groups · ${_groupBackLabel()}'),
+                            label:
+                                Text('Back to groups · ${_groupBackLabel()}'),
                           ),
                         ),
                       ] else if (_view == 'focus') ...[
@@ -470,39 +540,55 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                       ],
                       const SizedBox(height: 12),
                       FilterBar(
-                        searchHint: 'Message, URL, device, trace ID, user, session…',
+                        searchHint:
+                            'Message, URL, device, trace ID, user, session…',
                         searchValue: search,
                         onSearch: (q) => _apply(search: q),
                         levelOptions: _levelOptions,
                         levelSelected: _levelFilter,
-                        onLevelSelected: (l) => _apply(level: l, setLevel: true),
+                        onLevelSelected: (l) =>
+                            _apply(level: l, setLevel: true),
                         typeOptions: _kindOptions,
                         typeSelected: _kindFilter,
                         onTypeSelected: (t) => _apply(kind: t, setKind: true),
-                        categoryOptions: UiVisibilityStore.instance.isShown(UiVisibilityKeys.uiErrors)
+                        categoryOptions: UiVisibilityStore.instance
+                                .isShown(UiVisibilityKeys.uiErrors)
                             ? _categoryOptions
-                            : [for (final c in _categoryOptions) if (c != 'ui') c],
+                            : [
+                                for (final c in _categoryOptions)
+                                  if (c != 'ui') c
+                              ],
                         categorySelected: _categoryFilter,
-                        onCategorySelected: (c) => _apply(category: c, setCategory: true),
+                        onCategorySelected: (c) =>
+                            _apply(category: c, setCategory: true),
                         appVersionOptions: appVersions,
                         appVersionSelected: appVersion,
-                        onAppVersionSelected: (v) =>
-                            _apply(appVersion: v, setAppVersion: true, clearAppVersion: v == null),
+                        onAppVersionSelected: (v) => _apply(
+                            appVersion: v,
+                            setAppVersion: true,
+                            clearAppVersion: v == null),
                         deviceNameOptions: deviceNames,
                         deviceNameSelected: deviceName,
-                        onDeviceNameSelected: (v) =>
-                            _apply(deviceName: v, setDeviceName: true, clearDeviceName: v == null),
+                        onDeviceNameSelected: (v) => _apply(
+                            deviceName: v,
+                            setDeviceName: true,
+                            clearDeviceName: v == null),
                       ),
                     ],
                   ),
                 ),
               ),
               if (loading)
-                const SliverFillRemaining(hasScrollBody: false, child: LoadingView(layout: PlaceholderLayout.events))
+                const SliverFillRemaining(
+                    child: LoadingView(layout: PlaceholderLayout.events))
               else if (error != null && !hasData)
                 SliverFillRemaining(
                   hasScrollBody: false,
-                  child: ErrorPanel(message: formatLoadError(error!), onRetry: () => _load()),
+                  child: ErrorPanel(
+                    message:
+                        '${formatLoadError(error!)} Narrow the period and retry.',
+                    onRetry: () => _load(),
+                  ),
                 )
               else if (empty)
                 const SliverFillRemaining(
@@ -510,7 +596,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                   child: EmptyState(
                     icon: Icons.inbox_outlined,
                     title: 'No events',
-                    subtitle: 'Try Focus→All, adjust filters, or widen the time range',
+                    subtitle:
+                        'Try Focus→All, adjust filters, or widen the time range',
                   ),
                 )
               else ...[
@@ -520,11 +607,15 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                     delegate: SliverChildBuilderDelegate(
                       (context, i) {
                         if (_isGrouped) {
-                          return EventGroupCard(group: _groups[i], onTap: () => _openGroup(_groups[i]));
+                          return EventGroupCard(
+                              group: _groups[i],
+                              onTap: () => _openGroup(_groups[i]));
                         }
                         return RouteLink(
-                          path: '/p/${widget.projectId}/events/${_events[i]['id']}',
-                          builder: (open) => EventCard(event: _events[i], onTap: open),
+                          path:
+                              '/p/${widget.projectId}/events/${_events[i]['id']}',
+                          builder: (open) =>
+                              EventCard(event: _events[i], onTap: open),
                         );
                       },
                       childCount: _isGrouped ? _groups.length : _events.length,
@@ -535,7 +626,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                   padding: insets.copyWith(top: 8, bottom: pad),
                   sliver: SliverToBoxAdapter(
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
                       decoration: BoxDecoration(
                         color: AppTheme.panel,
                         borderRadius: BorderRadius.circular(12),
@@ -546,11 +638,23 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
                           Expanded(
                             child: Text(
                               '${_isGrouped ? _groups.length : _events.length} of $_total',
-                              style: const TextStyle(fontSize: 12, color: AppTheme.muted, fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppTheme.muted,
+                                  fontWeight: FontWeight.w600),
                             ),
                           ),
                           if (_loadingMore)
-                            const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2))
+                          else if (_loadMoreError)
+                            OutlinedButton(
+                              onPressed: loading ? null : _loadMore,
+                              child: const Text("Couldn't load more · Retry"),
+                            )
                           else if (_hasMore)
                             OutlinedButton(
                               onPressed: loading ? null : _loadMore,
@@ -569,7 +673,8 @@ class _EventsScreenState extends State<EventsScreen> with ProjectListFilters {
           Positioned.fill(
             child: ColoredBox(
               color: AppTheme.bg.withValues(alpha: 0.92),
-              child: const ScoutRefreshShimmer(layout: PlaceholderLayout.events),
+              child:
+                  const ScoutRefreshShimmer(layout: PlaceholderLayout.events),
             ),
           ),
       ],

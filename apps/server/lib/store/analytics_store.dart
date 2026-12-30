@@ -8,8 +8,11 @@ import '../patterns/journey_runner.dart';
 import '../util/dates.dart';
 import '../util/event_filters.dart';
 import '../util/event_trend.dart';
+import '../util/redaction.dart';
 import '../util/rollup_reads.dart';
+import '../util/session_list_filter.dart';
 import '../util/user_identity.dart';
+import 'screen_store.dart';
 import 'scout_store.dart' show sqlKnownIssue, sqlSignalIssue;
 
 /// Product analytics queries — funnels, retention, releases, session timelines.
@@ -374,6 +377,361 @@ class AnalyticsStore {
               'isGuest': isGuestAppUser(userId: r[1]?.toString()),
             })
         .toList();
+  }
+
+  /// Sessions list with optional screen/endpoint/session filters.
+  /// Filtered scans use [app_sessions_project_started] and at most two
+  /// candidate batches of [kSessionCandidateBatch] (documented at 100;
+  /// events are capped at 101 per session in one unnest/LATERAL read).
+  Future<Map<String, dynamic>> listSessionsPage(
+    String projectId, {
+    TimeWindow? window,
+    int limit = 50,
+    String? cursor,
+    String? userId,
+    SessionListFilter filter = const SessionListFilter(),
+  }) async {
+    return db.timed('3s', (conn) async {
+      final filtered = filter.active;
+      if (filtered &&
+          cursor != null &&
+          cursor.isNotEmpty &&
+          !cursor.startsWith(kSessionFilterCursorPrefix)) {
+        throw const FormatException('Invalid session cursor');
+      }
+      if (!filtered &&
+          cursor != null &&
+          cursor.startsWith(kSessionFilterCursorPrefix)) {
+        throw const FormatException('Invalid session cursor');
+      }
+      final w = filtered
+          ? boundSessionFilterWindow(window ?? TimeWindow.lastDays(7))
+          : (window ?? TimeWindow.lastDays(7));
+      final pageSize = filtered ? limit.clamp(1, 50) : limit.clamp(1, 200);
+      final uid = userId?.trim();
+      final hasUser = uid != null && uid.isNotEmpty;
+
+      final settingsRows = await conn.execute(
+        Sql.named('SELECT settings FROM projects WHERE id = @id'),
+        parameters: {'id': projectId},
+      );
+      final rawSettings = settingsRows.firstOrNull?[0];
+      final settings = rawSettings is Map
+          ? Map<String, dynamic>.from(rawSettings)
+          : <String, dynamic>{};
+      final extraKeys = extraKeysFromSettings(settings);
+      final sdk = ProjectRemoteConfig.fromSettings(settings).sdk.resolved();
+      final sdkJson = sdk.toJson();
+      final friction = settings['friction'] is Map
+          ? Map<String, dynamic>.from(settings['friction'] as Map)
+          : const <String, dynamic>{};
+      final timelineConfig = SessionTimelineConfig.fromJson({
+        'expectedNetworkResponses': sdkJson['expectedNetworkResponses'] ?? [],
+        'networkFaultByStatusCode': sdkJson['networkFaultByStatusCode'] ?? {},
+        'networkIgnoreStatusCodes': sdkJson['networkIgnoreStatusCodes'] ?? [],
+        'networkSlowThresholdMs': sdk.networkSlowThresholdMs ?? 3000,
+        'ignoredEndpoints': friction['ignoredEndpoints'],
+      });
+      final labels = filter.screen == null
+          ? const <Map<String, dynamic>>[]
+          : await ScreenStore(db).labels(projectId);
+      final screenKeys = filter.screen == null
+          ? <String>{}
+          : screenKeysForQuery(filter.screen!, labels);
+
+      Map<String, dynamic> rowOf(ResultRow r) => {
+            'id': r[0],
+            'userId': r[1],
+            'startedAt': (r[2] as DateTime).toUtc(),
+            'endedAt': r[3] == null ? null : (r[3] as DateTime).toUtc(),
+            'durationMs': r[4],
+            'lastSeenAt': r[5] == null ? null : (r[5] as DateTime).toUtc(),
+            'routeTrail': r[6] is List
+                ? [for (final t in r[6] as List) t.toString()]
+                : const <String>[],
+          };
+
+      Future<List<Map<String, dynamic>>> candidates({
+        required int lim,
+        DateTime? afterAt,
+        String? afterId,
+        required bool byStarted,
+      }) async {
+        final sid = filter.session;
+        final rows = await conn.execute(
+          Sql.named('''
+            SELECT s.id, s.user_id, s.started_at, s.ended_at, s.duration_ms,
+                   s.last_seen_at, s.route_trail
+            FROM app_sessions s
+            WHERE s.project_id = @pid
+              AND (@since::timestamptz IS NULL OR s.started_at >= @since::timestamptz)
+              AND (@until::timestamptz IS NULL OR s.started_at < @until::timestamptz)
+              AND (
+                @ct::timestamptz IS NULL
+                OR (
+                  CASE WHEN @byStarted THEN s.started_at
+                       ELSE COALESCE(s.last_seen_at, s.started_at) END,
+                  s.id
+                ) < (@ct::timestamptz, @cid::text)
+              )
+              AND (
+                @sid::text IS NULL
+                OR s.id = @sid::text
+                OR s.id LIKE @like ESCAPE '\\'
+              )
+              AND (
+                @uid::text IS NULL
+                OR s.user_id = @uid::text
+                OR s.user_id IN (
+                  SELECT DISTINCT install_id FROM events
+                  WHERE project_id = @pid AND user_id = @uid::text
+                    AND install_id IS NOT NULL AND user_id <> install_id
+                )
+              )
+            ORDER BY
+              CASE WHEN @byStarted THEN s.started_at
+                   ELSE COALESCE(s.last_seen_at, s.started_at) END DESC,
+              s.id DESC
+            LIMIT @lim
+          '''),
+          parameters: {
+            'pid': projectId,
+            'lim': lim,
+            'ct': afterAt,
+            'cid': afterId,
+            'byStarted': byStarted,
+            'sid': sid,
+            'like': sid == null ? null : '${escapeLike(sid)}%',
+            'uid': hasUser ? uid : null,
+            ...timeParams(w),
+          },
+        );
+        return [for (final r in rows) rowOf(r)];
+      }
+
+      Future<({Map<String, List<SessionScanEvent>> byId, bool scanLimited})>
+          loadEvents(List<String> ids) async {
+        if (ids.isEmpty) {
+          return (byId: <String, List<SessionScanEvent>>{}, scanLimited: false);
+        }
+        final rows = await conn.execute(
+          Sql.named('''
+            SELECT c.sid, e.type, e.occurred_at, e.route, e.status_code,
+                   e.content_type, e.level,
+                   e.payload->'network'->>'method' AS method,
+                   e.payload->'screen'->>'currentRoute' AS screen,
+                   e.is_error,
+                   e.failure_kind,
+                   e.payload->'network'->>'error' AS network_error
+            FROM unnest(@ids::text[]) AS c(sid)
+            CROSS JOIN LATERAL (
+              SELECT type, occurred_at, route, status_code, content_type, level,
+                     payload, is_error, failure_kind
+              FROM events
+              WHERE project_id = @pid AND session_id = c.sid
+              ORDER BY occurred_at DESC
+              LIMIT 101
+            ) e
+          '''),
+          parameters: {'pid': projectId, 'ids': ids},
+        );
+        final byId = <String, List<SessionScanEvent>>{};
+        final counts = <String, int>{};
+        for (final r in rows) {
+          final sid = r[0] as String;
+          counts[sid] = (counts[sid] ?? 0) + 1;
+          if ((counts[sid] ?? 0) > kSessionEventsCap) continue;
+          (byId[sid] ??= []).add(SessionScanEvent(
+            type: '${r[1]}',
+            at: (r[2] as DateTime).toUtc(),
+            route: r[3]?.toString(),
+            statusCode:
+                r[4] is int ? r[4] as int : int.tryParse('${r[4] ?? ''}'),
+            contentType: r[5]?.toString(),
+            level: r[6]?.toString(),
+            method: r[7]?.toString(),
+            screen: r[8]?.toString(),
+            isError: r[9] == true,
+            failureKind: r[10]?.toString(),
+            error: r[11]?.toString(),
+          ));
+        }
+        return (
+          byId: byId,
+          scanLimited: counts.values.any((n) => n > kSessionEventsCap),
+        );
+      }
+
+      Map<String, dynamic> present(
+        Map<String, dynamic> s,
+        List<SessionScanEvent> events,
+      ) {
+        final started = s['startedAt'] as DateTime;
+        final ended = s['endedAt'] as DateTime?;
+        final seen = s['lastSeenAt'] as DateTime?;
+        DateTime? latest;
+        for (final e in events) {
+          if (latest == null || e.at.isAfter(latest)) latest = e.at;
+        }
+        final stored = s['durationMs'] is num
+            ? (s['durationMs'] as num).toInt()
+            : int.tryParse('${s['durationMs'] ?? ''}');
+        final duration = sessionDisplayDurationMs(
+          startedAt: started,
+          endedAt: ended,
+          lastSeenAt: seen,
+          latestEventAt: latest,
+          storedMs: stored,
+        );
+        return {
+          'id': s['id'],
+          'userId': s['userId'],
+          'startedAt': started.toIso8601String(),
+          'endedAt': ended?.toIso8601String(),
+          'durationMs': duration,
+          'lastSeenAt': seen?.toIso8601String(),
+          'isActive': ended == null,
+          'isGuest': isGuestAppUser(userId: s['userId']?.toString()),
+          if (sessionMainAction(
+            events: events,
+            config: timelineConfig,
+            extraKeys: extraKeys,
+            sessionStartedAt: started,
+            endpoint: filter.endpoint,
+            method: filter.method,
+          )
+              case final action?)
+            'mainAction': action,
+        };
+      }
+
+      bool matches(Map<String, dynamic> s, List<SessionScanEvent> events) {
+        if (filter.screen != null) {
+          final screens = <String?>[
+            for (final e in events) ...[
+              e.screen,
+              if (e.type != 'network') e.route,
+            ],
+          ];
+          if (!sessionMatchesScreen(
+            query: filter.screen!,
+            keys: screenKeys,
+            screens: screens,
+            trail: s['routeTrail'] as List<String>,
+          )) {
+            return false;
+          }
+        }
+        if (filter.endpoint != null &&
+            !events.any((e) => eventMatchesEndpoint(
+                  fragment: filter.endpoint!,
+                  method: filter.method,
+                  type: e.type,
+                  route: e.route,
+                  eventMethod: e.method,
+                ))) {
+          return false;
+        }
+        return true;
+      }
+
+      bool hidden(Map<String, dynamic> row, List<SessionScanEvent> events) {
+        if (!filter.hideEmpty) return false;
+        final fail = events
+            .any((e) => e.isError || e.type == 'error' || e.type == 'crash');
+        return hideEmptySession(
+          open: row['isActive'] == true,
+          durationMs: row['durationMs'] as int? ?? 0,
+          hasFailure: fail,
+        );
+      }
+
+      if (!filtered) {
+        final cur = parseEventCursor(cursor);
+        final rows = await candidates(
+          lim: pageSize + 1,
+          afterAt: cur?.at,
+          afterId: cur?.id,
+          byStarted: false,
+        );
+        final hasMore = rows.length > pageSize;
+        final page = hasMore ? rows.sublist(0, pageSize) : rows;
+        final loaded =
+            await loadEvents([for (final s in page) s['id'] as String]);
+        final sessions = [
+          for (final s in page) present(s, loaded.byId[s['id']] ?? const []),
+        ];
+        return {
+          'sessions': sessions,
+          'hasMore': hasMore,
+          if (hasMore && page.isNotEmpty)
+            'nextCursor': encodeEventCursor(
+              (page.last['lastSeenAt'] as DateTime?) ??
+                  page.last['startedAt'] as DateTime,
+              page.last['id'] as String,
+            ),
+          'scanLimited': loaded.scanLimited,
+        };
+      }
+
+      final cur = parseFilteredSessionCursor(cursor);
+      var afterAt = cur?.at;
+      var afterId = cur?.id;
+      final matched = <Map<String, dynamic>>[];
+      var scanLimited = false;
+      Map<String, dynamic>? lastExamined;
+      var moreCandidates = false;
+
+      for (var batch = 0; batch < 2 && matched.length < pageSize; batch++) {
+        final rows = await candidates(
+          lim: kSessionCandidateBatch,
+          afterAt: afterAt,
+          afterId: afterId,
+          byStarted: true,
+        );
+        if (rows.isEmpty) {
+          moreCandidates = false;
+          break;
+        }
+        final loaded =
+            await loadEvents([for (final s in rows) s['id'] as String]);
+        scanLimited = scanLimited || loaded.scanLimited;
+        var i = 0;
+        for (; i < rows.length; i++) {
+          final s = rows[i];
+          lastExamined = s;
+          final events = loaded.byId[s['id']] ?? const <SessionScanEvent>[];
+          if (!matches(s, events)) continue;
+          final row = present(s, events);
+          if (hidden(row, events)) continue;
+          matched.add(row);
+          if (matched.length >= pageSize) {
+            i++;
+            break;
+          }
+        }
+        moreCandidates =
+            i < rows.length || rows.length == kSessionCandidateBatch;
+        if (matched.length >= pageSize) break;
+        if (rows.length < kSessionCandidateBatch) {
+          moreCandidates = false;
+          break;
+        }
+        afterAt = rows.last['startedAt'] as DateTime;
+        afterId = rows.last['id'] as String;
+      }
+
+      return {
+        'sessions': matched,
+        'hasMore': moreCandidates,
+        if (moreCandidates && lastExamined != null)
+          'nextCursor': encodeFilteredSessionCursor(
+            lastExamined['startedAt'] as DateTime,
+            lastExamined['id'] as String,
+          ),
+        'scanLimited': scanLimited,
+      };
+    });
   }
 
   Future<Map<String, dynamic>?> sessionTimeline(
@@ -1868,7 +2226,8 @@ class AnalyticsStore {
     final idle = stats.first[0] == 0;
     if (idle) {
       final known = await conn.execute(
-        Sql.named('SELECT 1 FROM events WHERE project_id = @pid AND user_id = @uid LIMIT 1'),
+        Sql.named(
+            'SELECT 1 FROM events WHERE project_id = @pid AND user_id = @uid LIMIT 1'),
         parameters: {'pid': projectId, 'uid': userId},
       );
       if (known.isEmpty) return null;

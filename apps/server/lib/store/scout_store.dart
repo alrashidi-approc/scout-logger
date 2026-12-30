@@ -3449,7 +3449,10 @@ class ScoutStore {
                                 ELSE s.p->'action' END,
                  'traceId', s.p->'traceId',
                  'deviceOnline', s.p->'device'->'isOnline',
-                 'errorType', COALESCE(s.p->>'errorType', s.p->>'exceptionType', s.p->>'exception')
+                 'errorType', COALESCE(s.p->>'errorType', s.p->>'exceptionType', s.p->>'exception'),
+                 'reason', s.p->'reason',
+                 'startedAt', s.p->'startedAt',
+                 'sessionStartedAt', s.p->'session'->'startedAt'
                ) AS extra,
                i.status, i.title, s.p->'network'->>'url' IS NULL,
                CASE WHEN s.n = 1 THEN ${steps('screenTrail')} END AS trail,
@@ -3547,6 +3550,8 @@ class ScoutStore {
         'actionName': action is Map ? text(action['name']) : null,
         'sessionAction': action is String ? text(action) : null,
         if (ignored) 'ignoredByProject': true,
+        if (_previousSessionEnd(r[1]?.toString(), action, extra))
+          'previousSessionEnd': true,
       });
     }
 
@@ -3778,6 +3783,207 @@ class ScoutStore {
         if (highlightId != null) 'isCurrent': r[0] == highlightId,
       };
 
+  Future<Map<String, dynamic>> _projectSettings(
+      Session conn, String projectId) async {
+    final rows = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    return _asMap(rows.firstOrNull?[0]);
+  }
+
+  Future<({List<String>? ids, String? textQ})> _sessionSearchIds(
+    String projectId,
+    String? q,
+    TimeWindow w,
+  ) async {
+    final parsed = parseSessionSearchQuery(q);
+    if (parsed == null) return (ids: null, textQ: q);
+    try {
+      final rows = await db.search(q, (s) async {
+        if (parsed.fullId) {
+          return s.execute(
+            Sql.named('''
+              SELECT id FROM app_sessions
+              WHERE project_id = @pid AND id = @id
+              LIMIT 1
+            '''),
+            parameters: {'pid': projectId, 'id': parsed.prefix},
+          );
+        }
+        final since = w.since == null
+            ? null
+            : DateTime.parse(w.since!)
+                .toUtc()
+                .subtract(const Duration(hours: 24))
+                .toIso8601String();
+        return s.execute(
+          Sql.named('''
+            SELECT id FROM app_sessions
+            WHERE project_id = @pid
+              AND (@since::timestamptz IS NULL OR started_at >= @since::timestamptz)
+              AND (@until::timestamptz IS NULL OR started_at < @until::timestamptz)
+              AND id LIKE @like ESCAPE '\\'
+            LIMIT 21
+          '''),
+          parameters: {
+            'pid': projectId,
+            'since': since,
+            'until': w.until,
+            'like': sqlLikePrefix(parsed.prefix),
+          },
+        );
+      });
+      if (rows.length > 20) {
+        throw SessionPrefixException(
+            'Session id prefix matches too many sessions; enter a longer prefix');
+      }
+      final ids = [for (final r in rows) r[0] as String];
+      if (ids.isNotEmpty) return (ids: ids, textQ: null);
+      if (parsed.explicit) return (ids: const <String>[], textQ: null);
+      return (ids: null, textQ: q);
+    } on SearchTimeoutException {
+      rethrow;
+    }
+  }
+
+  Map<String, dynamic> _emptyEventPage({
+    required String view,
+    required int lim,
+    required int off,
+  }) =>
+      {
+        'view': view,
+        'events': const <Map<String, dynamic>>[],
+        'groups': const <Map<String, dynamic>>[],
+        'total': 0,
+        'limit': lim,
+        'offset': off,
+        'hasMore': false,
+      };
+
+  void _annotateNetworkRow(
+    Map<String, dynamic> e, {
+    required ProjectSdkConfig sdk,
+    required Set<String> ignored,
+  }) {
+    final type = e['type']?.toString() ?? '';
+    if (type == 'crash' || type == 'error') return;
+    if (type != 'network' && type != 'span') return;
+    final url = e['networkUrl']?.toString() ?? e['route']?.toString();
+    final method = e['method']?.toString();
+    final status = int.tryParse('${e['statusCode'] ?? ''}');
+    final failureKind =
+        e['failureKind']?.toString() ?? e['faultKind']?.toString();
+    final expected = matchExpectedNetworkResponse(
+      rules: sdk.expectedNetworkRules,
+      method: method,
+      url: url,
+      statusCode: status,
+      failureKind: failureKind,
+    );
+    final route = normalizeRoute(url ?? '');
+    final ignoredEndpoint = route.isNotEmpty && ignored.contains(route);
+    final ignoreStatus = status != null &&
+        (sdk.networkIgnoreStatusCodes ?? const []).contains(status);
+    if (expected != null) {
+      e['isExpected'] = true;
+      final label = expected.displayLabel;
+      if (label.isNotEmpty) e['expectedLabel'] = label;
+    }
+    if (ignoredEndpoint || ignoreStatus) e['isIgnored'] = true;
+    final network = <String, dynamic>{
+      if (status != null) 'statusCode': status,
+      if (method != null) 'method': method,
+      if (url != null) 'url': url,
+      if (failureKind != null) 'failureKind': failureKind,
+    };
+    final fault = expected != null
+        ? expectedNetworkFaultInfo(note: expected.displayLabel)
+        : classifyNetworkFault(network,
+            faultOverrides: sdk.networkFaultOverrides);
+    e['faultClass'] = fault.faultClass.name;
+    e['faultLabel'] = fault.label;
+    e['displayFaultKind'] = fault.kind;
+  }
+
+  void _redactListFields(Map<String, dynamic> e, Set<String> keys) {
+    for (final field in [
+      'message',
+      'route',
+      'networkUrl',
+      'title',
+      'matchSnippet',
+    ]) {
+      final v = e[field];
+      if (v is! String || v.isEmpty) continue;
+      e[field] =
+          field == 'message' || field == 'title' || field == 'matchSnippet'
+              ? redactText(v, extraKeys: keys)
+              : redactUrl(v, extraKeys: keys);
+    }
+  }
+
+  Future<void> _annotateGroupedExpected(
+    Session conn, {
+    required String projectId,
+    required List<Map<String, dynamic>> groups,
+    required TimeWindow w,
+    required ProjectSdkConfig sdk,
+    required Set<String> ignored,
+    required Set<String> keys,
+  }) async {
+    final ids = [
+      for (final g in groups)
+        if (g['sampleEventId'] != null) g['sampleEventId'].toString(),
+    ];
+    if (ids.isEmpty) return;
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT id, type, route,
+               COALESCE(status_code::text, payload->'network'->>'statusCode'),
+               payload->'network'->>'method',
+               payload->'network'->>'url',
+               payload->'network'->'readable'->>'faultKind'
+        FROM events
+        WHERE project_id = @pid
+          AND id = ANY(@ids::text[])
+          AND (@since::timestamptz IS NULL OR occurred_at >= @since::timestamptz)
+          AND (@until::timestamptz IS NULL OR occurred_at < @until::timestamptz)
+      '''),
+      parameters: {
+        'pid': projectId,
+        'ids': ids,
+        ...timeParams(w),
+      },
+    );
+    final byId = {
+      for (final r in rows)
+        r[0].toString(): {
+          'type': r[1],
+          'route': r[2],
+          'statusCode': r[3]?.toString(),
+          'method': r[4],
+          'networkUrl': r[5] ?? r[2],
+          'faultKind': r[6],
+        }
+    };
+    for (final g in groups) {
+      _redactListFields(g, keys);
+      if (g['type']?.toString() != 'network' || g['issueId'] != null) continue;
+      final sample = byId[g['sampleEventId']?.toString()];
+      if (sample == null) continue;
+      _annotateNetworkRow(sample, sdk: sdk, ignored: ignored);
+      if (sample['isExpected'] == true) {
+        g['isExpected'] = true;
+        if (sample['expectedLabel'] != null) {
+          g['expectedLabel'] = sample['expectedLabel'];
+        }
+      }
+      if (sample['isIgnored'] == true) g['isIgnored'] = true;
+    }
+  }
+
   Future<Map<String, dynamic>> listEvents(
     String projectId, {
     int limit = 50,
@@ -3827,14 +4033,23 @@ class ScoutStore {
     List<String> wafEnvs = const [];
     List<String> wafVers = const [];
     Map<String, dynamic>? wafClient;
+    final settings = await _projectSettings(conn, projectId);
+    final extraKeys = mergeExtraKeys(settings: settings);
+    final sdk = ProjectRemoteConfig.fromSettings(settings).sdk.resolved();
+    final ignored = {
+      for (final e
+          in (_frictionFromSettings(settings)['ignoredEndpoints'] as List? ??
+              const []))
+        normalizeRoute('$e'),
+    }..remove('');
+    final sessionSearch = await _sessionSearchIds(projectId, q, w);
+    if (sessionSearch.ids != null && sessionSearch.ids!.isEmpty) {
+      return _emptyEventPage(
+          view: grouped ? 'grouped' : normalizedView, lim: lim, off: off);
+    }
+    final textQ = sessionSearch.textQ;
+    final sessionIds = sessionSearch.ids;
     if (isWaf) {
-      final settingsRows = await conn.execute(
-        Sql.named('SELECT settings FROM projects WHERE id = @id'),
-        parameters: {'id': projectId},
-      );
-      final raw = settingsRows.isEmpty ? null : settingsRows.first[0];
-      final settings =
-          raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
       final waf = WafRejectConfig.fromJson(
         settings['waf'] is Map
             ? Map<String, dynamic>.from(settings['waf'] as Map)
@@ -3854,6 +4069,9 @@ class ScoutStore {
           AND (
             @kind::text IS NULL
             OR (@kind::text = 'errors' AND ${sqlIsErrorEvent()})
+            -- Expected-response exclusion is applied at read time only: events.route
+            -- is host+path and rules use normalized paths, so a pre-page SQL filter
+            -- cannot match status+method+route reliably without hiding other 404s.
             OR (@kind::text = 'waf' AND ${sqlIsWafRejectEvent(statusCodes: wafCodes, contentTypes: wafTypes, promoted: promoted, payload: _payload())})
             OR (@kind::text <> 'errors' AND @kind::text <> 'waf' AND type = @kind::text)
           )
@@ -3866,6 +4084,7 @@ class ScoutStore {
           )
           AND (@category::text IS NULL OR COALESCE(category, ${_payload()}->>'category') = @category::text)
           AND (@q::text IS NULL OR ${sqlSearchMatch(sqlEventSearchText())})
+          AND (@sids::text[] IS NULL OR session_id = ANY(@sids::text[]))
           AND (@country::text IS NULL OR country = @country::text)
           ${hasUser ? 'AND $userOrGuestEventsSql' : ''}
           ${sqlEventFacetFilters()}
@@ -3879,7 +4098,8 @@ class ScoutStore {
       'kind': kind,
       'level': level,
       'category': category,
-      'q': q,
+      'q': textQ,
+      'sids': sessionIds,
       'country': country,
       'env': environment,
       'ver': appVersion,
@@ -3920,8 +4140,8 @@ class ScoutStore {
               'gcid': cur?.id
             },
           );
-      final rows = (q != null && q.isNotEmpty)
-          ? await db.search(q, loadGroups)
+      final rows = (textQ != null && textQ.isNotEmpty)
+          ? await db.search(textQ, loadGroups)
           : await db.timed('5s', loadGroups);
       final hasMore = rows.length > lim;
       final pageRows = hasMore ? rows.sublist(0, lim) : rows;
@@ -3941,6 +4161,15 @@ class ScoutStore {
           'issueId': r[9],
         };
       }).toList();
+      await _annotateGroupedExpected(
+        conn,
+        projectId: projectId,
+        groups: groups,
+        w: w,
+        sdk: sdk,
+        ignored: ignored,
+        keys: extraKeys,
+      );
       return {
         'view': 'grouped',
         'events': const <Map<String, dynamic>>[],
@@ -3973,14 +4202,15 @@ class ScoutStore {
                payload->>'level' AS level,
                ${_payload()}->'device'->>'buildNumber' AS build_number,
                payload->'network'->'readable'->>'faultKind' AS fault_kind,
-               payload->'network'->'readable'->>'operationalError' AS operational_error
+               payload->'network'->'readable'->>'operationalError' AS operational_error,
+               payload->'network'->>'method' AS method
         $filters
         ORDER BY occurred_at DESC, id DESC LIMIT @lim OFFSET @off
       '''),
           parameters: {...params, 'lim': lim + 1, 'off': cur == null ? off : 0},
         );
-    final rows = (q != null && q.isNotEmpty)
-        ? await db.search(q, loadRows)
+    final rows = (textQ != null && textQ.isNotEmpty)
+        ? await db.search(textQ, loadRows)
         : await db.timed('5s', (s) async {
             if (!isWaf && !hasUser)
               await s.execute('SET LOCAL enable_seqscan = off');
@@ -3993,6 +4223,7 @@ class ScoutStore {
       final build = r[17]?.toString();
       final faultKind = r[18]?.toString();
       final opErr = r[19]?.toString();
+      final method = r[20]?.toString();
       return {
         'id': r[0],
         'type': r[1],
@@ -4013,11 +4244,16 @@ class ScoutStore {
         'statusCode': r[14]?.toString(),
         'category': r[15],
         'level': r[16],
+        if (method != null && method.isNotEmpty) 'method': method,
         if (faultKind != null && faultKind.isNotEmpty) 'faultKind': faultKind,
         if (opErr != null && opErr.isNotEmpty)
           'operationalError': opErr != 'false',
       };
     }).toList();
+    for (final e in events) {
+      _annotateNetworkRow(e, sdk: sdk, ignored: ignored);
+      _redactListFields(e, extraKeys);
+    }
     return {
       'view': groupKey != null && groupKey.isNotEmpty ? 'all' : normalizedView,
       'events': events,
@@ -4052,10 +4288,30 @@ class ScoutStore {
     final until = w.until ?? '9999-12-31T00:00:00.000Z';
     final since = w.since ?? '1970-01-01T00:00:00.000Z';
     final cur = parseEventCursor(cursor);
-    final rows = await db.search(
-        query,
-        (s) => s.execute(
-              Sql.named('''
+    final conn = await db.connect();
+    final settings = await _projectSettings(conn, projectId);
+    final extraKeys = mergeExtraKeys(settings: settings);
+    final sdk = ProjectRemoteConfig.fromSettings(settings).sdk.resolved();
+    final ignored = {
+      for (final e
+          in (_frictionFromSettings(settings)['ignoredEndpoints'] as List? ??
+              const []))
+        normalizeRoute('$e'),
+    }..remove('');
+    final sessionSearch = await _sessionSearchIds(projectId, query, w);
+    if (sessionSearch.ids != null && sessionSearch.ids!.isEmpty) {
+      return {
+        'events': const <Map<String, dynamic>>[],
+        'total': 0,
+        'limit': lim,
+        'offset': off,
+        'hasMore': false,
+      };
+    }
+    final textQ = sessionSearch.textQ;
+    final sessionIds = sessionSearch.ids;
+    Future<Result> loadSearch(Session s) => s.execute(
+          Sql.named('''
         SELECT id, type, occurred_at, user_id, message,
                COALESCE(route, payload->'screen'->>'currentRoute'),
                COALESCE(${_payload()}->'device'->>'deviceName', ${_payload()}->'device'->>'model'),
@@ -4064,28 +4320,35 @@ class ScoutStore {
                payload->>'level',
                payload->>'category',
                platform, environment, app_version,
-               search_text
+               search_text,
+               payload->'network'->>'method',
+               payload->'network'->'readable'->>'faultKind'
         FROM events
         WHERE project_id = @pid
           AND $sqlHideSessionHeartbeat
-          AND search_text ILIKE '%' || @q::text || '%'
+          AND (@q::text IS NULL OR search_text ILIKE '%' || @q::text || '%')
+          AND (@sids::text[] IS NULL OR session_id = ANY(@sids::text[]))
           AND occurred_at >= @since::timestamptz
           AND occurred_at < @until::timestamptz
           AND (@ct::timestamptz IS NULL OR (occurred_at, id) < (@ct::timestamptz, @cid::text))
         ORDER BY occurred_at DESC, id DESC
         LIMIT @lim OFFSET @off
       '''),
-              parameters: {
-                'pid': projectId,
-                'q': query,
-                'since': since,
-                'until': until,
-                'ct': cur?.at,
-                'cid': cur?.id,
-                'lim': lim + 1,
-                'off': cur == null ? off : 0,
-              },
-            ));
+          parameters: {
+            'pid': projectId,
+            'q': textQ,
+            'sids': sessionIds,
+            'since': since,
+            'until': until,
+            'ct': cur?.at,
+            'cid': cur?.id,
+            'lim': lim + 1,
+            'off': cur == null ? off : 0,
+          },
+        );
+    final rows = (textQ != null && textQ.isNotEmpty)
+        ? await db.search(query, loadSearch)
+        : await db.timed('5s', loadSearch);
     final hasMore = rows.length > lim;
     final pageRows = hasMore ? rows.sublist(0, lim) : rows;
     final events = [
@@ -4106,8 +4369,14 @@ class ScoutStore {
           'environment': r[12],
           'appVersion': r[13],
           'matchSnippet': _jsonSearchSnippet(r[14]?.toString() ?? '', needle),
+          if (r[15] != null) 'method': r[15].toString(),
+          if (r[16] != null) 'faultKind': r[16].toString(),
         },
     ];
+    for (final e in events) {
+      _annotateNetworkRow(e, sdk: sdk, ignored: ignored);
+      _redactListFields(e, extraKeys);
+    }
     return {
       'events': events,
       'total': off + events.length + (hasMore ? 1 : 0),
@@ -4908,6 +5177,29 @@ class ScoutStore {
     return rows.length;
   }
 
+  bool _recoveredPreviousEnd(Map<String, dynamic> payload) {
+    if (payload['reason']?.toString() != 'recovered') return false;
+    final started = payload['startedAt']?.toString();
+    final session = payload['session'];
+    final current = session is Map ? session['startedAt']?.toString() : null;
+    return started != null &&
+        started.isNotEmpty &&
+        current != null &&
+        current.isNotEmpty &&
+        started != current;
+  }
+
+  bool _previousSessionEnd(String? type, Object? action, Map extra) {
+    if (type != 'session') return false;
+    final act = action is String ? action : extra['action']?.toString();
+    if (act != 'end') return false;
+    return _recoveredPreviousEnd({
+      'reason': extra['reason'],
+      'startedAt': extra['startedAt'],
+      'session': {'startedAt': extra['sessionStartedAt']},
+    });
+  }
+
   Future<void> _trackAppSession(
     Session conn, {
     required String projectId,
@@ -4979,6 +5271,7 @@ class ScoutStore {
     }
 
     if (action == 'end') {
+      if (_recoveredPreviousEnd(payload)) return;
       final durationMs = payload['durationMs'] is int
           ? payload['durationMs'] as int
           : int.tryParse('${payload['durationMs']}');

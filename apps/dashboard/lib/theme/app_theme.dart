@@ -90,7 +90,8 @@ class AppTheme {
         indicatorColor: t.blueTint,
         selectedIconTheme: IconThemeData(color: t.blueInk),
         unselectedIconTheme: IconThemeData(color: t.muted),
-        selectedLabelTextStyle: TextStyle(color: t.blueInk, fontSize: 11, fontWeight: FontWeight.w600),
+        selectedLabelTextStyle: TextStyle(
+            color: t.blueInk, fontSize: 11, fontWeight: FontWeight.w600),
         unselectedLabelTextStyle: TextStyle(color: t.muted, fontSize: 11),
       ),
       drawerTheme: DrawerThemeData(
@@ -103,9 +104,11 @@ class AppTheme {
           backgroundColor: t.blue,
           foregroundColor: Colors.white,
           elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: ScoutSpace.s24, vertical: ScoutSpace.s12),
+          padding: const EdgeInsets.symmetric(
+              horizontal: ScoutSpace.s24, vertical: ScoutSpace.s12),
           minimumSize: const Size(0, ScoutSpace.controlHeight),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(ScoutRadii.pill)),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(ScoutRadii.pill)),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -113,10 +116,12 @@ class AppTheme {
           foregroundColor: t.ink,
           side: BorderSide(color: t.line),
           minimumSize: const Size(0, ScoutSpace.controlHeight),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(ScoutRadii.pill)),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(ScoutRadii.pill)),
         ),
       ),
-      textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(foregroundColor: t.blueInk)),
+      textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(foregroundColor: t.blueInk)),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: t.card,
@@ -137,8 +142,10 @@ class AppTheme {
       chipTheme: ChipThemeData(
         backgroundColor: t.soft,
         side: BorderSide(color: t.line),
-        labelStyle: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: t.ink),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(ScoutRadii.r8)),
+        labelStyle:
+            TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: t.ink),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(ScoutRadii.r8)),
         selectedColor: t.blueTint,
         checkmarkColor: t.blue,
       ),
@@ -146,7 +153,8 @@ class AppTheme {
       snackBarTheme: SnackBarThemeData(
         backgroundColor: t.ink,
         contentTextStyle: TextStyle(color: t.card),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(ScoutRadii.r8)),
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(ScoutRadii.r8)),
         behavior: SnackBarBehavior.floating,
       ),
       tabBarTheme: TabBarThemeData(

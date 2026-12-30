@@ -348,9 +348,9 @@ void main() {
 
   test('coupled read after an early write stays off Screen Load', () {
     final load = req('/api/profile', 0.4);
-    final post = req('/api/submitrequest', 1, method: 'POST');
-    final follow = req('/api/items', 1.4);
-    final later = req('/api/status', 2.8);
+    final post = req('/api/submitrequest', 1.2, method: 'POST');
+    final follow = req('/api/items', 1.5);
+    final later = req('/api/status', 2.95);
     final visit = groupSessionTimeline(
       events: [later, follow, post, load],
       screenTrail: [nav('/home', 0)],
@@ -374,7 +374,8 @@ void main() {
     ).single;
     expect(visit.bursts.map((b) => b.label),
         ['Screen Load', 'POST submitrequest', 'POST updateseen']);
-    expect(visit.bursts.where((b) => b.kind == ActionBurstKind.action), hasLength(2));
+    expect(visit.bursts.where((b) => b.kind == ActionBurstKind.action),
+        hasLength(2));
     expect(
         visit.bursts
             .where((b) => b.items.where((i) => i.method == 'POST').length > 1),
@@ -382,7 +383,8 @@ void main() {
   });
 
   test('late write stays separate from a following uncoupled read', () {
-    final post = req('/empCardImageM', 10, method: 'POST', status: 503, ms: 200);
+    final post =
+        req('/empCardImageM', 10, method: 'POST', status: 503, ms: 200);
     final get = req('/outbox', 12.7);
     final submit = req('/request/submit', 12.9, method: 'POST');
     final visit = groupSessionTimeline(
@@ -402,7 +404,8 @@ void main() {
     ).single;
     expect(bg.items.any((i) => i.event['id'] == image['id'] && i.isBackground),
         isTrue);
-    expect(bg.bursts.any((b) => b.items.any((i) => i.event['id'] == image['id'])),
+    expect(
+        bg.bursts.any((b) => b.items.any((i) => i.event['id'] == image['id'])),
         isFalse);
 
     final expected = req('/api/card', 10, method: 'POST', status: 404, ms: 200);
@@ -414,7 +417,8 @@ void main() {
       ]),
     ).single;
     expect(
-        cfg.bursts.any((b) => b.items.any((i) => i.event['id'] == expected['id'])),
+        cfg.bursts
+            .any((b) => b.items.any((i) => i.event['id'] == expected['id'])),
         isFalse);
   });
 
@@ -470,5 +474,239 @@ void main() {
       ],
     );
     expect(again.expand((v) => v.items).single.finishedOnScreen, 'List #2');
+  });
+
+  test('network-category app error without HTTP details is not a request', () {
+    final err = only(ev('network', 1, {
+      'level': 'error',
+      'category': 'network',
+      'message': 'ServerFailure',
+      'errorType': 'ServerFailure',
+    }));
+    expect(err.isHttp, isFalse);
+    expect(err.isAppError, isTrue);
+    expect(err.isError, isTrue);
+    final visit = groupSessionTimeline(
+      events: [
+        ev('network', 1, {
+          'level': 'error',
+          'category': 'network',
+          'message': 'ServerFailure',
+          'errorType': 'ServerFailure',
+        }),
+      ],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.rollup.requestCount, 0);
+    expect(visit.rollup.errorCount, 1);
+  });
+
+  test('422 plus correlated ServerFailure counts as one problem', () {
+    final post =
+        req('/mobile/uploads', 1, method: 'POST', status: 422, ms: 1300);
+    final fail = ev('network', 2.4, {
+      'level': 'error',
+      'category': 'network',
+      'message': 'ServerFailure',
+      'errorType': 'ServerFailure',
+    });
+    final visit = groupSessionTimeline(
+      events: [post, fail],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.rollup.requestCount, 1);
+    expect(visit.rollup.errorCount, 1);
+    expect(visit.items, hasLength(2));
+    expect(visit.items.where((i) => i.sameProblemAs != null), hasLength(1));
+  });
+
+  test('unrelated error stays a second problem; crash stays separate', () {
+    final post =
+        req('/mobile/uploads', 1, method: 'POST', status: 422, ms: 200);
+    final other =
+        ev('error', 8, {'message': 'unrelated', 'errorType': 'StateError'});
+    final crash = ev('crash', 2, {'message': 'boom'});
+    final visit = groupSessionTimeline(
+      events: [post, other, crash],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.rollup.requestCount, 1);
+    expect(visit.rollup.errorCount, 3);
+  });
+
+  test('expected 404 stays non-error', () {
+    final expected = only(
+        req('/api/card', 0, status: 404),
+        const SessionTimelineConfig(expectedNetworkResponses: [
+          ExpectedNetworkResponse(path: '/api/card', statusCodes: [404])
+        ]));
+    expect(expected.isError, isFalse);
+  });
+
+  test('initial POST + 4 GETs go to Screen Load; later POST + GET attach', () {
+    final post = req('/api/open', 0.2, method: 'POST');
+    final gets = [
+      req('/api/a', 0.4),
+      req('/api/b', 0.6),
+      req('/api/c', 0.8),
+      req('/api/d', 1.0),
+    ];
+    final visit = groupSessionTimeline(
+      events: [post, ...gets],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.bursts.map((b) => b.label), ['POST open', 'Screen Load']);
+    expect(ids(visit.bursts[1].items), gets.map((e) => e['id']));
+
+    final laterPost = req('/api/save', 8, method: 'POST');
+    final laterGet = req('/api/save/status', 8.4);
+    final later = groupSessionTimeline(
+      events: [laterPost, laterGet],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(later.bursts.map((b) => b.label), ['POST save']);
+    expect(ids(later.bursts.single.items), [laterPost['id'], laterGet['id']]);
+  });
+
+  test('same traceId during initial load stays attached', () {
+    final post =
+        req('/api/open', 0.2, method: 'POST', extra: {'traceId': 't1'});
+    final get = req('/api/open/status', 0.5, extra: {'traceId': 't1'});
+    final visit = groupSessionTimeline(
+      events: [post, get],
+      screenTrail: [nav('/home', 0)],
+    ).single;
+    expect(visit.bursts.map((b) => b.label), ['POST open']);
+    expect(ids(visit.bursts.single.items), [post['id'], get['id']]);
+  });
+
+  test('overlapping request durations are unioned', () {
+    final a = only(req('/a', 0, ms: 1000));
+    final b = only(req('/b', 0.4, ms: 1000));
+    expect(sessionRequestUnionMs([a, b]), 1400);
+  });
+
+  test('visit outcome chips classify writes', () {
+    ScreenVisit visit(List<Map<String, dynamic>> events,
+            [SessionTimelineConfig c = const SessionTimelineConfig()]) =>
+        groupSessionTimeline(
+          events: events,
+          screenTrail: [nav('/home', 0)],
+          config: c,
+        ).single;
+
+    expect(
+        sessionVisitOutcomeChips(visit([
+          req('/api/submitrequest', 1, method: 'POST'),
+        ])).map((c) => c.label),
+        ['submitrequest ✓']);
+
+    final uploadFail = sessionVisitOutcomeChips(visit([
+      req('/api/uploads', 1, method: 'POST', status: 422),
+    ])).single;
+    expect(uploadFail.failed, isTrue);
+    expect(uploadFail.label, 'uploads ✗ 422');
+
+    expect(
+        sessionVisitOutcomeChips(visit([
+          {
+            ...req('/api/uploads', 1, method: 'POST', status: null),
+            'hasResponse': false,
+            'error': 'connection refused',
+          },
+        ])).single.label,
+        'uploads ✗ failed');
+
+    final repeats = sessionVisitOutcomeChips(visit([
+      req('/submit/1', 1, method: 'POST'),
+      req('/submit/2', 2, method: 'POST', status: 422),
+      req('/submit/3', 3, method: 'POST'),
+    ])).single;
+    expect(repeats.label, 'submit ×3 ✗ 422');
+    expect(repeats.failed, isTrue);
+    expect(repeats.tooltip, '1 failed · 2 succeeded');
+
+    final ordered = sessionVisitOutcomeChips(visit([
+      req('/api/alpha', 1, method: 'POST'),
+      req('/api/beta', 2, method: 'POST', status: 500),
+      req('/api/gamma', 3, method: 'POST'),
+    ]));
+    expect(ordered.map((c) => c.label), ['beta ✗ 500', 'gamma ✓', 'alpha ✓']);
+
+    expect(
+        sessionVisitOutcomeChips(visit(
+            [
+              req('/api/card', 1, method: 'POST', status: 404),
+            ],
+            const SessionTimelineConfig(expectedNetworkResponses: [
+              ExpectedNetworkResponse(path: '/api/card', statusCodes: [404])
+            ]))),
+        isEmpty);
+
+    expect(
+        sessionVisitOutcomeChips(visit([
+          req('/api/sync', 1, method: 'POST'),
+        ], const SessionTimelineConfig(ignoredEndpoints: {'/api/sync'}))),
+        isEmpty);
+
+    expect(
+        sessionVisitOutcomeChips(visit([
+          req('/api/feed', 1),
+          req('/static/banner.png', 2, method: 'POST'),
+          req('/api/heartbeat', 3, method: 'POST'),
+          for (final s in [10, 20, 30]) req('/api/status', s),
+        ])),
+        isEmpty);
+
+    expect(
+        sessionVisitOutcomeChips(visit([
+          req('/api/v1/uploads/{token}/42', 1, method: 'POST', status: 201),
+        ])).single.label,
+        'uploads ✓');
+
+    final collided = sessionVisitOutcomeChips(visit([
+      req('/api/uploads', 1, method: 'POST'),
+      req('/files/uploads', 2, method: 'PUT'),
+    ]));
+    expect(collided.map((c) => c.label).toSet(),
+        {'POST uploads ✓', 'PUT uploads ✓'});
+
+    expect(
+        sessionVisitOutcomeChips(visit([
+          {
+            ...req('/api/x', 1, method: 'POST', status: null),
+          },
+        ])).single.label,
+        'x ?');
+
+    expect(
+        sessionVisitOutcomeChips(visit(
+            [
+              req('/api/keep', 2, method: 'POST'),
+              req('/api/card', 3, method: 'POST', status: 404),
+              req('/api/sync', 4, method: 'POST'),
+            ],
+            const SessionTimelineConfig(
+              expectedNetworkResponses: [
+                ExpectedNetworkResponse(path: '/api/card', statusCodes: [404])
+              ],
+              ignoredEndpoints: {'/api/sync'},
+            ))).map((c) => c.label),
+        ['keep ✓']);
+
+    final ranked = sessionVisitOutcomeChips(visit([
+      req('/api/open', 0.2, method: 'POST'),
+      req('/api/one', 2, method: 'POST'),
+      req('/api/two', 3, method: 'POST'),
+      req('/api/three', 4, method: 'POST'),
+    ]));
+    expect(ranked.map((c) => c.label), ['two ✓', 'three ✓', 'one ✓', 'open ✓']);
+
+    final mixed = sessionVisitOutcomeChips(visit([
+      req('/api/open', 0.2, method: 'POST'),
+      req('/api/save', 2, method: 'POST'),
+      req('/api/fail', 3, method: 'POST', status: 503),
+    ]));
+    expect(mixed.map((c) => c.label), ['fail ✗ 503', 'save ✓', 'open ✓']);
   });
 }

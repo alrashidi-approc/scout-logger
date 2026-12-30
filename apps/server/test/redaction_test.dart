@@ -27,6 +27,11 @@ void main() {
       expect(keyIsSensitive('sessionId'), isFalse);
       expect(keyIsSensitive('userId'), isFalse);
       expect(keyIsSensitive('id'), isFalse);
+      expect(keyIsSensitive('previousSessionEnd'), isFalse);
+      expect(
+        redactReadMap({'previousSessionEnd': true})['previousSessionEnd'],
+        isTrue,
+      );
     });
 
     test('query keys ignore the allowlist and match concat/case/encoding', () {
@@ -40,6 +45,47 @@ void main() {
       expect(keyIsSensitiveQuery('passenger'), isFalse);
       expect(keyIsSensitiveQuery('bypass'), isFalse);
       expect(keyIsSensitiveQuery(Uri.encodeQueryComponent('civilId')), isTrue);
+    });
+
+    test('abbreviated personal-identifier keys', () {
+      for (final key in [
+        'securityUsrId',
+        'SECURITY_USR_ID',
+        'empId',
+        'emp_no',
+        'empNo',
+        'employeeNumber',
+        'custId',
+        'customerNo',
+        'securityusrid',
+        'usrid',
+        'empid',
+        'empno',
+        'employeeno',
+        'idUsr',
+        'id_emp',
+        Uri.encodeQueryComponent('securityUsrId'),
+      ]) {
+        expect(keyIsSensitiveQuery(key), isTrue, reason: key);
+        expect(keyIsPersonalId(key), isTrue, reason: key);
+      }
+      for (final key in [
+        'course',
+        'empty',
+        'template',
+        'tempId',
+        'passenger',
+        'employeeCount',
+        'empCardImage',
+        'page',
+        'requestId',
+      ]) {
+        expect(keyIsPersonalId(key), isFalse, reason: key);
+        expect(keyIsSensitiveQuery(key), isFalse, reason: key);
+      }
+      expect(keyIsSensitive('userId'), isFalse);
+      expect(keyIsSensitive('sessionId'), isFalse);
+      expect(keyIsSensitive('id'), isFalse);
     });
   });
 
@@ -101,7 +147,8 @@ void main() {
     });
 
     test('relative URLs, fragments, user-info, and personal query keys', () {
-      final rel = redactUrl('/outbox?securityPassword=SECRET_VALUE_1&civilId=SECRET_VALUE_2&ok=1');
+      final rel = redactUrl(
+          '/outbox?securityPassword=SECRET_VALUE_1&civilId=SECRET_VALUE_2&ok=1');
       expect(rel, isNot(contains('SECRET_VALUE_')));
       expect(rel, contains('ok=1'));
       final frag = redactUrl('https://x.test/a#civilId=SECRET_VALUE_3&ok=1');
@@ -109,7 +156,8 @@ void main() {
       final creds = redactUrl('https://user:SECRET_VALUE_4@x.test/a?ok=1');
       expect(creds, isNot(contains('SECRET_VALUE_4')));
       expect(creds, contains('ok=1'));
-      final ids = redactUrl('https://x.test/a?userId=SECRET_VALUE_5&sessionId=SECRET_VALUE_6&passenger=1');
+      final ids = redactUrl(
+          'https://x.test/a?userId=SECRET_VALUE_5&sessionId=SECRET_VALUE_6&passenger=1');
       expect(ids, isNot(contains('SECRET_VALUE_')));
       expect(ids, contains('passenger=1'));
     });
@@ -148,7 +196,8 @@ void main() {
       expect((json['user'] as Map)['name'], 'Ada');
       expect((json['meta'] as Map)['otp'], kRedacted);
 
-      final form = redactJsonBody('loginUser=SECRET_VALUE_1&passenger=1&otp=SECRET_VALUE_2');
+      final form = redactJsonBody(
+          'loginUser=SECRET_VALUE_1&passenger=1&otp=SECRET_VALUE_2');
       expect(form, isNot(contains('SECRET_VALUE_')));
       expect(form, contains('passenger=1'));
 
@@ -171,7 +220,8 @@ void main() {
       final result = redactPayload({
         'message': 'boom https://x.test?securityPassword=SECRET_VALUE_1',
         'network': {
-          'url': 'https://x.test/login?securityPassword=SECRET_VALUE_1&passenger=1',
+          'url':
+              'https://x.test/login?securityPassword=SECRET_VALUE_1&passenger=1',
           'curl': 'curl https://x.test?token=SECRET_VALUE_2',
           'headers': {'Authorization': 'Bearer SECRET_VALUE_3'},
           'request': {
@@ -180,18 +230,30 @@ void main() {
           'readable': {
             'title': 'fail ?otp=SECRET_VALUE_5',
             'lines': ['line securityPassword=SECRET_VALUE_6'],
-            'request': {'url': 'https://x.test?loginUser=SECRET_VALUE_7', 'path': '/a', 'summary': 'ok'},
+            'request': {
+              'url': 'https://x.test?loginUser=SECRET_VALUE_7',
+              'path': '/a',
+              'summary': 'ok'
+            },
           },
         },
         'overview': {'title': 't securityPassword=SECRET_VALUE_8'},
         'diagnosis': {'summary': 's token=SECRET_VALUE_9'},
         'breadcrumbs': [
-          {'url': 'https://x.test?otp=SECRET_VALUE_a', 'message': 'm', 'route': '/r'},
+          {
+            'url': 'https://x.test?otp=SECRET_VALUE_a',
+            'message': 'm',
+            'route': '/r'
+          },
         ],
         'screenTrail': [
           {'route': '/reset/SECRET_VALUE_b'},
         ],
-        'user': {'id': 'u1', 'sessionId': 's1', 'securityPassword': 'SECRET_VALUE_c'},
+        'user': {
+          'id': 'u1',
+          'sessionId': 's1',
+          'securityPassword': 'SECRET_VALUE_c'
+        },
       });
       final p = result.payload;
       final encoded = p.toString();
@@ -210,7 +272,8 @@ void main() {
       final once = redactPayload({
         'breadcrumbs': [
           {
-            'url': 'https://x.test/outbox?securityPassword=SECRET_VALUE_1&civilId=99',
+            'url':
+                'https://x.test/outbox?securityPassword=SECRET_VALUE_1&civilId=99',
             'message': 'GET ?civilId=99',
             'label': 'open ?securityPassword=SECRET_VALUE_1',
             'name': 'open ?securityPassword=SECRET_VALUE_1',
@@ -221,19 +284,23 @@ void main() {
           {'route': '/outbox?civilId=99'},
         ],
         'custom': {'employeeBadge': 'SECRET_VALUE_2', 'passenger': 1},
-      }, extraKeys: {'employeeBadge'});
+      }, extraKeys: {
+        'employeeBadge'
+      });
       final encoded = once.payload.toString();
       expect(encoded, isNot(contains('SECRET_VALUE_')));
       expect(encoded, isNot(contains('civilId=99')));
       expect((once.payload['custom'] as Map)['employeeBadge'], kRedacted);
       expect((once.payload['custom'] as Map)['passenger'], 1);
       final twice = redactPayload(once.payload, extraKeys: {'employeeBadge'});
-      expect(twice.payload['breadcrumbs'].toString(), once.payload['breadcrumbs'].toString());
+      expect(twice.payload['breadcrumbs'].toString(),
+          once.payload['breadcrumbs'].toString());
     });
 
     test('normalizeRoute and empCardImageM fingerprint unchanged', () {
       const path = '/EPAMobileAppServices/resources/empCardImageM';
-      final url = 'https://epa.example.com$path?securityPassword=SECRET_VALUE_1';
+      final url =
+          'https://epa.example.com$path?securityPassword=SECRET_VALUE_1';
       final redacted = redactUrl(url);
       expect(normalizeRoute(redacted), normalizeRoute(url));
       expect(normalizeRoute(redacted), normalizeRoute(path));

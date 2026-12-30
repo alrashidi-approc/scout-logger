@@ -19,7 +19,8 @@ void main() {
 
   test('masks emails', () {
     expect(
-      maskIdentifiers('https://api.example.com/u/qa.tester@example.com/profile'),
+      maskIdentifiers(
+          'https://api.example.com/u/qa.tester@example.com/profile'),
       'https://api.example.com/u/{email}/profile',
     );
   });
@@ -50,7 +51,9 @@ void main() {
   test('maskNetworkReadable masks title lines and request url', () {
     final masked = maskNetworkReadable({
       'title': 'GET /users/123456 failed',
-      'lines': ['The app sent a GET request to https://api.example.com/users/123456.'],
+      'lines': [
+        'The app sent a GET request to https://api.example.com/users/123456.'
+      ],
       'request': {
         'url': 'https://api.example.com/users/123456',
         'path': '/users/123456',
@@ -62,8 +65,34 @@ void main() {
     expect(masked['lines'], [
       'The app sent a GET request to https://api.example.com/users/{id}.',
     ]);
-    expect((masked['request'] as Map)['url'], 'https://api.example.com/users/{id}');
+    expect((masked['request'] as Map)['url'],
+        'https://api.example.com/users/{id}');
     expect((masked['request'] as Map)['path'], '/users/{id}');
     expect(masked['faultLabel'], 'HTTP 500');
+  });
+
+  test('preserves readable path segments and still masks tokens', () {
+    expect(
+      maskIdentifiers(
+          '/EPAChatbotAPIs-context-root/permissionTypes/getEmployeePermissionTypes'),
+      '/EPAChatbotAPIs-context-root/permissionTypes/getEmployeePermissionTypes',
+    );
+    expect(maskIdentifiers('/employee-permission-types'),
+        '/employee-permission-types');
+    expect(
+      maskIdentifiers('https://x.test/cb?next=/outbox&tok=${'ab' * 16}'),
+      contains('{token}'),
+    );
+    const jwt =
+        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.signature';
+    expect(maskIdentifiers('/f/$jwt'), '/f/{token}');
+    expect(maskIdentifiers('/h/${'a' * 24}'), '/h/{token}');
+    expect(maskIdentifiers('/h/${'ab' * 16}'), '/h/{token}');
+    expect(
+      maskIdentifiers('/tok/Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56'),
+      '/tok/{token}',
+    );
+    expect(
+        maskIdentifiers('/reset/readableWordHereTooLongXx'), '/reset/{token}');
   });
 }

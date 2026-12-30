@@ -15,11 +15,16 @@ import 'ui/search_field.dart';
 
 const _t = ScoutTokens.light;
 
-typedef _Shown = ({ScreenVisit visit, List<SessionTimelineEntry> entries, List<SessionTimelineItem> background});
+typedef _Shown = ({
+  ScreenVisit visit,
+  List<SessionTimelineEntry> entries,
+  List<SessionTimelineItem> background
+});
 
 /// Session story as Screen Visits and Action Bursts, with a Raw fallback.
 class GroupedSessionTimeline extends StatefulWidget {
-  const GroupedSessionTimeline({super.key, required this.session, required this.onEventTap});
+  const GroupedSessionTimeline(
+      {super.key, required this.session, required this.onEventTap});
 
   final Map<String, dynamic> session;
   final void Function(Map<String, dynamic> event) onEventTap;
@@ -118,16 +123,17 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
         _filterToggled.clear();
       });
 
-  bool _isOpen(String id, {bool autoOpen = true}) =>
-      _autoOpen && autoOpen ? !_filterToggled.contains(id) : _expanded.contains(id);
+  bool _isOpen(String id, {bool autoOpen = true}) => _autoOpen && autoOpen
+      ? !_filterToggled.contains(id)
+      : _expanded.contains(id);
 
   void _toggle(String id, {bool autoOpen = true}) => setState(() {
         final set = _autoOpen && autoOpen ? _filterToggled : _expanded;
         if (!set.remove(id)) set.add(id);
       });
 
-  bool _matches(Iterable<Object?> fields) =>
-      fields.any((f) => f != null && f.toString().toLowerCase().contains(_query));
+  bool _matches(Iterable<Object?> fields) => fields
+      .any((f) => f != null && f.toString().toLowerCase().contains(_query));
 
   bool _keep(SessionTimelineItem i, bool parentMatch) {
     if (_problemsOnly && !i.isProblem) return false;
@@ -148,7 +154,10 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
 
   List<_Shown> _visible() {
     if (!_filtering) {
-      return [for (final v in _visits) (visit: v, entries: v.entries, background: v.background)];
+      return [
+        for (final v in _visits)
+          (visit: v, entries: v.entries, background: v.background)
+      ];
     }
     final out = <_Shown>[];
     for (final v in _visits) {
@@ -159,14 +168,26 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
           case SessionTimelineItem i:
             if (_keep(i, screenMatch)) entries.add(i);
           case ActionBurst b:
-            final match = screenMatch || (_query.isNotEmpty && _matches([b.label]));
-            final items = [for (final i in b.items) if (_keep(i, match)) i];
+            final match =
+                screenMatch || (_query.isNotEmpty && _matches([b.label]));
+            final items = [
+              for (final i in b.items)
+                if (_keep(i, match)) i
+            ];
             if (items.isNotEmpty) {
-              entries.add(ActionBurst(id: b.id, kind: b.kind, label: b.label, items: items, rollup: b.rollup));
+              entries.add(ActionBurst(
+                  id: b.id,
+                  kind: b.kind,
+                  label: b.label,
+                  items: items,
+                  rollup: b.rollup));
             }
         }
       }
-      final background = [for (final i in v.background) if (_keep(i, screenMatch)) i];
+      final background = [
+        for (final i in v.background)
+          if (_keep(i, screenMatch)) i
+      ];
       if (entries.isNotEmpty || background.isNotEmpty) {
         out.add((visit: v, entries: entries, background: background));
       }
@@ -191,14 +212,20 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
           Card(
             child: Padding(
               padding: const EdgeInsets.all(20),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('All events in session', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                const SizedBox(height: 8),
-                const Text('Errors, network, logs, and sessions in chronological order.',
-                    style: TextStyle(color: AppTheme.muted, fontSize: 13)),
-                const SizedBox(height: 12),
-                SessionTimeline(events: _events, onEventTap: widget.onEventTap),
-              ]),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('All events in session',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 16)),
+                    const SizedBox(height: 8),
+                    const Text(
+                        'Errors, network, logs, and sessions in chronological order.',
+                        style: TextStyle(color: AppTheme.muted, fontSize: 13)),
+                    const SizedBox(height: 12),
+                    SessionTimeline(
+                        events: _events, onEventTap: widget.onEventTap),
+                  ]),
             ),
           ),
           const SizedBox(height: 16),
@@ -212,10 +239,13 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
   Widget _breadcrumbs() => Card(
         child: Padding(
           padding: const EdgeInsets.all(20),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('Breadcrumb timeline', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Breadcrumb timeline',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
             const SizedBox(height: 8),
-            const Text('Navigation, actions, network, and errors during this visit.',
+            const Text(
+                'Navigation, actions, network, and errors during this visit.',
                 style: TextStyle(color: AppTheme.muted, fontSize: 13)),
             const SizedBox(height: 16),
             BreadcrumbTrail(items: _timeline),
@@ -267,8 +297,11 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
       subtitle: 'Screen visits and the actions taken on each.',
       child: shown.isEmpty
           ? Column(children: [
-              Text('No matching events', style: ScoutType.body(color: _t.muted)),
-              TextButton(onPressed: () => setState(_clearFilters), child: const Text('Clear filters')),
+              Text('No matching events',
+                  style: ScoutType.body(color: _t.muted)),
+              TextButton(
+                  onPressed: () => setState(_clearFilters),
+                  child: const Text('Clear filters')),
             ])
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -301,13 +334,16 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
           ),
           const SizedBox(width: ScoutSpace.s8),
           Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Wrap(
                 spacing: ScoutSpace.s8,
                 runSpacing: ScoutSpace.s4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(v.label, style: ScoutType.uiLabel(color: _t.ink).copyWith(fontWeight: FontWeight.w700)),
+                  Text(v.label,
+                      style: ScoutType.uiLabel(color: _t.ink)
+                          .copyWith(fontWeight: FontWeight.w700)),
                   if (v.visitLabel case final n?) _chip(n),
                 ],
               ),
@@ -325,7 +361,10 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
       key: ValueKey(v.id),
       margin: const EdgeInsets.only(bottom: ScoutSpace.s8),
       decoration: BoxDecoration(
-        border: Border.all(color: v.rollup.hasProblems ? _statusColor(v.rollup.status) : AppTheme.border),
+        border: Border.all(
+            color: v.rollup.hasProblems
+                ? _statusColor(v.rollup.status)
+                : AppTheme.border),
         borderRadius: BorderRadius.circular(ScoutRadii.r12),
       ),
       clipBehavior: Clip.antiAlias,
@@ -338,50 +377,62 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
               onTap: () => _toggle(v.id),
               child: Padding(
                 padding: const EdgeInsets.all(ScoutSpace.s12),
-                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Icon(
-                    switch (v.kind) {
-                      ScreenVisitKind.screen => Icons.smartphone_outlined,
-                      ScreenVisitKind.startup => Icons.rocket_launch_outlined,
-                      ScreenVisitKind.activity => Icons.timeline,
-                    },
-                    size: 18,
-                    color: _t.blue,
-                  ),
-                  const SizedBox(width: ScoutSpace.s8),
-                  Expanded(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Wrap(
-                        spacing: ScoutSpace.s8,
-                        runSpacing: ScoutSpace.s4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Tooltip(
-                            message: v.route ?? v.label,
-                            child: Text(v.label,
-                                style: ScoutType.uiLabel(color: _t.ink).copyWith(fontWeight: FontWeight.w700)),
-                          ),
-                          if (v.visitLabel case final n?) _chip(n),
-                          if (v.continued) _chip('continued'),
-                        ],
+                child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        switch (v.kind) {
+                          ScreenVisitKind.screen => Icons.smartphone_outlined,
+                          ScreenVisitKind.startup =>
+                            Icons.rocket_launch_outlined,
+                          ScreenVisitKind.activity => Icons.timeline,
+                        },
+                        size: 18,
+                        color: _t.blue,
                       ),
-                      _summary(v.rollup, v.startedAt),
+                      const SizedBox(width: ScoutSpace.s8),
+                      Expanded(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: ScoutSpace.s8,
+                                runSpacing: ScoutSpace.s4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Tooltip(
+                                    message: v.route ?? v.label,
+                                    child: Text(v.label,
+                                        style: ScoutType.uiLabel(color: _t.ink)
+                                            .copyWith(
+                                                fontWeight: FontWeight.w700)),
+                                  ),
+                                  if (v.visitLabel case final n?) _chip(n),
+                                  if (v.continued) _chip('continued'),
+                                  ..._outcomeChips(v),
+                                ],
+                              ),
+                              _summary(v.rollup, v.startedAt,
+                                  items: v.items, visit: true),
+                            ]),
+                      ),
+                      Icon(open ? Icons.expand_less : Icons.expand_more,
+                          color: _t.muted),
                     ]),
-                  ),
-                  Icon(open ? Icons.expand_less : Icons.expand_more, color: _t.muted),
-                ]),
               ),
             ),
             if (open)
               Padding(
-                padding: const EdgeInsets.fromLTRB(ScoutSpace.s8, 0, ScoutSpace.s8, ScoutSpace.s8),
+                padding: const EdgeInsets.fromLTRB(
+                    ScoutSpace.s8, 0, ScoutSpace.s8, ScoutSpace.s8),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (s.entries.isEmpty && s.background.isEmpty)
                       Padding(
                         padding: const EdgeInsets.all(ScoutSpace.s8),
-                        child: Text('No activity recorded', style: ScoutType.small(color: _t.muted)),
+                        child: Text('No activity recorded',
+                            style: ScoutType.small(color: _t.muted)),
                       ),
                     for (final e in s.entries)
                       switch (e) {
@@ -392,12 +443,16 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
                       Align(
                         alignment: AlignmentDirectional.centerStart,
                         child: ActionChip(
-                          avatar: Icon(bgOpen ? Icons.expand_less : Icons.expand_more, size: 16),
-                          label: Text('Background / media (${s.background.length})'),
+                          avatar: Icon(
+                              bgOpen ? Icons.expand_less : Icons.expand_more,
+                              size: 16),
+                          label: Text(
+                              'Background / media (${s.background.length})'),
                           onPressed: () => _toggle(bgId, autoOpen: bgAuto),
                         ),
                       ),
-                      if (bgOpen) for (final i in s.background) _itemRow(i),
+                      if (bgOpen)
+                        for (final i in s.background) _itemRow(i),
                     ],
                   ],
                 ),
@@ -413,7 +468,8 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
     return Container(
       key: ValueKey(b.id),
       margin: const EdgeInsets.only(bottom: ScoutSpace.s4),
-      decoration: BoxDecoration(color: _t.soft, borderRadius: BorderRadius.circular(ScoutRadii.r8)),
+      decoration: BoxDecoration(
+          color: _t.soft, borderRadius: BorderRadius.circular(ScoutRadii.r8)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -434,50 +490,84 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
                 ),
                 const SizedBox(width: ScoutSpace.s8),
                 Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(safeText(b.label),
-                        maxLines: 2, overflow: TextOverflow.ellipsis, style: ScoutType.uiLabel(color: _t.ink)),
-                    _summary(b.rollup, b.first.startTime),
-                  ]),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(safeText(b.label),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: ScoutType.uiLabel(color: _t.ink)),
+                        _summary(b.rollup, b.first.startTime, items: b.items),
+                      ]),
                 ),
-                Icon(open ? Icons.expand_less : Icons.expand_more, size: 18, color: _t.muted),
+                Icon(open ? Icons.expand_less : Icons.expand_more,
+                    size: 18, color: _t.muted),
               ]),
             ),
           ),
           if (open)
             Padding(
-              padding: const EdgeInsets.fromLTRB(ScoutSpace.s4, 0, ScoutSpace.s4, ScoutSpace.s4),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                for (final i in b.items) _itemRow(i),
-              ]),
+              padding: const EdgeInsets.fromLTRB(
+                  ScoutSpace.s4, 0, ScoutSpace.s4, ScoutSpace.s4),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final i in b.items) _itemRow(i),
+                  ]),
             ),
         ],
       ),
     );
   }
 
-  Widget _summary(SessionTimelineRollup r, DateTime? at) => Wrap(
-        spacing: ScoutSpace.s8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Text(
+  Widget _summary(
+    SessionTimelineRollup r,
+    DateTime? at, {
+    Iterable<SessionTimelineItem> items = const [],
+    bool visit = false,
+  }) {
+    final union = sessionRequestUnionMs(items);
+    final missingTiming = items.any((i) => i.isHttp && i.timingUnavailable);
+    return Wrap(
+      spacing: ScoutSpace.s8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Tooltip(
+          message: visit
+              ? 'From screen open to the last recorded activity, including idle time'
+              : '',
+          child: Text(
             [
               if (at != null) _clock(at),
-              if (r.requestCount > 0) '${r.requestCount} request${r.requestCount == 1 ? '' : 's'}',
-              if (r.durationMs > 0) _duration(r.durationMs),
+              if (r.requestCount > 0)
+                '${r.requestCount} request${r.requestCount == 1 ? '' : 's'}',
+              if (r.durationMs > 0) '${_duration(r.durationMs)} elapsed',
+              if (union != null) 'requests ${_duration(union)}',
             ].join(' · '),
             style: ScoutType.small(color: _t.muted),
           ),
-          if (r.errorCount > 0) _badge('${r.errorCount} error${r.errorCount == 1 ? '' : 's'}', AppTheme.error),
-          if (r.slowCount > 0) _badge('${r.slowCount} slow', AppTheme.warning),
-        ],
-      );
+        ),
+        if (missingTiming && union != null)
+          Tooltip(
+            message:
+                'Some requests have no timing, so request time may be incomplete',
+            child: Text('·', style: ScoutType.small(color: _t.muted)),
+          ),
+        if (r.errorCount > 0)
+          _badge('${r.errorCount} error${r.errorCount == 1 ? '' : 's'}',
+              AppTheme.error),
+        if (r.slowCount > 0) _badge('${r.slowCount} slow', AppTheme.warning),
+      ],
+    );
+  }
 
   String _itemTitle(SessionTimelineItem i) {
     final e = i.event;
     final message = e['message']?.toString();
     if (i.isHttp) {
-      final shown = i.url != null ? safePathQuery(i.url!) : (i.path ?? message ?? 'request');
+      final shown = i.url != null
+          ? safePathQuery(i.url!)
+          : (i.path ?? message ?? 'request');
       return [i.method, shown].whereType<String>().join(' ');
     }
     return i.actionName ?? e['errorType']?.toString() ?? message ?? i.type;
@@ -499,25 +589,34 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
       borderRadius: BorderRadius.circular(ScoutRadii.r8),
       onTap: e['id'] == null ? null : () => widget.onEventTap(e),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: ScoutSpace.s8, vertical: ScoutSpace.s4 + 2),
+        padding: const EdgeInsets.symmetric(
+            horizontal: ScoutSpace.s8, vertical: ScoutSpace.s4 + 2),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Padding(
             padding: const EdgeInsets.only(top: 6),
-            child: Icon(Icons.circle, size: 8, color: i.isProblem ? color : _t.line),
+            child: Icon(Icons.circle,
+                size: 8, color: i.isProblem ? color : _t.line),
           ),
           const SizedBox(width: ScoutSpace.s8),
           Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Tooltip(
-                message: i.isHttp && i.url != null ? safePathQuery(i.url!) : safeText(title),
+                message: i.isHttp && i.url != null
+                    ? safePathQuery(i.url!)
+                    : safeText(title),
                 child: Text(safeText(title),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: i.isHttp ? ScoutType.mono(color: _t.ink, size: 12) : ScoutType.small(color: _t.ink)),
+                    style: i.isHttp
+                        ? ScoutType.mono(color: _t.ink, size: 12)
+                        : ScoutType.small(color: _t.ink)),
               ),
               if (i.isHttp && error != null)
                 Text(safeText(error, maxLen: 200),
-                    maxLines: 2, overflow: TextOverflow.ellipsis, style: ScoutType.small(color: color)),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: ScoutType.small(color: color)),
               Wrap(
                 spacing: ScoutSpace.s8,
                 runSpacing: 2,
@@ -535,11 +634,18 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
                   if (i.isError) _badge('Error', AppTheme.error),
                   if (i.isSlow) _badge('Slow', AppTheme.warning),
                   if (i.isExpected)
-                    _badge(i.expectedLabel == null ? 'Expected' : 'Expected · ${i.expectedLabel}', _t.slate),
+                    _badge(
+                        i.expectedLabel == null
+                            ? 'Expected'
+                            : 'Expected · ${i.expectedLabel}',
+                        _t.slate),
+                  if (i.sameProblemAs != null)
+                    _badge('Same problem as related request', _t.slate),
                   if (i.finishedOnScreen case final screen?)
                     Tooltip(
                       message: end == null ? '' : 'Completed at ${_clock(end)}',
-                      child: _badge('Finished after leaving → $screen', _t.blueInk),
+                      child: _badge(
+                          'Finished after leaving → $screen', _t.blueInk),
                     ),
                 ],
               ),
@@ -550,10 +656,33 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
     );
   }
 
+  List<Widget> _outcomeChips(ScreenVisit v) {
+    final chips = sessionVisitOutcomeChips(v);
+    if (chips.isEmpty) return const [];
+    final shown = chips.take(2);
+    final extra = chips.skip(2).toList();
+    return [
+      for (final c in shown) _outcomeChip(c),
+      if (extra.isNotEmpty)
+        Tooltip(
+          message: [for (final c in extra) safeText(c.label)].join('\n'),
+          child: _chip('+${extra.length}'),
+        ),
+    ];
+  }
+
+  Widget _outcomeChip(SessionVisitOutcomeChip c) {
+    final label = safeText(c.label);
+    final chip = c.failed ? _badge(label, AppTheme.error) : _chip(label);
+    final tip = c.tooltip;
+    return tip == null ? chip : Tooltip(message: tip, child: chip);
+  }
+
   Widget _chip(String label) => IntrinsicWidth(child: ScoutChip(label: label));
 
   Widget _badge(String label, Color color) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: ScoutSpace.s8, vertical: 1),
+        padding:
+            const EdgeInsets.symmetric(horizontal: ScoutSpace.s8, vertical: 1),
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.1),
           borderRadius: BorderRadius.circular(ScoutRadii.pill),
@@ -561,7 +690,8 @@ class _GroupedSessionTimelineState extends State<GroupedSessionTimeline> {
         child: Text(label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: ScoutType.small(color: color).copyWith(fontSize: 12, fontWeight: FontWeight.w600)),
+            style: ScoutType.small(color: color)
+                .copyWith(fontSize: 12, fontWeight: FontWeight.w600)),
       );
 }
 

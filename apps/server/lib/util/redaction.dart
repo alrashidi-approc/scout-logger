@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:scout_models/scout_models.dart';
+
 /// Replacement written in place of secret values (key stays visible).
 const kRedacted = '[redacted]';
 
@@ -57,10 +59,13 @@ final _digitsOnly = RegExp(r'^\d+$');
 final _base64url = RegExp(r'^[A-Za-z0-9_-]+$');
 final _queryPair = RegExp(r'([^&=#?]+)=([^&#]*)');
 final _formPair = RegExp(r'([^&=]+)=([^&]*)');
-final _urlInText = RegExp(r'(https?://[^\s<>"\]]+|www\.[^\s<>"\]]+)', caseSensitive: false);
+final _urlInText =
+    RegExp(r'(https?://[^\s<>"\]]+|www\.[^\s<>"\]]+)', caseSensitive: false);
 final _amzQuery = RegExp(r'(X-Amz-[^=&]+)=([^&]*)', caseSensitive: false);
-final _signatureEq = RegExp(r'((?:^|[&?])Signature=)([^&]*)', caseSensitive: false);
-final _userInfo = RegExp(r'^((?:[a-z][a-z0-9+.-]*:)?//)([^/@]+)@', caseSensitive: false);
+final _signatureEq =
+    RegExp(r'((?:^|[&?])Signature=)([^&]*)', caseSensitive: false);
+final _userInfo =
+    RegExp(r'^((?:[a-z][a-z0-9+.-]*:)?//)([^/@]+)@', caseSensitive: false);
 final _tokenPathKeywords = {'token', 'reset', 'verify', 'invite'};
 
 const _concatParts = {
@@ -143,6 +148,7 @@ const _keepValueKeys = {
   'navigationtype',
   'sessionaction',
   'actionname',
+  'previoussessionend',
 };
 
 const _userIdentityKeys = {
@@ -183,7 +189,8 @@ List<String>? _splitConcatenated(String lowered) {
   final prev = List<int>.filled(n + 1, -1);
   final ok = List<bool>.filled(n + 1, false);
   ok[0] = true;
-  final parts = _concatParts.toList()..sort((a, b) => b.length.compareTo(a.length));
+  final parts = _concatParts.toList()
+    ..sort((a, b) => b.length.compareTo(a.length));
   for (var i = 0; i < n; i++) {
     if (!ok[i]) continue;
     for (final p in parts) {
@@ -228,6 +235,7 @@ const kRedactKeyAllowlist = {
   'summary',
   'sessionaction',
   'actionname',
+  'previoussessionend',
 };
 
 String _compactKey(String key) =>
@@ -257,7 +265,7 @@ bool _matchesDenylist(String key, {Set<String> extraKeys = const {}}) {
 bool keyIsSensitive(String key, {Set<String> extraKeys = const {}}) {
   final compact = _compactKey(key);
   if (kRedactKeyAllowlist.contains(compact)) return false;
-  return _matchesDenylist(key, extraKeys: extraKeys);
+  return _matchesDenylist(key, extraKeys: extraKeys) || keyIsPersonalId(key);
 }
 
 /// Query / fragment / displayed identifier keys — ignores [kRedactKeyAllowlist].
@@ -275,7 +283,7 @@ bool keyIsSensitiveQuery(String key, {Set<String> extraKeys = const {}}) {
     'phone',
     'mobile',
   };
-  return personal.contains(compact);
+  return personal.contains(compact) || keyIsPersonalId(key);
 }
 
 Set<String> extraKeysFromEnv() {
@@ -299,12 +307,14 @@ Set<String> extraKeysFromSettings(Map<String, dynamic>? settings) {
   };
 }
 
-Set<String> mergeExtraKeys({Map<String, dynamic>? settings, Set<String>? extra}) {
+Set<String> mergeExtraKeys(
+    {Map<String, dynamic>? settings, Set<String>? extra}) {
   return {...extraKeysFromEnv(), ...extraKeysFromSettings(settings), ...?extra};
 }
 
 class RedactResult {
-  RedactResult(this.payload, this.count, {Set<String>? keys}) : keys = keys ?? {};
+  RedactResult(this.payload, this.count, {Set<String>? keys})
+      : keys = keys ?? {};
   final Map<String, dynamic> payload;
   final int count;
   final Set<String> keys;
@@ -316,7 +326,8 @@ bool _querySensitive(String k, Set<String> extraKeys) =>
     k.toLowerCase() == 'signature';
 
 /// Redact sensitive query params and path token segments in a URL.
-String redactUrl(String url, {Set<String> extraKeys = const {}, RedactCounter? counter}) {
+String redactUrl(String url,
+    {Set<String> extraKeys = const {}, RedactCounter? counter}) {
   if (url.isEmpty) return url;
   final c = counter ?? RedactCounter();
   var out = url.replaceFirstMapped(_userInfo, (m) {
@@ -372,7 +383,8 @@ String redactUrl(String url, {Set<String> extraKeys = const {}, RedactCounter? c
   if (hash >= 0) {
     final frag = rebuilt.substring(hash + 1);
     if (frag.contains('=')) {
-      rebuilt = '${rebuilt.substring(0, hash + 1)}${redactUrl(frag, extraKeys: extraKeys, counter: c)}';
+      rebuilt =
+          '${rebuilt.substring(0, hash + 1)}${redactUrl(frag, extraKeys: extraKeys, counter: c)}';
     }
   }
   return rebuilt;
@@ -385,7 +397,10 @@ bool _isTokenSegment(String seg) {
   if (d.isEmpty) return false;
   if (_jwt.hasMatch(d)) return true;
   if (_hex24.hasMatch(d)) return true;
-  if (d.length >= 32 && _base64url.hasMatch(d) && RegExp(r'[A-Za-z]').hasMatch(d) && RegExp(r'\d').hasMatch(d)) {
+  if (d.length >= 32 &&
+      _base64url.hasMatch(d) &&
+      RegExp(r'[A-Za-z]').hasMatch(d) &&
+      RegExp(r'\d').hasMatch(d)) {
     return true;
   }
   return false;
@@ -401,14 +416,19 @@ String _decode(String s) {
 }
 
 bool _looksLikeUrl(String s) =>
-    s.contains('://') || s.startsWith('/') || s.contains('?') || s.contains('#');
+    s.contains('://') ||
+    s.startsWith('/') ||
+    s.contains('?') ||
+    s.contains('#');
 
 /// Redact URLs and key=value pairs inside free text.
-String redactText(String text, {Set<String> extraKeys = const {}, RedactCounter? counter}) {
+String redactText(String text,
+    {Set<String> extraKeys = const {}, RedactCounter? counter}) {
   if (text.isEmpty) return text;
   final c = counter ?? RedactCounter();
   var out = text;
-  out = out.replaceAllMapped(_urlInText, (m) => redactUrl(m.group(0)!, extraKeys: extraKeys, counter: c));
+  out = out.replaceAllMapped(_urlInText,
+      (m) => redactUrl(m.group(0)!, extraKeys: extraKeys, counter: c));
   out = out.replaceAllMapped(_queryPair, (m) {
     final k = _decode(m.group(1)!);
     if (_querySensitive(k, extraKeys)) {
@@ -428,7 +448,8 @@ String redactText(String text, {Set<String> extraKeys = const {}, RedactCounter?
   return out;
 }
 
-Map<String, dynamic> redactHeaders(Map headers, {Set<String> extraKeys = const {}, RedactCounter? counter}) {
+Map<String, dynamic> redactHeaders(Map headers,
+    {Set<String> extraKeys = const {}, RedactCounter? counter}) {
   final c = counter ?? RedactCounter();
   final out = <String, dynamic>{};
   headers.forEach((k, v) {
@@ -458,14 +479,18 @@ bool _headerAlways(String key) {
 
 bool _formLike(String trimmed) {
   if (!trimmed.contains('=') || !trimmed.contains('&')) return false;
-  if (trimmed.contains('://') || trimmed.contains('?') || trimmed.contains(' ') || trimmed.startsWith('/')) {
+  if (trimmed.contains('://') ||
+      trimmed.contains('?') ||
+      trimmed.contains(' ') ||
+      trimmed.startsWith('/')) {
     return false;
   }
   return true;
 }
 
 /// Recursive JSON key redaction; also handles form `a=b&c=d` strings.
-dynamic redactJsonBody(dynamic body, {Set<String> extraKeys = const {}, RedactCounter? counter}) {
+dynamic redactJsonBody(dynamic body,
+    {Set<String> extraKeys = const {}, RedactCounter? counter}) {
   final c = counter ?? RedactCounter();
   if (body == null) return null;
   if (body is Map) {
@@ -484,14 +509,17 @@ dynamic redactJsonBody(dynamic body, {Set<String> extraKeys = const {}, RedactCo
     return out;
   }
   if (body is List) {
-    return [for (final e in body) redactJsonBody(e, extraKeys: extraKeys, counter: c)];
+    return [
+      for (final e in body) redactJsonBody(e, extraKeys: extraKeys, counter: c)
+    ];
   }
   if (body is String) {
     final trimmed = body.trim();
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
         final decoded = jsonDecode(trimmed);
-        final redacted = redactJsonBody(decoded, extraKeys: extraKeys, counter: c);
+        final redacted =
+            redactJsonBody(decoded, extraKeys: extraKeys, counter: c);
         return jsonEncode(redacted);
       } catch (_) {}
     }
@@ -502,7 +530,8 @@ dynamic redactJsonBody(dynamic body, {Set<String> extraKeys = const {}, RedactCo
     if (_formLike(trimmed)) {
       next = next.replaceAllMapped(_formPair, (m) {
         final k = _decode(m.group(1)!);
-        if (_querySensitive(k, extraKeys) || keyIsSensitive(k, extraKeys: extraKeys)) {
+        if (_querySensitive(k, extraKeys) ||
+            keyIsSensitive(k, extraKeys: extraKeys)) {
           c.bump(k);
           return '${m.group(1)}=$kRedacted';
         }
@@ -535,7 +564,8 @@ Map<String, dynamic> _redactQueryMap(
 }
 
 bool _keepStructural(String compact, {required int depth, String? parent}) {
-  if (!_keepValueKeys.contains(compact) && !kRedactKeyAllowlist.contains(compact)) {
+  if (!_keepValueKeys.contains(compact) &&
+      !kRedactKeyAllowlist.contains(compact)) {
     return false;
   }
   if (compact == 'id' ||
@@ -548,9 +578,13 @@ bool _keepStructural(String compact, {required int depth, String? parent}) {
   return true;
 }
 
-String _scrubString(String key, String v, {required Set<String> extraKeys, required RedactCounter counter}) {
+String _scrubString(String key, String v,
+    {required Set<String> extraKeys, required RedactCounter counter}) {
   final compact = _compactKey(key);
-  if (compact == 'curl' || compact == 'message' || compact == 'label' || compact == 'name') {
+  if (compact == 'curl' ||
+      compact == 'message' ||
+      compact == 'label' ||
+      compact == 'name') {
     var next = v;
     if (_looksLikeUrl(v) || v.contains('=')) {
       next = redactUrl(next, extraKeys: extraKeys, counter: counter);
@@ -590,7 +624,8 @@ dynamic redactEventData(
         out[key] = v;
         return;
       }
-      final identityField = parent == 'user' && _userIdentityKeys.contains(compact);
+      final identityField =
+          parent == 'user' && _userIdentityKeys.contains(compact);
       final sensitive = !identityField &&
           (keyIsSensitive(key, extraKeys: extraKeys) ||
               (!_keepStructural(compact, depth: depth, parent: parent) &&
@@ -608,7 +643,11 @@ dynamic redactEventData(
       } else if (v is String) {
         out[key] = _scrubString(key, v, extraKeys: extraKeys, counter: c);
       } else {
-        out[key] = redactEventData(v, extraKeys: extraKeys, counter: c, depth: depth + 1, parent: compact);
+        out[key] = redactEventData(v,
+            extraKeys: extraKeys,
+            counter: c,
+            depth: depth + 1,
+            parent: compact);
       }
     });
     return out;
@@ -618,7 +657,8 @@ dynamic redactEventData(
       for (final e in value)
         e is String && _looksLikeUrl(e)
             ? redactUrl(e, extraKeys: extraKeys, counter: c)
-            : redactEventData(e, extraKeys: extraKeys, counter: c, depth: depth, parent: parent),
+            : redactEventData(e,
+                extraKeys: extraKeys, counter: c, depth: depth, parent: parent),
     ];
   }
   if (value is String) {
@@ -630,16 +670,22 @@ dynamic redactEventData(
 }
 
 /// Sanitize a read response copy. Never writes; ignores stored `redaction.v`.
-Map<String, dynamic> redactReadMap(Map<String, dynamic> input, {Set<String> extraKeys = const {}}) {
+Map<String, dynamic> redactReadMap(Map<String, dynamic> input,
+    {Set<String> extraKeys = const {}}) {
   final walked = redactEventData(input, extraKeys: extraKeys);
-  return walked is Map<String, dynamic> ? walked : Map<String, dynamic>.from(input);
+  return walked is Map<String, dynamic>
+      ? walked
+      : Map<String, dynamic>.from(input);
 }
 
 /// Deep-redact an ingest payload. Sets `payload.redaction = {v:1, n:count}` when count > 0.
-RedactResult redactPayload(Map<String, dynamic> input, {Set<String> extraKeys = const {}}) {
+RedactResult redactPayload(Map<String, dynamic> input,
+    {Set<String> extraKeys = const {}}) {
   final c = RedactCounter();
   final walked = redactEventData(input, extraKeys: extraKeys, counter: c);
-  final payload = walked is Map<String, dynamic> ? walked : Map<String, dynamic>.from(input);
+  final payload = walked is Map<String, dynamic>
+      ? walked
+      : Map<String, dynamic>.from(input);
   if (c.count > 0) {
     payload['redaction'] = {'v': 1, 'n': c.count};
   }

@@ -16,7 +16,8 @@ import '../widgets/affected_users_panel.dart';
 import '../widgets/page_header.dart';
 
 class SessionDetailScreen extends StatefulWidget {
-  const SessionDetailScreen({super.key, required this.projectId, required this.sessionId});
+  const SessionDetailScreen(
+      {super.key, required this.projectId, required this.sessionId});
 
   final String projectId;
   final String sessionId;
@@ -69,22 +70,26 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
       );
     });
     try {
-      final session = await _api.fetchSessionTimeline(widget.projectId, widget.sessionId);
+      final session =
+          await _api.fetchSessionTimeline(widget.projectId, widget.sessionId);
       ScreenCache.instance.write(_cacheKey, session);
-      if (mounted) setState(() {
-        _session = session;
-        _hasData = true;
-        _loading = false;
-        _refreshing = false;
-      });
+      if (mounted)
+        setState(() {
+          _session = session;
+          _hasData = true;
+          _loading = false;
+          _refreshing = false;
+        });
     } catch (e) {
-      DashboardLogService.record(projectId: widget.projectId, message: formatLoadError(e));
-      if (mounted) setState(() {
-        _error = e;
-        _loading = false;
+      DashboardLogService.record(
+          projectId: widget.projectId, message: formatLoadError(e));
+      if (mounted)
+        setState(() {
+          _error = e;
+          _loading = false;
 
-        _refreshing = false;
-      });
+          _refreshing = false;
+        });
     }
   }
 
@@ -106,13 +111,21 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     final events = jsonListMaps(s['events']);
     final friction = jsonListMaps(s['friction']);
     final started = DateTime.tryParse(s['startedAt'] as String? ?? '');
-    final ended = DateTime.tryParse(s['endedAt'] as String? ?? '');
     final lastSeen = sessionLastActive(s);
-    final pid = widget.projectId;
+    final storedEnd = DateTime.tryParse(s['endedAt'] as String? ?? '');
     final isActive = s['isActive'] == true || s['endedAt'] == null;
+    final ended =
+        isActive ? storedEnd : _closedEnd(storedEnd, lastSeen, started);
+    final durationMs = isActive
+        ? s['durationMs']
+        : _closedDuration(s['durationMs'], started, ended);
+    final pid = widget.projectId;
     final sessionUserId = s['userId']?.toString();
     var affected = affectedUsersFromEvents(events);
-    if (affected.isEmpty && sessionUserId != null && sessionUserId.isNotEmpty && sessionUserId != 'anonymous') {
+    if (affected.isEmpty &&
+        sessionUserId != null &&
+        sessionUserId.isNotEmpty &&
+        sessionUserId != 'anonymous') {
       affected = [
         {
           'userId': sessionUserId,
@@ -131,7 +144,9 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
         children: [
           PageHeader(
             title: 'Session replay',
-            subtitle: started != null ? DateFormat('EEEE, MMM d · HH:mm').format(started.toLocal()) : widget.sessionId,
+            subtitle: started != null
+                ? DateFormat('EEEE, MMM d · HH:mm').format(started.toLocal())
+                : widget.sessionId,
           ),
           const SizedBox(height: 20),
           Card(
@@ -141,17 +156,26 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                 spacing: 24,
                 runSpacing: 12,
                 children: [
-                  _meta('Duration', _fmtDur(s['durationMs'])),
+                  _meta('Duration', _fmtDur(durationMs)),
                   _meta(
                     'User',
                     sessionUserId == null || sessionUserId.isEmpty
                         ? 'anonymous'
                         : maskUserLabel(userId: sessionUserId),
                   ),
-                  _meta('Started', started != null ? DateFormat.Hms().format(started.toLocal()) : '—'),
-                  _meta('Ended', ended != null ? DateFormat.Hms().format(ended.toLocal()) : 'still open'),
+                  _meta(
+                      'Started',
+                      started != null
+                          ? DateFormat.Hms().format(started.toLocal())
+                          : '—'),
+                  _meta(
+                      'Ended',
+                      ended != null
+                          ? DateFormat.Hms().format(ended.toLocal())
+                          : 'still open'),
                   if (isActive && lastSeen != null)
-                    _meta('Last active', DateFormat.Hms().format(lastSeen.toLocal())),
+                    _meta('Last active',
+                        DateFormat.Hms().format(lastSeen.toLocal())),
                   _meta('Trail steps', '${timeline.length}'),
                   _meta('Events', '${s['eventCount'] ?? events.length}'),
                 ],
@@ -171,25 +195,35 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(20),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Text('Friction', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                  const SizedBox(height: 8),
-                  const Text('Session-level technical friction derived from navigation and network events.', style: TextStyle(color: AppTheme.muted, fontSize: 13)),
-                  const SizedBox(height: 12),
-                  for (final signal in friction)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(
-                        [
-                          frictionKindLabel(signal['kind']?.toString()),
-                          if (signal['route'] != null) '${signal['route']}',
-                          if (frictionEvidenceLine(signal).isNotEmpty) frictionEvidenceLine(signal),
-                          if (signal['traceId'] != null) 'trace ${signal['traceId']}',
-                        ].join(' · '),
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                ]),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Friction',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w700, fontSize: 16)),
+                      const SizedBox(height: 8),
+                      const Text(
+                          'Session-level technical friction derived from navigation and network events.',
+                          style:
+                              TextStyle(color: AppTheme.muted, fontSize: 13)),
+                      const SizedBox(height: 12),
+                      for (final signal in friction)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            [
+                              frictionKindLabel(signal['kind']?.toString()),
+                              if (signal['route'] != null) '${signal['route']}',
+                              if (frictionEvidenceLine(signal).isNotEmpty)
+                                frictionEvidenceLine(signal),
+                              if (signal['traceId'] != null)
+                                'trace ${signal['traceId']}',
+                            ].join(' · '),
+                            style: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                    ]),
               ),
             ),
           ],
@@ -207,7 +241,11 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: const TextStyle(fontSize: 11, color: AppTheme.muted, fontWeight: FontWeight.w600)),
+          Text(label,
+              style: const TextStyle(
+                  fontSize: 11,
+                  color: AppTheme.muted,
+                  fontWeight: FontWeight.w600)),
           const SizedBox(height: 2),
           Text(value, style: const TextStyle(fontWeight: FontWeight.w700)),
         ],
@@ -215,12 +253,30 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 
   String _fmtDur(dynamic ms) {
     if (ms == null) return '—';
-    final v = ms is num ? ms.toInt() : int.tryParse('$ms') ?? 0;
-    if (v <= 0) return '—';
+    final v = ms is num ? ms.toInt() : int.tryParse('$ms');
+    if (v == null) return '—';
+    if (v < 0) return '—';
+    if (v == 0) return '0s';
     final sec = v ~/ 1000;
     if (sec < 60) return '${sec}s';
     return '${sec ~/ 60}m ${sec % 60}s';
   }
+}
+
+DateTime? _closedEnd(DateTime? stored, DateTime? last, DateTime? started) {
+  var end = stored;
+  if (last != null && (end == null || last.isAfter(end))) end = last;
+  if (started != null && end != null && end.isBefore(started)) end = started;
+  return end ?? stored;
+}
+
+dynamic _closedDuration(dynamic stored, DateTime? started, DateTime? ended) {
+  final storedMs =
+      stored is num ? stored.toInt() : int.tryParse('${stored ?? ''}');
+  if (started == null || ended == null) return storedMs ?? stored;
+  final computed = ended.difference(started).inMilliseconds;
+  if (storedMs == null || storedMs <= 0) return computed < 0 ? 0 : computed;
+  return storedMs > computed ? storedMs : computed;
 }
 
 DateTime? sessionLastActive(Map<String, dynamic> session) {
@@ -236,7 +292,10 @@ DateTime? sessionLastActive(Map<String, dynamic> session) {
   for (final e in jsonListMaps(session['events'])) {
     consider(e['occurredAt']);
   }
-  for (final step in [...jsonListMaps(session['timeline']), ...jsonListMaps(session['screenTrail'])]) {
+  for (final step in [
+    ...jsonListMaps(session['timeline']),
+    ...jsonListMaps(session['screenTrail'])
+  ]) {
     consider(step['at'] ?? step['timestamp'] ?? step['time']);
   }
   return last;

@@ -9,6 +9,7 @@ import 'sdk_config.dart';
 
 const kSessionIdleGap = Duration(seconds: 30);
 const kSessionBurstWindow = Duration(seconds: 3);
+const kSessionOpenWriteWindow = Duration(seconds: 1);
 const kSessionWriteReadWindow = Duration(milliseconds: 1500);
 const kSessionMaxRequestDuration = Duration(minutes: 30);
 
@@ -57,6 +58,109 @@ class SessionTimelineConfig {
   final Set<String> ignoredEndpoints;
 }
 
+/// HTTP classification shared by the timeline and the sessions list.
+class SessionHttpClass {
+  const SessionHttpClass({
+    this.expected,
+    this.isError = false,
+    this.isSlow = false,
+    this.isSuppressed = false,
+    this.backgroundReason,
+  });
+
+  final ExpectedNetworkResponse? expected;
+  final bool isError;
+  final bool isSlow;
+  final bool isSuppressed;
+  final String? backgroundReason;
+
+  bool get isExpected => expected != null;
+  String? get expectedLabel {
+    final label = expected?.displayLabel;
+    return label == null || label.isEmpty ? null : label;
+  }
+}
+
+SessionHttpClass classifySessionHttp({
+  required SessionTimelineConfig config,
+  Set<String>? ignored,
+  String? method,
+  String? url,
+  String? path,
+  int? status,
+  int? durationMs,
+  String? contentType,
+  String? error,
+  String? errorType,
+  bool? hasResponse,
+  bool? deviceOnline,
+  String? failureKind,
+  Object? failure,
+  bool ignoredByProject = false,
+}) {
+  final network = <String, dynamic>{
+    if (status != null) 'statusCode': status,
+    if (hasResponse != null) 'hasResponse': hasResponse,
+    if (error != null) 'error': error,
+    if (errorType != null) 'errorType': errorType,
+    if (deviceOnline != null) 'deviceOnline': deviceOnline,
+    if (failure is Map)
+      'failure': failure
+    else if (failureKind != null)
+      'failure': {'kind': failureKind},
+  };
+  final known = network.keys.any((k) => k != 'deviceOnline');
+  ExpectedNetworkResponse? expected;
+  if (known) {
+    expected = matchExpectedNetworkResponse(
+      rules: config.expectedNetworkResponses,
+      method: method,
+      url: url,
+      statusCode: status,
+      hasResponse: hasResponse ?? status != null,
+      errorType: errorType,
+      error: error,
+      failureKind: inferNetworkFailureKind(network),
+    );
+  }
+  final ignoredSet = ignored ??
+      {
+        for (final e in config.ignoredEndpoints)
+          if (normalizeRoute(e) case final r when r.isNotEmpty) r,
+      };
+  final route = normalizeRoute(url ?? '');
+  final ignoredEndpoint = route.isNotEmpty && ignoredSet.contains(route);
+  final suppressed = ignoredByProject ||
+      expected != null ||
+      ignoredEndpoint ||
+      (status != null && config.networkIgnoreStatusCodes.contains(status));
+  var isError = false, isSlow = false;
+  if (!suppressed) {
+    final override =
+        status != null && config.networkFaultOverrides.containsKey(status);
+    if (override) {
+      isError = known &&
+          classifyNetworkFault(network,
+                  faultOverrides: config.networkFaultOverrides)
+              .operationalError;
+    } else if (known) {
+      isError = (status != null && status >= 400) ||
+          _transportFailure(hasResponse, status, error, errorType, network);
+    }
+    isSlow = durationMs != null && durationMs >= config.networkSlowThresholdMs;
+  }
+  final background = ignoredEndpoint || expected != null
+      ? 'configured'
+      : sessionBackgroundReason(method, path ?? '', contentType);
+  return SessionHttpClass(
+    expected: expected,
+    isError: isError,
+    isSlow: isSlow,
+    isSuppressed: suppressed,
+    backgroundReason: background,
+  );
+}
+
 class SessionTimelineRollup {
   const SessionTimelineRollup({
     this.requestCount = 0,
@@ -71,7 +175,7 @@ class SessionTimelineRollup {
     DateTime? start = from, end;
     for (final i in items) {
       if (i.isHttp) requests++;
-      if (i.isError) errors++;
+      if (i.isError && i.sameProblemAs == null) errors++;
       if (i.isSlow) slow++;
       final s = i.startTime, e = i.endTime;
       if (s != null && (start == null || s.isBefore(start))) start = s;
@@ -130,6 +234,7 @@ class SessionTimelineItem extends SessionTimelineEntry {
     this.isExpected = false,
     this.expectedLabel,
     this.isSuppressed = false,
+    this.isAppError = false,
     String? backgroundReason,
     bool passive = false,
   })  : _backgroundReason = backgroundReason,
@@ -159,10 +264,14 @@ class SessionTimelineItem extends SessionTimelineEntry {
   final bool isExpected;
   final String? expectedLabel;
   final bool isSuppressed;
+  final bool isAppError;
 
   String? _backgroundReason;
   String? _finishedOnScreen;
+  String? _sameProblemAs;
   bool _passive;
+
+  String? get sameProblemAs => _sameProblemAs;
 
   String? get backgroundReason => _backgroundReason;
   String? get finishedOnScreen => _finishedOnScreen;
@@ -230,6 +339,78 @@ class ScreenVisit {
       [for (final e in entries) ...e.items, ...background];
 }
 
+class SessionVisitOutcomeChip {
+  const SessionVisitOutcomeChip({
+    required this.label,
+    required this.failed,
+    this.tooltip,
+  });
+
+  final String label;
+  final bool failed;
+  final String? tooltip;
+}
+
+/// Write outcomes for a collapsed visit card. Uses the full visit, not filters.
+List<SessionVisitOutcomeChip> sessionVisitOutcomeChips(ScreenVisit v) {
+  final groups = <String, List<SessionTimelineItem>>{};
+  for (final i in v.items) {
+    if (!_chipWrite(i)) continue;
+    final key = '${i.method} ${normalizeRoute(i.url ?? i.path ?? '')}';
+    (groups[key] ??= []).add(i);
+  }
+  if (groups.isEmpty) return const [];
+
+  final built = [
+    for (final items in groups.values)
+      _chipGroup(items..sort(_byStart), v.startedAt),
+  ];
+  final names = <String, Set<String>>{};
+  for (final g in built) {
+    (names[g.name] ??= {}).add(g.method);
+  }
+
+  int latest(_ChipGroup a, _ChipGroup b) {
+    final at = a.items.last.startTime, bt = b.items.last.startTime;
+    if (at == null && bt == null) return 0;
+    if (at == null) return 1;
+    if (bt == null) return -1;
+    return bt.compareTo(at);
+  }
+
+  final failed = [
+    for (final g in built)
+      if (g.failed) g
+  ]..sort(latest);
+  final user = [
+    for (final g in built)
+      if (!g.failed && g.userInitiated) g
+  ]..sort(latest);
+  final open = [
+    for (final g in built)
+      if (!g.failed && !g.userInitiated) g
+  ]..sort(latest);
+  final ranked = [...failed, ...user, ...open];
+  final selected = ranked.take(2).toList();
+  final rest = ranked.skip(2);
+  final shown = [
+    for (final g in selected)
+      if (g.failed) g,
+    ...([
+      for (final g in selected)
+        if (!g.failed) g
+    ]..sort((a, b) => _byStart(a.first, b.first))),
+  ];
+
+  SessionVisitOutcomeChip chip(_ChipGroup g) => SessionVisitOutcomeChip(
+        label: _chipLabel(g, prefixMethod: (names[g.name]?.length ?? 0) > 1),
+        failed: g.failed,
+        tooltip: g.tooltip,
+      );
+
+  return [for (final g in shown) chip(g), for (final g in rest) chip(g)];
+}
+
 List<ScreenVisit> groupSessionTimeline({
   required List<Map<String, dynamic>> events,
   List<Map<String, dynamic>> screenTrail = const [],
@@ -239,14 +420,18 @@ List<ScreenVisit> groupSessionTimeline({
   Duration idleGap = kSessionIdleGap,
   Duration burstWindow = kSessionBurstWindow,
 }) {
-  if (events.isEmpty) return const [];
+  final visible = [
+    for (final e in events)
+      if (e['previousSessionEnd'] != true) e,
+  ];
+  if (visible.isEmpty) return const [];
   final sessionStart = sessionStartedAt?.toUtc();
   final ignored = {for (final e in config.ignoredEndpoints) normalizeRoute(e)}
     ..remove('');
 
   final items = [
-    for (var i = 0; i < events.length; i++)
-      _item(events[i], i, config, ignored, sessionStart),
+    for (var i = 0; i < visible.length; i++)
+      _item(visible[i], i, config, ignored, sessionStart),
   ]..sort(_byStart);
   _tagPolling(items);
 
@@ -319,9 +504,10 @@ List<ScreenVisit> groupSessionTimeline({
         }
         if (f > origin) {
           final dest = visits[f];
-          item._finishedOnScreen = dest.visitCount > 1 && dest.visitNumber != null
-              ? '${dest.label} #${dest.visitNumber}'
-              : dest.label;
+          item._finishedOnScreen =
+              dest.visitCount > 1 && dest.visitNumber != null
+                  ? '${dest.label} #${dest.visitNumber}'
+                  : dest.label;
         }
       }
     }
@@ -489,7 +675,18 @@ SessionTimelineItem _item(
   final type = _str(e['type']) ?? 'event';
   final netUrl = _str(e['networkUrl']) ?? _str(net['url']) ?? _str(net['path']);
   final methodRaw = _str(e['method']) ?? _str(net['method']);
-  final errorLike = type == 'error' || type == 'crash' || type == 'log';
+  final statusRaw = f('statusCode');
+  final capturedAppError = type == 'network' &&
+      methodRaw == null &&
+      netUrl == null &&
+      int.tryParse('${statusRaw ?? ''}') == null &&
+      (((_str(e['level']) ?? _str(payload['level']))?.toLowerCase() ==
+              'error') ||
+          _str(e['message']) != null ||
+          _str(e['errorType']) != null ||
+          _str(payload['errorType']) != null);
+  final errorLike =
+      type == 'error' || type == 'crash' || type == 'log' || capturedAppError;
   final http = !errorLike &&
       (type == 'network' || (methodRaw != null && netUrl != null));
   final screen = payload['screen'] is Map ? payload['screen'] as Map : const {};
@@ -523,70 +720,37 @@ SessionTimelineItem _item(
     isError = !ignoredByProject &&
         (type == 'error' ||
             type == 'crash' ||
+            capturedAppError ||
             (type == 'log' && level == 'error'));
     final sessionAction =
         _str(e['sessionAction']) ?? (action is String ? action : null);
     passive = type == 'session' &&
         (sessionAction == 'heartbeat' || sessionAction == 'end');
   } else {
-    final error = _str(f('error'));
-    final errorType = _str(f('errorType'));
-    final hasResponse = _bool(f('hasResponse'));
-    final online = _bool(f('deviceOnline'));
-    final storedKind = _str(e['failureKind']);
-    final network = <String, dynamic>{
-      if (status != null) 'statusCode': status,
-      if (hasResponse != null) 'hasResponse': hasResponse,
-      if (error != null) 'error': error,
-      if (errorType != null) 'errorType': errorType,
-      if (online != null) 'deviceOnline': online,
-      if (net['failure'] is Map)
-        'failure': net['failure']
-      else if (storedKind != null)
-        'failure': {'kind': storedKind},
-    };
-    // Older responses carry no failure details, so a missing status there is unknown.
-    final known = network.keys.any((k) => k != 'deviceOnline');
-    if (known) {
-      expected = matchExpectedNetworkResponse(
-        rules: config.expectedNetworkResponses,
-        method: method,
-        url: url,
-        statusCode: status,
-        hasResponse: hasResponse ?? status != null,
-        errorType: errorType,
-        error: error,
-        failureKind: inferNetworkFailureKind(network),
-      );
-    }
-    final route = normalizeRoute(url ?? '');
-    final ignoredEndpoint = route.isNotEmpty && ignored.contains(route);
-    suppressed = suppressed ||
-        expected != null ||
-        ignoredEndpoint ||
-        (status != null && config.networkIgnoreStatusCodes.contains(status));
-    if (!suppressed) {
-      final override =
-          status != null && config.networkFaultOverrides.containsKey(status);
-      if (override) {
-        isError = known &&
-            classifyNetworkFault(network,
-                    faultOverrides: config.networkFaultOverrides)
-                .operationalError;
-      } else if (known) {
-        isError = (status != null && status >= 400) ||
-            _transportFailure(hasResponse, status, error, errorType, network);
-      }
-      isSlow = duration != null && duration >= config.networkSlowThresholdMs;
-    }
-    background = ignoredEndpoint || expected != null
-        ? 'configured'
-        : _backgroundReason(
-            method,
-            path ?? '',
-            _str(e['contentType']) ??
-                _str(net['contentType']) ??
-                _str(net['content-type']));
+    final classified = classifySessionHttp(
+      config: config,
+      ignored: ignored,
+      method: method,
+      url: url,
+      path: path,
+      status: status,
+      durationMs: duration,
+      contentType: _str(e['contentType']) ??
+          _str(net['contentType']) ??
+          _str(net['content-type']),
+      error: _str(f('error')),
+      errorType: _str(f('errorType')),
+      hasResponse: _bool(f('hasResponse')),
+      deviceOnline: _bool(f('deviceOnline')),
+      failureKind: _str(e['failureKind']),
+      failure: net['failure'],
+      ignoredByProject: ignoredByProject,
+    );
+    expected = classified.expected;
+    isError = classified.isError;
+    isSlow = classified.isSlow;
+    suppressed = classified.isSuppressed;
+    background = classified.backgroundReason;
     passive = background != null;
   }
   final expectedLabel = expected?.displayLabel;
@@ -619,6 +783,7 @@ SessionTimelineItem _item(
     expectedLabel:
         expectedLabel == null || expectedLabel.isEmpty ? null : expectedLabel,
     isSuppressed: suppressed,
+    isAppError: capturedAppError,
     backgroundReason: background,
     passive: passive,
   );
@@ -690,13 +855,16 @@ bool _coupledRead(SessionTimelineItem read, SessionTimelineItem write) {
   if (rs == null || ws == null || rs.isBefore(ws)) return false;
   if (rs.difference(ws) <= kSessionWriteReadWindow) return true;
   final we = write.endTime;
-  if (we != null && !rs.isBefore(we) && rs.difference(we) <= kSessionWriteReadWindow) {
+  if (we != null &&
+      !rs.isBefore(we) &&
+      rs.difference(we) <= kSessionWriteReadWindow) {
     return true;
   }
   return false;
 }
 
-String? _backgroundReason(String? method, String path, String? contentType) {
+String? sessionBackgroundReason(
+    String? method, String path, String? contentType) {
   final ct = (contentType ?? '').toLowerCase().trim();
   final lower = path.toLowerCase();
   if (_mediaPrefixes.any(ct.startsWith) ||
@@ -779,7 +947,10 @@ ScreenVisit _visit(_Segment s, String id, String label, Duration window) {
       requests.add(i);
     } else if (i.actionName != null) {
       actions.add(i);
-    } else if (i.type == 'log' || i.type == 'error' || i.type == 'crash') {
+    } else if (i.type == 'log' ||
+        i.type == 'error' ||
+        i.type == 'crash' ||
+        i.isAppError) {
       logs.add(i);
     } else {
       standalone.add(i);
@@ -790,19 +961,38 @@ ScreenVisit _visit(_Segment s, String id, String label, Duration window) {
   final bursts = <_Burst>[];
   final used = <SessionTimelineItem>{};
 
-  final writes = [for (final r in requests) if (_writeItem(r)) r];
+  final writes = [
+    for (final r in requests)
+      if (_writeItem(r)) r
+  ];
   for (final w in writes) {
     bursts.add(_Burst(ActionBurstKind.action, w));
     used.add(w);
   }
   for (final r in requests) {
     if (used.contains(r) || !_isRead(r)) continue;
+    final traced = _traceWrite(r, writes);
+    if (traced != null) {
+      bursts.firstWhere((b) => identical(b.lead, traced)).members.add(r);
+      used.add(r);
+      continue;
+    }
     SessionTimelineItem? nearest;
     for (final w in writes) {
       final ws = w.startTime, rs = r.startTime;
       if (ws == null || rs == null || ws.isAfter(rs)) continue;
       if (nearest == null || ws.isAfter(nearest.startTime!)) nearest = w;
     }
+    final visitStart = s.startedAt;
+    final initial = s.kind == ScreenVisitKind.screen &&
+        !s.continued &&
+        visitStart != null &&
+        r.startTime != null &&
+        r.startTime!.difference(visitStart) <= window;
+    final openWrite = nearest?.startTime != null &&
+        visitStart != null &&
+        nearest!.startTime!.difference(visitStart) <= kSessionOpenWriteWindow;
+    if (initial && openWrite) continue;
     if (nearest == null || !_coupledRead(r, nearest)) continue;
     final burst = bursts.firstWhere((b) => identical(b.lead, nearest));
     burst.members.add(r);
@@ -825,7 +1015,10 @@ ScreenVisit _visit(_Segment s, String id, String label, Duration window) {
     }
   }
 
-  final leftover = [for (final r in requests) if (!used.contains(r)) r];
+  final leftover = [
+    for (final r in requests)
+      if (!used.contains(r)) r
+  ];
   _Burst? reads;
   SessionTimelineItem? prevRead;
   for (final r in leftover) {
@@ -882,6 +1075,8 @@ ScreenVisit _visit(_Segment s, String id, String label, Duration window) {
     }
   }
 
+  _linkSameProblems(s.items, bursts);
+
   final entries = <SessionTimelineEntry>[...standalone];
   for (final b in bursts) {
     final members = b.members..sort(_byStart);
@@ -914,6 +1109,143 @@ ScreenVisit _visit(_Segment s, String id, String label, Duration window) {
   );
 }
 
+SessionTimelineItem? _traceWrite(
+    SessionTimelineItem read, List<SessionTimelineItem> writes) {
+  final rt = read.traceId;
+  if (rt == null || rt.isEmpty) return null;
+  SessionTimelineItem? preceding;
+  SessionTimelineItem? first;
+  for (final w in writes) {
+    if (w.traceId != rt) continue;
+    first ??= w;
+    final ws = w.startTime, rs = read.startTime;
+    if (ws == null || rs == null || ws.isAfter(rs)) continue;
+    if (preceding == null || ws.isAfter(preceding.startTime!)) preceding = w;
+  }
+  return preceding ?? first;
+}
+
+void _linkSameProblems(List<SessionTimelineItem> items, List<_Burst> bursts) {
+  final https = [
+    for (final i in items)
+      if (i.isHttp) i
+  ];
+  for (final err in items) {
+    if (err.type == 'crash' || err.isHttp) continue;
+    if (!(err.isAppError || err.type == 'error' || err.type == 'log')) continue;
+    if (!err.isError) continue;
+    SessionTimelineItem? match;
+    var ambiguous = false;
+    for (final http in https) {
+      if (!http.isError) continue;
+      final et = err.traceId, ht = http.traceId;
+      if (et != null &&
+          et.isNotEmpty &&
+          ht != null &&
+          ht.isNotEmpty &&
+          et != ht) {
+        continue;
+      }
+      if (et != null && et.isNotEmpty && et == ht) {
+        if (match != null && !identical(match, http)) ambiguous = true;
+        match = http;
+        continue;
+      }
+    }
+    if (ambiguous) continue;
+    if (match == null) {
+      final burst = bursts.where((b) => b.members.contains(err)).firstOrNull;
+      if (burst != null) {
+        final failed = [
+          for (final m in burst.members)
+            if (m.isHttp && m.isError) m
+        ];
+        if (failed.length == 1 && _correlates(err, failed.single)) {
+          match = failed.single;
+        }
+      }
+    }
+    if (match == null) continue;
+    if (_namesDifferent(err, match)) continue;
+    err._sameProblemAs = match.event['id']?.toString() ?? '${match.index}';
+  }
+}
+
+bool _correlates(SessionTimelineItem err, SessionTimelineItem http) {
+  final t = err.startTime, start = http.startTime, end = http.endTime ?? start;
+  if (t == null || start == null || end == null) return false;
+  if (t.isBefore(start)) return false;
+  if (t.isBefore(end.subtract(const Duration(seconds: 1)))) return false;
+  if (t.isAfter(end.add(const Duration(seconds: 2)))) return false;
+  return _mentions(err, http) || _genericFailure(err);
+}
+
+bool _mentions(SessionTimelineItem err, SessionTimelineItem http) {
+  final text =
+      '${err.event['message'] ?? ''} ${err.event['errorType'] ?? ''} ${err.event['error'] ?? ''}'
+          .toLowerCase();
+  if (http.statusCode != null && text.contains('${http.statusCode}')) {
+    return true;
+  }
+  final path = (http.path ?? '').toLowerCase();
+  if (path.length > 1 && text.contains(path)) return true;
+  final last = path.split('/').where((s) => s.isNotEmpty).lastOrNull;
+  return last != null && last.length > 2 && text.contains(last);
+}
+
+bool _genericFailure(SessionTimelineItem err) {
+  final cat = '${err.event['category'] ?? ''}'.toLowerCase();
+  if (cat == 'network') return true;
+  final text =
+      '${err.event['errorType'] ?? ''} ${err.event['message'] ?? ''} ${err.event['error'] ?? ''}';
+  return RegExp(r'ServerFailure|NetworkFailure|DioException',
+          caseSensitive: false)
+      .hasMatch(text);
+}
+
+bool _namesDifferent(SessionTimelineItem err, SessionTimelineItem http) {
+  final text =
+      '${err.event['message'] ?? ''} ${err.event['errorType'] ?? ''} ${err.event['error'] ?? ''}';
+  final statuses = RegExp(r'\b([1-5]\d\d)\b')
+      .allMatches(text)
+      .map((m) => int.parse(m.group(1)!))
+      .toSet();
+  if (http.statusCode != null &&
+      statuses.isNotEmpty &&
+      !statuses.contains(http.statusCode)) {
+    return true;
+  }
+  return false;
+}
+
+/// Union of HTTP request intervals with known duration, in milliseconds.
+int? sessionRequestUnionMs(Iterable<SessionTimelineItem> items) {
+  final spans = <(DateTime, DateTime)>[];
+  var any = false;
+  for (final i in items) {
+    if (!i.isHttp) continue;
+    any = true;
+    final start = i.startTime, dur = i.durationMs;
+    if (start == null || dur == null) continue;
+    spans.add((start, start.add(Duration(milliseconds: dur))));
+  }
+  if (!any || spans.isEmpty) return null;
+  spans.sort((a, b) => a.$1.compareTo(b.$1));
+  var total = 0;
+  var curStart = spans.first.$1, curEnd = spans.first.$2;
+  for (final s in spans.skip(1)) {
+    if (!s.$1.isAfter(curEnd)) {
+      if (s.$2.isAfter(curEnd)) curEnd = s.$2;
+    } else {
+      total += curEnd.difference(curStart).inMilliseconds;
+      curStart = s.$1;
+      curEnd = s.$2;
+    }
+  }
+  total += curEnd.difference(curStart).inMilliseconds;
+  return total;
+}
+
 final _versionSeg = RegExp(r'^v\d+(\.\d+)*$', caseSensitive: false);
 const _genericApiSegs = {'api', 'rest', 'public', 'service', 'services'};
 
@@ -931,6 +1263,84 @@ String _burstLabel(SessionTimelineItem i) {
     orElse: () => segs.lastOrNull ?? i.path ?? 'request',
   );
   return i.method == null ? meaningful : '${i.method} $meaningful';
+}
+
+final _maskedSeg = RegExp(r'^\{.+\}$');
+
+bool _skipChipSeg(String s) =>
+    isDynamicSegment(s) ||
+    s == ':id' ||
+    _maskedSeg.hasMatch(s) ||
+    _versionSeg.hasMatch(s) ||
+    _genericApiSegs.contains(s.toLowerCase());
+
+String _chipActionName(SessionTimelineItem i) {
+  final segs = [
+    for (final s in (i.path ?? '').split('/'))
+      if (s.isNotEmpty) _decode(s),
+  ];
+  for (var k = segs.length - 1; k >= 0; k--) {
+    if (!_skipChipSeg(segs[k])) return segs[k];
+  }
+  return i.method ?? 'request';
+}
+
+bool _chipWrite(SessionTimelineItem i) =>
+    i.isHttp &&
+    _writeItem(i) &&
+    !i.isExpected &&
+    !i.isSuppressed &&
+    !i.isBackground;
+
+bool _screenOpenWrite(SessionTimelineItem i, DateTime? visitStart) {
+  final start = i.startTime;
+  if (start == null || visitStart == null) return false;
+  final d = start.difference(visitStart);
+  return !d.isNegative && d <= kSessionOpenWriteWindow;
+}
+
+class _ChipGroup {
+  _ChipGroup(this.items, this.visitStart) : first = items.first;
+  final List<SessionTimelineItem> items;
+  final DateTime? visitStart;
+  final SessionTimelineItem first;
+
+  String get method => first.method ?? '';
+  String get name => _chipActionName(first);
+  bool get failed => items.any((i) => i.isError);
+  bool get userInitiated => items.any((i) => !_screenOpenWrite(i, visitStart));
+  SessionTimelineItem get latestFailed =>
+      items.lastWhere((i) => i.isError, orElse: () => first);
+
+  String? get tooltip {
+    if (items.length < 2) return null;
+    final failed = items.where((i) => i.isError).length;
+    final ok = items.length - failed;
+    return [
+      if (failed > 0) '$failed failed',
+      if (ok > 0) '$ok succeeded',
+    ].join(' · ');
+  }
+}
+
+_ChipGroup _chipGroup(List<SessionTimelineItem> items, DateTime? visitStart) =>
+    _ChipGroup(items, visitStart);
+
+String _chipLabel(_ChipGroup g, {required bool prefixMethod}) {
+  final name =
+      prefixMethod && g.method.isNotEmpty ? '${g.method} ${g.name}' : g.name;
+  final n = g.items.length;
+  final repeated = n > 1 ? ' ×$n' : '';
+  if (g.failed) {
+    final status = g.latestFailed.statusCode;
+    return '$name$repeated ✗ ${status ?? 'failed'}';
+  }
+  if (n > 1) return '$name$repeated';
+  final status = g.first.statusCode;
+  if (status != null && status >= 200 && status < 400) return '$name ✓';
+  if (status == null && !g.first.isError) return '$name ?';
+  if (status != null) return '$name $status';
+  return name;
 }
 
 String _screenLabel(String route, Map<String, Map<String, dynamic>> catalog) {
@@ -1012,7 +1422,21 @@ int _byStart(SessionTimelineItem a, SessionTimelineItem b) {
   if (x == null) return 1;
   if (y == null) return -1;
   final c = x.compareTo(y);
-  return c != 0 ? c : a.index.compareTo(b.index);
+  if (c != 0) return c;
+  final so = _sessionTie(a).compareTo(_sessionTie(b));
+  return so != 0 ? so : a.index.compareTo(b.index);
+}
+
+int _sessionTie(SessionTimelineItem i) {
+  if (i.type != 'session') return 1;
+  final action = _str(i.event['sessionAction']) ??
+      _str(i.event['action']) ??
+      (i.event['payload'] is Map
+          ? _str((i.event['payload'] as Map)['action'])
+          : null);
+  if (action == 'start') return 0;
+  if (action == 'end') return 2;
+  return 1;
 }
 
 DateTime? _time(Object? v) => switch (v) {

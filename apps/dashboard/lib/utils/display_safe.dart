@@ -1,3 +1,5 @@
+import 'package:scout_models/scout_models.dart';
+
 import 'id_mask.dart';
 
 const _hidden = '[hidden]';
@@ -55,11 +57,13 @@ bool _keySensitive(String key) {
     return false;
   }
   if (_denyWords.contains(compact)) return true;
+  if (keyIsPersonalId(decoded)) return true;
   if (decoded.toLowerCase().startsWith('x-amz-')) return true;
   final words = <String>[];
   for (final part in decoded.split(_sepSplit)) {
     if (part.isEmpty) continue;
-    words.addAll(_camelSplit.allMatches(part).map((m) => m.group(0)!.toLowerCase()));
+    words.addAll(
+        _camelSplit.allMatches(part).map((m) => m.group(0)!.toLowerCase()));
   }
   for (final w in words) {
     if (_denyWords.contains(w)) return true;
@@ -88,7 +92,10 @@ String safeText(String input, {int? maxLen}) {
 
 /// Collapse the same URL appearing ≥2 times in a title (Egypt duplicate titles).
 String _dedupeRepeatedUrls(String input) {
-  final urls = RegExp(r'https?://\S+', caseSensitive: false).allMatches(input).map((m) => m.group(0)!).toList();
+  final urls = RegExp(r'https?://\S+', caseSensitive: false)
+      .allMatches(input)
+      .map((m) => m.group(0)!)
+      .toList();
   if (urls.length < 2) return input;
   final seen = <String>{};
   var out = input;

@@ -9,7 +9,7 @@ import 'screen_load.dart';
 
 /// Period, search and env/version/device facets plus load state shared by Events and Issues.
 mixin ProjectListFilters<T extends StatefulWidget> on State<T> {
-  final api = ScoutApi();
+  ScoutApi get api;
   late PeriodFilter period;
   late String search;
   String? environment;
@@ -26,8 +26,11 @@ mixin ProjectListFilters<T extends StatefulWidget> on State<T> {
   String get projectId;
   void writeCache();
 
-  Map<String, Object> get facetCache =>
-      {'environments': environments, 'appVersions': appVersions, 'deviceNames': deviceNames};
+  Map<String, Object> get facetCache => {
+        'environments': environments,
+        'appVersions': appVersions,
+        'deviceNames': deviceNames
+      };
 
   Map<String, String> get facetQuery => {
         if (environment case final e?) 'environment': e,
@@ -45,7 +48,12 @@ mixin ProjectListFilters<T extends StatefulWidget> on State<T> {
     error = null;
   }
 
-  Future<void> loadList<R>(Future<R> Function() fetch, void Function(R) apply) async {
+  Future<void> loadList<R>(
+    Future<R> Function() fetch,
+    void Function(R) apply, {
+    bool Function()? isCurrent,
+    void Function()? onFailed,
+  }) async {
     setState(() => beginScreenLoad(
           hasData: hasData,
           apply: ({required loading, required refreshing, error}) {
@@ -57,6 +65,7 @@ mixin ProjectListFilters<T extends StatefulWidget> on State<T> {
     try {
       final result = await fetch();
       if (!mounted) return;
+      if (isCurrent != null && !isCurrent()) return;
       setState(() {
         apply(result);
         hasData = true;
@@ -66,14 +75,17 @@ mixin ProjectListFilters<T extends StatefulWidget> on State<T> {
       writeCache();
       _loadFacets();
     } catch (e) {
-      DashboardLogService.record(projectId: projectId, message: formatLoadError(e));
-      if (mounted) {
-        setState(() {
-          error = e;
-          loading = false;
-          refreshing = false;
-        });
-      }
+      DashboardLogService.record(
+          projectId: projectId, message: formatLoadError(e));
+      if (!mounted) return;
+      if (isCurrent != null && !isCurrent()) return;
+      onFailed?.call();
+      setState(() {
+        error = e;
+        loading = false;
+        refreshing = false;
+        if (onFailed != null) hasData = false;
+      });
     }
   }
 
@@ -89,9 +101,18 @@ mixin ProjectListFilters<T extends StatefulWidget> on State<T> {
       );
       if (!mounted) return;
       setState(() {
-        environments = (facets['environments'] as List?)?.map((e) => e.toString()).toList() ?? [];
-        appVersions = (facets['appVersions'] as List?)?.map((e) => e.toString()).toList() ?? [];
-        deviceNames = (facets['deviceNames'] as List?)?.map((e) => e.toString()).toList() ?? [];
+        environments = (facets['environments'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            [];
+        appVersions = (facets['appVersions'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            [];
+        deviceNames = (facets['deviceNames'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            [];
       });
       writeCache();
     } catch (_) {}

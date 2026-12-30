@@ -27,9 +27,20 @@ void main() {
   });
 
   test('hides civilId and userId query values', () {
-    final out = safeText('https://x.test/outbox?civilId=SYNTH_CIVIL_1&userId=SYNTH_USER_1&ok=1');
+    final out = safeText(
+        'https://x.test/outbox?civilId=SYNTH_CIVIL_1&userId=SYNTH_USER_1&ok=1');
     expect(out, isNot(contains('SYNTH_CIVIL_1')));
     expect(out, isNot(contains('SYNTH_USER_1')));
     expect(out, contains('ok=1'));
+  });
+
+  test('hides abbreviated personal-identifier query values', () {
+    final out = safeText(
+      'https://x.test/outbox?securityUsrId=TEST_USER&emp_no=E1&page=2&requestId=r1',
+    );
+    expect(out, isNot(contains('TEST_USER')));
+    expect(out, isNot(contains('E1')));
+    expect(out, contains('page=2'));
+    expect(out, contains('requestId=r1'));
   });
 }

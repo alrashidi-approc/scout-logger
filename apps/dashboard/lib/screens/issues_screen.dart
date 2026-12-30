@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../services/api_client.dart';
 import '../services/screen_cache.dart';
 import '../widgets/event_card.dart';
 import '../widgets/route_link.dart';
@@ -68,6 +69,8 @@ class IssuesScreen extends StatefulWidget {
 
 class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
   static const _pageSize = 50;
+  @override
+  final api = ScoutApi();
   final _scroll = ScrollController();
   List<Map<String, dynamic>> _issues = [];
   String? _cursor;
@@ -190,7 +193,8 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
 
   void _onScroll() {
     if (!_scroll.hasClients || !_hasMore || _loadingMore || loading) return;
-    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240) _loadMore();
+    if (_scroll.position.pixels >= _scroll.position.maxScrollExtent - 240)
+      _loadMore();
   }
 
   bool _restore() {
@@ -223,7 +227,10 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     q['noise'] = _hideNoise ? 'hide' : 'all';
     q['sort'] = _sort.query;
     if (_firstRelease case final r?) q['firstRelease'] = r;
-    context.go(Uri(path: '/p/${widget.projectId}/issues', queryParameters: q.isEmpty ? null : q).toString());
+    context.go(Uri(
+            path: '/p/${widget.projectId}/issues',
+            queryParameters: q.isEmpty ? null : q)
+        .toString());
   }
 
   Future<void> _load() => loadList(
@@ -269,7 +276,10 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
       );
       if (!mounted) return;
       setState(() {
-        _issues = [..._issues, ...(page['issues'] as List).cast<Map<String, dynamic>>()];
+        _issues = [
+          ..._issues,
+          ...(page['issues'] as List).cast<Map<String, dynamic>>()
+        ];
         _hasMore = page['hasMore'] == true;
         _cursor = page['nextCursor'] as String?;
         _loadingMore = false;
@@ -300,7 +310,9 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
   }) {
     setState(() {
       if (hideNoise != null) _hideNoise = hideNoise;
-      if (firstRelease != null) _firstRelease = firstRelease.trim().isEmpty ? null : firstRelease.trim();
+      if (firstRelease != null)
+        _firstRelease =
+            firstRelease.trim().isEmpty ? null : firstRelease.trim();
       if (reloadType) _typeFilter = type;
       if (reloadStatus) _statusFilter = status;
       if (search != null) this.search = search;
@@ -314,7 +326,8 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
     if (setEnvironment || clearEnvironment) {
       _ignoreGlobalEnv = true;
       EnvironmentState.instance.bindProject(widget.projectId);
-      EnvironmentState.instance.setEnvironment(clearEnvironment ? null : environment);
+      EnvironmentState.instance
+          .setEnvironment(clearEnvironment ? null : environment);
       _ignoreGlobalEnv = false;
     }
     _syncUrl();
@@ -342,182 +355,214 @@ class _IssuesScreenState extends State<IssuesScreen> with ProjectListFilters {
   Widget build(BuildContext context) {
     final pad = pagePad(context);
     final insets = pageInsets(context);
-    final totalEvents = _issues.fold<int>(0, (s, i) => s + (i['eventCount'] as int? ?? 0));
+    final totalEvents =
+        _issues.fold<int>(0, (s, i) => s + (i['eventCount'] as int? ?? 0));
 
     return Stack(
       children: [
         RefreshIndicator(
-      onRefresh: _load,
-      child: CustomScrollView(
-        key: PageStorageKey('issues-${widget.projectId}'),
-        controller: _scroll,
-        physics: const AlwaysScrollableScrollPhysics(),
-        slivers: [
-          SliverPadding(
-            padding: insets.copyWith(top: pad),
-            sliver: SliverToBoxAdapter(
-              child: PageHeader(
-                title: 'Issues',
-                subtitle: loading
-                    ? '${period.displayLabel()} · Loading…'
-                    : '${period.displayLabel()} · ${_issues.length} issues · $totalEvents events',
-                period: period,
-                actions: [IconButton(onPressed: _load, icon: const Icon(Icons.refresh))],
-              ),
-            ),
-          ),
-          SliverPadding(
-            padding: insets.copyWith(top: 12),
-            sliver: SliverToBoxAdapter(
-              child: FilterBar(
-                searchHint: 'Title, user id, device id, email…',
-                searchValue: search,
-                onSearch: (q) => _apply(search: q),
-                collapseAdvanced: true,
-                advancedActiveCount: [
-                  if (_typeFilter != null) 1,
-                  if (appVersion != null) 1,
-                  if (deviceName != null) 1,
-                  if (search.trim().isNotEmpty) 1,
-                  if (_firstRelease != null && _firstRelease!.isNotEmpty) 1,
-                  if (_statusFilter != 'open') 1,
-                ].fold<int>(0, (a, b) => a + b),
-                typeOptions: const [null, 'error', 'crash', 'network'],
-                typeSelected: _typeFilter,
-                onTypeSelected: (t) => _apply(type: t, reloadType: true),
-                appVersionOptions: appVersions,
-                appVersionSelected: appVersion,
-                onAppVersionSelected: (v) => _apply(appVersion: v, setAppVersion: true, clearAppVersion: v == null),
-                deviceNameOptions: deviceNames,
-                deviceNameSelected: deviceName,
-                onDeviceNameSelected: (v) => _apply(deviceName: v, setDeviceName: true, clearDeviceName: v == null),
-                advancedFilters: [
-                  SizedBox(
-                    width: 220,
-                    child: TextFormField(
-                      key: ValueKey(_firstRelease),
-                      initialValue: _firstRelease,
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        hintText: 'New in release…',
-                        prefixIcon: Icon(Icons.new_releases_outlined, size: 16),
-                      ),
-                      onFieldSubmitted: (v) => _apply(firstRelease: v),
-                    ),
+          onRefresh: _load,
+          child: CustomScrollView(
+            key: PageStorageKey('issues-${widget.projectId}'),
+            controller: _scroll,
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: insets.copyWith(top: pad),
+                sliver: SliverToBoxAdapter(
+                  child: PageHeader(
+                    title: 'Issues',
+                    subtitle: loading
+                        ? '${period.displayLabel()} · Loading…'
+                        : '${period.displayLabel()} · ${_issues.length} issues · $totalEvents events',
+                    period: period,
+                    actions: [
+                      IconButton(
+                          onPressed: _load, icon: const Icon(Icons.refresh))
+                    ],
                   ),
-                ],
-                extra: [
-                  Wrap(
-                    spacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
+                ),
+              ),
+              SliverPadding(
+                padding: insets.copyWith(top: 12),
+                sliver: SliverToBoxAdapter(
+                  child: FilterBar(
+                    searchHint: 'Title, user id, device id, email…',
+                    searchValue: search,
+                    onSearch: (q) => _apply(search: q),
+                    collapseAdvanced: true,
+                    advancedActiveCount: [
+                      if (_typeFilter != null) 1,
+                      if (appVersion != null) 1,
+                      if (deviceName != null) 1,
+                      if (search.trim().isNotEmpty) 1,
+                      if (_firstRelease != null && _firstRelease!.isNotEmpty) 1,
+                      if (_statusFilter != 'open') 1,
+                    ].fold<int>(0, (a, b) => a + b),
+                    typeOptions: const [null, 'error', 'crash', 'network'],
+                    typeSelected: _typeFilter,
+                    onTypeSelected: (t) => _apply(type: t, reloadType: true),
+                    appVersionOptions: appVersions,
+                    appVersionSelected: appVersion,
+                    onAppVersionSelected: (v) => _apply(
+                        appVersion: v,
+                        setAppVersion: true,
+                        clearAppVersion: v == null),
+                    deviceNameOptions: deviceNames,
+                    deviceNameSelected: deviceName,
+                    onDeviceNameSelected: (v) => _apply(
+                        deviceName: v,
+                        setDeviceName: true,
+                        clearDeviceName: v == null),
+                    advancedFilters: [
                       SizedBox(
-                        width: 140,
-                        child: DropdownButtonFormField<String>(
-                          value: _statusFilter,
-                          isExpanded: true,
+                        width: 220,
+                        child: TextFormField(
+                          key: ValueKey(_firstRelease),
+                          initialValue: _firstRelease,
                           decoration: const InputDecoration(
-                            labelText: 'Status',
                             isDense: true,
-                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            hintText: 'New in release…',
+                            prefixIcon:
+                                Icon(Icons.new_releases_outlined, size: 16),
                           ),
-                          items: const [
-                            DropdownMenuItem(value: 'open', child: Text('Open', style: TextStyle(fontSize: 13))),
-                            DropdownMenuItem(value: 'resolved', child: Text('Resolved', style: TextStyle(fontSize: 13))),
-                            DropdownMenuItem(value: 'ignored', child: Text('Muted', style: TextStyle(fontSize: 13))),
-                          ],
-                          onChanged: (next) {
-                            if (next != null) _apply(status: next, reloadStatus: true);
-                          },
+                          onFieldSubmitted: (v) => _apply(firstRelease: v),
                         ),
                       ),
-                      SizedBox(
-                        width: 168,
-                        child: DropdownButtonFormField<_IssueSort>(
-                          value: _sort,
-                          isExpanded: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Sort',
-                            isDense: true,
-                            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          ),
-                          items: [
-                            for (final option in _IssueSort.values)
-                              DropdownMenuItem(
-                                value: option,
-                                child: Text(option.label, style: const TextStyle(fontSize: 13)),
+                    ],
+                    extra: [
+                      Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 140,
+                            child: DropdownButtonFormField<String>(
+                              value: _statusFilter,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Status',
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 8),
                               ),
-                          ],
-                          onChanged: (next) {
-                            if (next case final selected?) _setSort(selected);
-                          },
-                        ),
-                      ),
-                      FilterChip(
-                        avatar: const Icon(Icons.graphic_eq, size: 16),
-                        label: Text(Labels.hideNoise.label),
-                        selected: _hideNoise,
-                        onSelected: (v) => _apply(hideNoise: v),
-                        tooltip: Labels.hideNoise.tooltip,
+                              items: const [
+                                DropdownMenuItem(
+                                    value: 'open',
+                                    child: Text('Open',
+                                        style: TextStyle(fontSize: 13))),
+                                DropdownMenuItem(
+                                    value: 'resolved',
+                                    child: Text('Resolved',
+                                        style: TextStyle(fontSize: 13))),
+                                DropdownMenuItem(
+                                    value: 'ignored',
+                                    child: Text('Muted',
+                                        style: TextStyle(fontSize: 13))),
+                              ],
+                              onChanged: (next) {
+                                if (next != null)
+                                  _apply(status: next, reloadStatus: true);
+                              },
+                            ),
+                          ),
+                          SizedBox(
+                            width: 168,
+                            child: DropdownButtonFormField<_IssueSort>(
+                              value: _sort,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Sort',
+                                isDense: true,
+                                contentPadding: EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 8),
+                              ),
+                              items: [
+                                for (final option in _IssueSort.values)
+                                  DropdownMenuItem(
+                                    value: option,
+                                    child: Text(option.label,
+                                        style: const TextStyle(fontSize: 13)),
+                                  ),
+                              ],
+                              onChanged: (next) {
+                                if (next case final selected?)
+                                  _setSort(selected);
+                              },
+                            ),
+                          ),
+                          FilterChip(
+                            avatar: const Icon(Icons.graphic_eq, size: 16),
+                            label: Text(Labels.hideNoise.label),
+                            selected: _hideNoise,
+                            onSelected: (v) => _apply(hideNoise: v),
+                            tooltip: Labels.hideNoise.tooltip,
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
-              ),
-            ),
-          ),
-          if (loading)
-            const SliverFillRemaining(hasScrollBody: false, child: LoadingView(layout: PlaceholderLayout.issues))
-          else if (error != null && !hasData)
-            SliverFillRemaining(
-              hasScrollBody: false,
-              child: ErrorPanel(message: formatLoadError(error!), onRetry: _load),
-            )
-          else if (_issues.isEmpty)
-            const SliverFillRemaining(
-              hasScrollBody: false,
-              child: EmptyState(
-                icon: Icons.check_circle_outline,
-                title: 'No issues match filters',
-                subtitle: 'When your app sends errors, they appear here grouped by issue group.',
-              ),
-            )
-          else
-            SliverPadding(
-              padding: insets.copyWith(top: 12, bottom: pad),
-              sliver: SliverList(
-                delegate: SliverChildBuilderDelegate(
-                  (context, i) {
-                    final issues = _displayIssues;
-                    return RouteLink(
-                      path: '/p/${widget.projectId}/issues/${issues[i]['id']}',
-                      builder: (open) => IssueCard(issue: issues[i], onTap: open ?? () {}),
-                    );
-                  },
-                  childCount: _issues.length,
                 ),
               ),
-            ),
-          if (_hasMore)
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: insets.copyWith(bottom: pad),
-                child: Center(
-                  child: TextButton(
-                    onPressed: _loadingMore ? null : _loadMore,
-                    child: Text(_loadingMore ? 'Loading…' : 'Load more'),
+              if (loading)
+                const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: LoadingView(layout: PlaceholderLayout.issues))
+              else if (error != null && !hasData)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: ErrorPanel(
+                      message: formatLoadError(error!), onRetry: _load),
+                )
+              else if (_issues.isEmpty)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: EmptyState(
+                    icon: Icons.check_circle_outline,
+                    title: 'No issues match filters',
+                    subtitle:
+                        'When your app sends errors, they appear here grouped by issue group.',
+                  ),
+                )
+              else
+                SliverPadding(
+                  padding: insets.copyWith(top: 12, bottom: pad),
+                  sliver: SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (context, i) {
+                        final issues = _displayIssues;
+                        return RouteLink(
+                          path:
+                              '/p/${widget.projectId}/issues/${issues[i]['id']}',
+                          builder: (open) =>
+                              IssueCard(issue: issues[i], onTap: open ?? () {}),
+                        );
+                      },
+                      childCount: _issues.length,
+                    ),
                   ),
                 ),
-              ),
-            ),
-        ],
-      ),
-    ),
+              if (_hasMore)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: insets.copyWith(bottom: pad),
+                    child: Center(
+                      child: TextButton(
+                        onPressed: _loadingMore ? null : _loadMore,
+                        child: Text(_loadingMore ? 'Loading…' : 'Load more'),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
         if (refreshing)
           Positioned.fill(
             child: ColoredBox(
               color: AppTheme.bg.withValues(alpha: 0.92),
-              child: const ScoutRefreshShimmer(layout: PlaceholderLayout.issues),
+              child:
+                  const ScoutRefreshShimmer(layout: PlaceholderLayout.issues),
             ),
           ),
       ],
