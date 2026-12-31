@@ -44,6 +44,10 @@ List<JourneyHit> matchSequence(PatternDef pattern, List<JourneyEvent> events, Jo
       for (final g in pattern.groupBy)
         if (matched.last.key(g) != null) g: matched.last.key(g)!,
     };
+    if (pattern.groupBy.contains('screen')) {
+      final screen = scope['screen'];
+      if (screen == null || screen.isEmpty || isUnnamedScreenRoute(screen)) continue;
+    }
     final first = matched.first.at.toUtc();
     final last = matched.last.at.toUtc();
     final hitKey = [
@@ -69,7 +73,25 @@ List<JourneyHit> matchSequence(PatternDef pattern, List<JourneyEvent> events, Jo
 
 bool _excluded(JourneyEvent e, Set<String> kinds, PatternDef pattern, JourneyContext ctx) {
   if (e.failureKind != null && kinds.contains(e.failureKind)) return true;
+  if (e.screen != null && isUnnamedScreenRoute(e.screen!)) return true;
   if (pattern.exclude['expectedResponses'] == true && e.type == 'network' && e.isError && !ctx.isProblemSignal(e)) {
+    return true;
+  }
+  if (e.inferred &&
+      e.route != null &&
+      (e.type == 'repeat_request' || e.type == 'stuck' || e.type == 'empty') &&
+      isExpectedByProject(
+        rules: ctx.expected,
+        ignoredEndpoints: ctx.ignoredEndpoints,
+        ignoredStatusCodes: ctx.ignoredStatusCodes,
+        faultOverrides: ctx.faultOverrides,
+        method: e.method,
+        url: e.route,
+        storedRoute: e.route,
+        status: e.status,
+        failureKind: e.failureKind,
+        hasResponse: e.status != null,
+      )) {
     return true;
   }
   return false;

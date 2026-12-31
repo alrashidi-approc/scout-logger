@@ -75,7 +75,9 @@ Future<void> main() async {
       event('role-1', 'session', 20, {'action': 'start', 'screen': {'currentRoute': '/login'}}),
       event('role-1', 'session', 5, {'action': 'end'}),
     ]);
-    await AnalyticsStore(db, patternsEnabled: true).backfillSessionFriction();
+    final analytics = AnalyticsStore(db, patternsEnabled: true);
+    await analytics.backfillSessionFriction();
+    await analytics.backfillJourneyHits();
 
     final conn = await db.connect();
     final hour = DateTime.now().toUtc();

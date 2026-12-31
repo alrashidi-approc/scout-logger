@@ -74,6 +74,8 @@ class JourneyContext {
     this.flows = const [],
     this.roleScreens = const {},
     this.roleEndpoints = const {},
+    this.ignoredEndpoints = const {},
+    this.ignoredStatusCodes = const {},
   });
 
   final List<ExpectedNetworkResponse> expected;
@@ -86,24 +88,65 @@ class JourneyContext {
   final List<LearnedFlow> flows;
   final Map<String, Set<String>> roleScreens;
   final Map<String, Set<String>> roleEndpoints;
+  final Set<String> ignoredEndpoints;
+  final Set<int> ignoredStatusCodes;
 
   bool isProblemSignal(JourneyEvent e) {
     if (e.issueId != null && ignoredIssueIds.contains(e.issueId)) return false;
     if (e.message != null && issueRules.ignoreReason(texts: [e.message]) != null) return false;
+    if (e.screen != null && isUnnamedScreenRoute(e.screen!)) return false;
     if (e.type == 'crash' || e.type == 'error') return true;
-    if (e.inferred && (e.type == 'stuck' || e.type == 'empty' || e.type == 'flow_abandoned')) return true;
+    if (e.inferred && (e.type == 'stuck' || e.type == 'empty' || e.type == 'flow_abandoned' || e.type == 'repeat_request')) {
+      if (e.route != null &&
+          isExpectedByProject(
+            rules: expected,
+            ignoredEndpoints: ignoredEndpoints,
+            ignoredStatusCodes: ignoredStatusCodes,
+            faultOverrides: faultOverrides,
+            method: e.method,
+            url: e.route,
+            storedRoute: e.route,
+            status: e.status,
+            failureKind: e.failureKind,
+            hasResponse: e.status != null,
+          )) {
+        return false;
+      }
+      return e.type != 'repeat_request';
+    }
     if (e.type != 'network') return false;
     if (!e.isError) return false;
-    final hit = matchExpectedNetworkResponse(
+    return !isExpectedByProject(
       rules: expected,
+      ignoredEndpoints: ignoredEndpoints,
+      ignoredStatusCodes: ignoredStatusCodes,
+      faultOverrides: faultOverrides,
       method: e.method,
       url: e.route,
-      statusCode: e.status,
+      storedRoute: e.route,
+      status: e.status,
       hasResponse: e.status != null,
       failureKind: e.failureKind,
     );
-    return hit == null;
   }
+}
+
+({Set<String> endpoints, Set<int> statusCodes}) journeyIgnoresFromSettings(Map<String, dynamic> settings) {
+  final sdk = ProjectSdkConfig.fromJson(settings['sdk'] is Map ? Map<String, dynamic>.from(settings['sdk'] as Map) : null);
+  final friction = settings['friction'] is Map ? Map<String, dynamic>.from(settings['friction'] as Map) : const <String, dynamic>{};
+  return (
+    endpoints: {
+      for (final e in (friction['ignoredEndpoints'] is List ? friction['ignoredEndpoints'] as List : const []))
+        if (canonicalNetworkRoute(url: '$e', storedRoute: '$e') case final r when r.isNotEmpty) r,
+    },
+    statusCodes: {...?sdk.networkIgnoreStatusCodes},
+  );
+}
+
+String? namedScreenOrNull(String? raw) {
+  if (raw == null || raw.isEmpty || isUnnamedScreenRoute(raw)) return null;
+  final key = normalizeScreenKey(raw);
+  return key.isEmpty || isUnnamedScreenRoute(key) ? null : key;
 }
 
 List<JourneyEvent> buildJourney({
@@ -127,6 +170,10 @@ List<JourneyEvent> buildJourney({
     ),
     criticalScreens: ctx.criticalScreens,
     flows: ctx.flows,
+    expected: ctx.expected,
+    ignoredEndpoints: ctx.ignoredEndpoints,
+    ignoredStatusCodes: ctx.ignoredStatusCodes,
+    faultOverrides: ctx.faultOverrides,
   );
 
   final out = <JourneyEvent>[];
@@ -139,28 +186,34 @@ List<JourneyEvent> buildJourney({
     final at = DateTime.tryParse('${e['occurredAt'] ?? ''}')?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
     final received = DateTime.tryParse('${e['receivedAt'] ?? e['occurredAt'] ?? ''}')?.toUtc();
     final screenRaw = payload['screen'] is Map ? (payload['screen'] as Map)['currentRoute']?.toString() : null;
-    final screen = screenRaw == null || screenRaw.isEmpty ? null : normalizeScreenKey(screenRaw);
+    final screen = namedScreenOrNull(screenRaw);
     final issueId = e['issueId']?.toString() ?? e['issue_id']?.toString();
     final message = payload['message']?.toString();
 
     if (type == 'network') {
       final n = payload['network'] is Map ? Map<String, dynamic>.from(payload['network'] as Map) : <String, dynamic>{};
       final method = (n['method'] ?? e['method'] ?? 'GET').toString().toUpperCase();
-      final url = (n['url'] ?? n['path'] ?? e['route'] ?? '').toString();
-      final route = normalizeRoute(url);
+      final url = (n['url'] ?? n['path'] ?? '').toString();
+      final stored = e['route']?.toString();
+      final route = canonicalNetworkRoute(url: url, storedRoute: stored);
       final status = int.tryParse('${n['statusCode'] ?? e['statusCode'] ?? ''}');
       final kind = inferNetworkFailureKind(n) ?? e['failureKind']?.toString();
-      final expected = matchExpectedNetworkResponse(
+      if (isExpectedByProject(
         rules: ctx.expected,
+        ignoredEndpoints: ctx.ignoredEndpoints,
+        ignoredStatusCodes: ctx.ignoredStatusCodes,
+        faultOverrides: ctx.faultOverrides,
         method: method,
         url: url,
-        statusCode: status,
+        storedRoute: stored,
+        status: status,
         hasResponse: n['hasResponse'] == true || status != null,
         errorType: n['errorType']?.toString(),
         error: n['error']?.toString(),
         failureKind: kind,
-      );
-      if (expected != null) continue;
+      )) {
+        continue;
+      }
       final fault = classifyNetworkFault(n, faultOverrides: ctx.faultOverrides);
       final duration = n['durationMs'] is num ? (n['durationMs'] as num).toInt() : int.tryParse('${n['durationMs'] ?? ''}');
       final slow = n['slow'] == true || (duration != null && duration >= ctx.slowThresholdMs);
@@ -216,12 +269,29 @@ List<JourneyEvent> buildJourney({
       ));
       continue;
     }
+    if (s.screen != null && namedScreenOrNull(s.screen) == null && s.type != 'repeat_request') continue;
+    if ((s.type == 'repeat_request' || s.type == 'stuck' || s.type == 'empty') &&
+        s.route != null &&
+        isExpectedByProject(
+          rules: ctx.expected,
+          ignoredEndpoints: ctx.ignoredEndpoints,
+          ignoredStatusCodes: ctx.ignoredStatusCodes,
+          faultOverrides: ctx.faultOverrides,
+          method: s.method,
+          url: s.route,
+          storedRoute: s.route,
+          status: s.status,
+          hasResponse: s.status != null,
+        )) {
+      continue;
+    }
     out.add(JourneyEvent(
       type: s.type,
       at: s.at,
-      screen: s.screen,
+      screen: namedScreenOrNull(s.screen),
       method: s.method,
       route: s.route,
+      status: s.status,
       inferred: s.inferred,
       confidence: s.confidence,
       offline: s.offline,

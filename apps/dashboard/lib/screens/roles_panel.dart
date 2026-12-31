@@ -89,11 +89,6 @@ class _RolesPanelState extends State<RolesPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Suggestions only. Confirm a role before shared patterns can use it.',
-          style: TextStyle(color: AppTheme.muted),
-        ),
-        const SizedBox(height: 12),
         for (final r in widget.roles)
           ListTile(
             dense: true,

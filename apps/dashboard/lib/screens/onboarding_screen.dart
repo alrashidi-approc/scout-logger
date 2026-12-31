@@ -186,10 +186,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final health = _map(report['health']);
     final clusters = _map(report['clusters']);
     final status = _scan?['status']?.toString();
-    final progress = _scan?['progress'];
+    final progress = _scanProgress(_scan?['progress']);
+    final phase = _scan?['cursor'] is Map ? (_scan!['cursor'] as Map)['phase']?.toString() : null;
     final active = status == 'queued' || status == 'running';
     final showReport = (_report ?? widget.report) != null && (_seeded || status == 'done' || active);
-    final statusLabel = 'Status: $status${progress is num ? ' · ${(progress * 100).round()}%' : ''}';
+    final statusLabel =
+        'Status: $status · ${(progress * 100).round()}%${phase == null || phase.isEmpty ? '' : ' · $phase'}';
 
     final body = ListView(
       padding: pageInsets(context, top: 12, bottom: pagePad(context)),
@@ -224,7 +226,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   const Text('Waiting to start…', style: TextStyle(color: AppTheme.muted)),
                 ],
                 const SizedBox(height: 12),
-                LinearProgressIndicator(value: progress is num ? progress.toDouble().clamp(0, 1) : 0),
+                LinearProgressIndicator(value: progress),
               ],
             ),
           ),
@@ -409,4 +411,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       ),
     );
   }
+}
+
+double _scanProgress(Object? raw) {
+  final n = raw is num ? raw.toDouble() : num.tryParse('$raw')?.toDouble() ?? 0;
+  final fraction = n > 1 ? n / 100 : n;
+  return fraction.clamp(0, 1);
 }

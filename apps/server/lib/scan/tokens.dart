@@ -1,3 +1,5 @@
+import 'package:scout_models/scout_models.dart';
+
 import '../patterns/journey_event.dart';
 
 List<String> sessionTokens({
@@ -15,7 +17,7 @@ List<String> sessionTokens({
   }
 
   for (final e in events) {
-    if (e.screen != null && e.screen!.isNotEmpty) add('screen:${e.screen}');
+    if (e.screen != null && e.screen!.isNotEmpty && !isUnnamedScreenRoute(e.screen!)) add('screen:${e.screen}');
     if (e.offline || e.type == 'offline') add('offline');
 
     final failure = e.type == 'network' && e.isError;
@@ -40,11 +42,27 @@ List<String> sessionTokens({
     }
 
     if (e.slow && e.route != null) add('slow:${e.route}');
-    if (e.type == 'stuck' && e.screen != null) add('stuck@${e.screen}');
-    if (e.type == 'empty' && e.screen != null) add('empty@${e.screen}');
-    if (e.type == 'repeat_request' && e.route != null) add('repeat:${e.route}');
-    if (e.type == 'bounce' && e.screen != null) add('bounce@${e.screen}');
-    if (e.type == 'flow_abandoned') add('flow_abandoned:${e.screen ?? 'unknown'}');
+    if (e.type == 'stuck' && e.screen != null && !isUnnamedScreenRoute(e.screen!)) add('stuck@${e.screen}');
+    if (e.type == 'empty' && e.screen != null && !isUnnamedScreenRoute(e.screen!)) add('empty@${e.screen}');
+    if (e.type == 'repeat_request' && e.route != null) {
+      if (!isExpectedByProject(
+        rules: ctx.expected,
+        ignoredEndpoints: ctx.ignoredEndpoints,
+        ignoredStatusCodes: ctx.ignoredStatusCodes,
+        faultOverrides: ctx.faultOverrides,
+        method: e.method,
+        url: e.route,
+        storedRoute: e.route,
+        status: e.status,
+        hasResponse: e.status != null,
+      )) {
+        add('repeat:${e.route}');
+      }
+    }
+    if (e.type == 'bounce' && e.screen != null && !isUnnamedScreenRoute(e.screen!)) add('bounce@${e.screen}');
+    if (e.type == 'flow_abandoned' && e.screen != null && !isUnnamedScreenRoute(e.screen!)) {
+      add('flow_abandoned:${e.screen}');
+    }
     if (e.type == 'span' || e.type == 'action') {
       // action tokens only when a name is present on route/screen fields reused by inference
     }

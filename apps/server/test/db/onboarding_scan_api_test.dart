@@ -104,6 +104,7 @@ Future<void> main() async {
     expect(disabled.statusCode, 404);
 
     await api(on, 'POST', '/api/projects/$pid/onboarding/scan/cancel');
+    await Future<void>.delayed(const Duration(seconds: 8));
   });
 
   test('noise accept does not write expected settings', () async {

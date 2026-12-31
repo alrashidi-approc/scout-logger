@@ -104,7 +104,11 @@ Future<void> main() async {
     final before = await conn.execute(Sql.named('SELECT count(*)::int FROM events WHERE project_id = @pid'), parameters: {'pid': pid});
     final job = OnboardingScanJob(db, patternsEnabled: true, ignoreOffPeak: true);
     final id = await job.enqueue(pid);
-    await job.runDue(now: DateTime.now().toUtc());
+    for (var i = 0; i < 80; i++) {
+      await job.runDue(now: DateTime.now().toUtc());
+      final st = await conn.execute(Sql.named('SELECT status FROM onboarding_scans WHERE id = @id'), parameters: {'id': id});
+      if (st.first[0] == 'done' || st.first[0] == 'failed') break;
+    }
     final status = await conn.execute(Sql.named('SELECT status FROM onboarding_scans WHERE id = @id'), parameters: {'id': id});
     expect(status.first[0], 'done');
     final candidates = await conn.execute(
@@ -179,5 +183,23 @@ Future<void> main() async {
     expect(await statusOf(auto), 'queued');
     expect(await statusOf(manual), 'done');
     await job.cancel(auto);
+  });
+
+  test('scan job processes a bounded sessions slice and resumes from cursor', () async {
+    final pid = await project('scan_slice');
+    final job = OnboardingScanJob(db, patternsEnabled: true, ignoreOffPeak: true);
+    final id = await job.enqueue(pid);
+    await job.runDue(now: DateTime.now().toUtc());
+    final first = await job.latestScan(pid);
+    expect(first?['status'], 'running');
+    final cursor = first?['cursor'] is Map ? Map<String, dynamic>.from(first!['cursor'] as Map) : <String, dynamic>{};
+    expect(cursor['phase'], 'sessions');
+    final hour = DateTime.parse('${cursor['hour']}').toUtc();
+    await job.runDue(now: DateTime.now().toUtc());
+    final second = await job.latestScan(pid);
+    expect(second?['status'], 'running');
+    final next = second?['cursor'] is Map ? Map<String, dynamic>.from(second!['cursor'] as Map) : <String, dynamic>{};
+    expect(next['phase'], 'sessions');
+    expect(DateTime.parse('${next['hour']}').toUtc().isAfter(hour), isTrue);
   });
 }

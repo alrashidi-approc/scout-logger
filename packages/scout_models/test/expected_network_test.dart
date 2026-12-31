@@ -361,4 +361,39 @@ void main() {
       0,
     );
   });
+
+  test('canonicalNetworkRoute turns host/path into /path', () {
+    expect(canonicalNetworkRoute(storedRoute: 'api.example.com/empCardImageM'), '/empCardImageM');
+    expect(
+      isExpectedByProject(
+        rules: [empCardRule],
+        method: 'POST',
+        storedRoute: 'api.example.com$empCardPath',
+        status: 404,
+        hasResponse: true,
+      ),
+      isTrue,
+    );
+    expect(
+      isExpectedByProject(
+        rules: [empCardRule],
+        method: 'POST',
+        url: 'https://api.example.com$empCardPath',
+        status: 500,
+        hasResponse: true,
+      ),
+      isFalse,
+    );
+  });
+
+  test('routeCoveredByExpectedRules matches path without a status', () {
+    expect(
+      routeCoveredByExpectedRules(rules: [empCardRule], method: 'POST', route: empCardPath),
+      isTrue,
+    );
+    expect(
+      routeCoveredByExpectedRules(rules: [empCardRule], method: 'GET', route: empCardPath),
+      isFalse,
+    );
+  });
 }

@@ -91,6 +91,12 @@ Future<Response> _api(Future<Response> Function() run) async {
     return jsonErr('$e', status: 422);
   } on PeriodTimeoutException catch (e) {
     return jsonErr('$e', status: 422);
+  } on PoolBusyException catch (e) {
+    return Response(
+      503,
+      body: jsonEncode({'ok': false, 'error': '$e', 'retryable': true}),
+      headers: {'Content-Type': 'application/json', 'Retry-After': '2'},
+    );
   } on FormatException catch (e) {
     return jsonErr(e.message, status: 422);
   } on PendingMigrationException catch (e) {
@@ -725,7 +731,7 @@ Handler apiRoutes(
         jsonEncode({
           'ok': true,
           'status': scan['status'],
-          'progress': scan['progress'],
+          'progress': (num.tryParse('${scan['progress']}') ?? 0).clamp(0, 1),
           'cursor': scan['cursor'],
           'error': scan['error'],
           'hasReport': scan['hasReport'],
@@ -863,9 +869,13 @@ Handler apiRoutes(
       final feedback = await conn.execute(
         Sql.named('''
           SELECT pattern_id, pattern_ver, label, count(*)::int
-          FROM problem_feedback
-          WHERE project_id = @pid
-          GROUP BY 1, 2, 3
+          FROM (
+            SELECT DISTINCT ON (problem_id) pattern_id, pattern_ver, label
+            FROM problem_feedback
+            WHERE project_id = @pid
+            ORDER BY problem_id, created_at DESC
+          ) latest
+          GROUP BY 1, 2, 3, 3
         '''),
         parameters: {'pid': id},
       );
@@ -900,6 +910,11 @@ Handler apiRoutes(
             }
           }
         }
+        final missing = <String>[
+          if (labeled < 10) 'needs ${10 - labeled} more labels',
+          if (labeled > 0 && precision < 0.8) 'needs 0.8 precision',
+          if (days < 14) 'needs ${14 - days} more days',
+        ];
         return {
           'id': p.id,
           'version': p.version,
@@ -907,6 +922,13 @@ Handler apiRoutes(
           'origin': p.origin,
           'needs': needs,
           'precision': labeled == 0 ? null : precision,
+          'labeled': labeled,
+          'useful': useful,
+          'notUseful': notUseful,
+          'notActionable': notActionable,
+          'duplicate': duplicate,
+          'daysOnVersion': days,
+          'missing': missing,
           'eligible': patternEligible(
               precision: precision, labeled: labeled, daysOnVersion: days),
           'noisy': false,
@@ -1346,10 +1368,25 @@ Handler apiRoutes(
       if (guard != null) return guard;
       if (!(await store.db.ensureSchema()).frictionReady)
         throw PendingMigrationException(frictionMigration);
-      final friction = await analytics.frictionSummary(id,
-          window: _window(request.url.queryParameters, defaultDays: 7));
-      return Response.ok(jsonEncode({'ok': true, 'friction': friction}),
-          headers: {'Content-Type': 'application/json'});
+      try {
+        final friction = await analytics.frictionSummary(id,
+            window: _window(request.url.queryParameters, defaultDays: 7));
+        return Response.ok(jsonEncode({'ok': true, 'friction': friction}),
+            headers: {'Content-Type': 'application/json'});
+      } on PeriodTimeoutException {
+        return Response(
+          503,
+          body: jsonEncode({
+            'ok': false,
+            'error': 'Friction query timed out',
+            'retryable': true,
+          }),
+          headers: {
+            'Content-Type': 'application/json',
+            'Retry-After': '5',
+          },
+        );
+      }
     });
   });
 
@@ -2231,5 +2268,16 @@ Handler apiRoutes(
     });
   });
 
-  return router.call;
+  return (Request request) async {
+    try {
+      await store.db.guardDashboardPool();
+    } on PoolBusyException catch (e) {
+      return Response(
+        503,
+        body: jsonEncode({'ok': false, 'error': '$e', 'retryable': true}),
+        headers: {'Content-Type': 'application/json', 'Retry-After': '2'},
+      );
+    }
+    return router.call(request);
+  };
 }

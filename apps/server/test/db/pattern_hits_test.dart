@@ -61,6 +61,7 @@ Future<void> main() async {
     final pid = await project('ph-off');
     await store.ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: failingPay('s-off'));
     await AnalyticsStore(db).backfillSessionFriction();
+    await AnalyticsStore(db).backfillJourneyHits();
     expect(await hits(pid, 'retry_loop'), 0);
   });
 
@@ -69,18 +70,22 @@ Future<void> main() async {
     await store.ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: failingPay('s-idemp'));
     final analytics = AnalyticsStore(db, patternsEnabled: true);
     await analytics.backfillSessionFriction();
+    await analytics.backfillJourneyHits();
     await (await db.connect()).execute(
       Sql.named('UPDATE app_sessions SET friction_stale = TRUE WHERE project_id = @pid'),
       parameters: {'pid': pid},
     );
     await analytics.backfillSessionFriction();
+    await analytics.backfillJourneyHits();
     expect(await hits(pid, 'retry_loop'), 1);
   });
 
   test('one session with 3 failing calls + end writes retry_loop and failure_then_exit', () async {
     final pid = await project('ph-both');
     await store.ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: failingPay('s-both'));
-    await AnalyticsStore(db, patternsEnabled: true).backfillSessionFriction();
+    final analytics = AnalyticsStore(db, patternsEnabled: true);
+    await analytics.backfillSessionFriction();
+    await analytics.backfillJourneyHits();
     expect(await hits(pid, 'retry_loop'), 1);
     expect(await hits(pid, 'failure_then_exit'), 1);
   });

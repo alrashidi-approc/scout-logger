@@ -173,6 +173,7 @@ List<FrictionSignal> detectFrictionSignals({
   Map<String, EndpointLatencyBaseline> latencyBaselines = const {},
   Set<String> hubScreens = const {},
   Set<String> ignoredEndpoints = const {},
+  Set<int> ignoredStatusCodes = const {},
 }) {
   final out = <FrictionSignal>[];
   final cappedTrail =
@@ -194,6 +195,7 @@ List<FrictionSignal> detectFrictionSignals({
     latencyBaselines: latencyBaselines,
     hubScreens: hubs,
     ignoredEndpoints: ignored,
+    ignoredStatusCodes: ignoredStatusCodes,
     lifecycle: _lifecycleCrumbs(rows),
   );
 
@@ -213,6 +215,7 @@ class _FrictionCtx {
     required this.latencyBaselines,
     required this.hubScreens,
     required this.ignoredEndpoints,
+    this.ignoredStatusCodes = const {},
     required this.lifecycle,
   });
 
@@ -222,6 +225,7 @@ class _FrictionCtx {
   final Map<String, EndpointLatencyBaseline> latencyBaselines;
   final Set<String> hubScreens;
   final Set<String> ignoredEndpoints;
+  final Set<int> ignoredStatusCodes;
   final List<({DateTime at, String message})> lifecycle;
 }
 
@@ -684,30 +688,31 @@ bool _expectedNetworkRoute(String route, _FrictionCtx ctx) {
 bool _excludedNetwork(Map<String, dynamic> network, Map<String, dynamic> event,
     _FrictionCtx ctx) {
   if (_isImageFetch(network, event)) return true;
-  final route = _networkRoute(network, event);
-  if (route != null && ctx.ignoredEndpoints.contains(route)) return true;
+  final status = int.tryParse('${network['statusCode'] ?? ''}');
+  final url = network['url']?.toString() ??
+      network['path']?.toString() ??
+      event['networkUrl']?.toString();
+  if (isExpectedByProject(
+        rules: ctx.expectedNetworkRules,
+        ignoredEndpoints: ctx.ignoredEndpoints,
+        ignoredStatusCodes: ctx.ignoredStatusCodes,
+        faultOverrides: ctx.networkFaultOverrides,
+        method: network['method']?.toString(),
+        url: url,
+        storedRoute: event['route']?.toString() ?? _networkRoute(network, event),
+        status: status,
+        hasResponse: _hasResponse(network),
+        errorType: network['errorType']?.toString(),
+        error: network['error']?.toString(),
+        failureKind: inferNetworkFailureKind(network),
+      )) {
+    return true;
+  }
   final readable = network['readable'] ?? _payload(event)['readable'];
   if (readable is Map && readable['faultKind'] == 'expected') return true;
   if (readable is Map &&
       readable['operationalError'] == false &&
       readable['faultClass'] != 'success') {
-    return true;
-  }
-  final status = int.tryParse('${network['statusCode'] ?? ''}');
-  final url = network['url']?.toString() ??
-      network['path']?.toString() ??
-      event['networkUrl']?.toString();
-  if (matchExpectedNetworkResponse(
-        rules: ctx.expectedNetworkRules,
-        method: network['method']?.toString(),
-        url: url,
-        statusCode: status,
-        hasResponse: _hasResponse(network),
-        errorType: network['errorType']?.toString(),
-        error: network['error']?.toString(),
-        failureKind: inferNetworkFailureKind(network),
-      ) !=
-      null) {
     return true;
   }
   final kind = inferNetworkFailureKind(network);

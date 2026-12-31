@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:postgres/postgres.dart';
@@ -75,6 +76,15 @@ class ScoutDb {
   /// statements must share a session.
   Future<Session> connect() async => pool;
 
+  /// Fail fast when the dashboard pool cannot hand out a connection.
+  Future<void> guardDashboardPool({Duration wait = const Duration(seconds: 2)}) async {
+    try {
+      await pool.runTx((tx) => tx.execute('SELECT 1')).timeout(wait);
+    } on TimeoutException {
+      throw PoolBusyException();
+    }
+  }
+
   Pool<void> _pool(
       {required int maxConnections, required String statementTimeout}) {
     return Pool.withEndpoints(
@@ -148,6 +158,11 @@ class SessionPrefixException implements Exception {
 class PeriodTimeoutException implements Exception {
   @override
   String toString() => 'Period too large — try 3 days';
+}
+
+class PoolBusyException implements Exception {
+  @override
+  String toString() => 'Dashboard is busy, retry shortly';
 }
 
 class MigrationLockTimeoutException implements Exception {

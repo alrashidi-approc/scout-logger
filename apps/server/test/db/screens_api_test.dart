@@ -77,7 +77,9 @@ Future<void> main() async {
       }),
       event('scr-1', 'session', 5, {'action': 'end'}),
     ]);
-    await AnalyticsStore(db, patternsEnabled: true).backfillSessionFriction();
+    final analytics = AnalyticsStore(db, patternsEnabled: true);
+    await analytics.backfillSessionFriction();
+    await analytics.backfillJourneyHits();
 
     final listed = await api('GET', '/api/projects/$pid/screens');
     expect(listed.statusCode, 200);

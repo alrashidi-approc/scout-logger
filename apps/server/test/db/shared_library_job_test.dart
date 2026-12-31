@@ -78,25 +78,24 @@ void main() async {
       parameters: {'pid': aid, 'def': jsonEncode(local)},
     );
 
-    await conn.execute(
-      Sql.named('''
-        INSERT INTO detected_problems (
-          id, project_id, detector, fingerprint, title, pattern_id, pattern_ver, first_detected_at
-        ) VALUES (
-          'prob-pay', @pid, 'pay_retry', 'pay_retry|/pay', 'pay retry', 'pay_retry', 1,
-          now() - interval '15 days'
-        )
-      '''),
-      parameters: {'pid': aid},
-    );
-
     for (var i = 0; i < 10; i++) {
       await conn.execute(
         Sql.named('''
-          INSERT INTO problem_feedback (id, project_id, problem_id, pattern_id, pattern_ver, label)
-          VALUES (@id, @pid, 'prob-pay', 'pay_retry', 1, 'real')
+          INSERT INTO detected_problems (
+            id, project_id, detector, fingerprint, title, pattern_id, pattern_ver, first_detected_at
+          ) VALUES (
+            @id, @pid, 'pay_retry', @fp, 'pay retry', 'pay_retry', 1,
+            now() - interval '15 days'
+          )
         '''),
-        parameters: {'id': 'fb-$i', 'pid': aid},
+        parameters: {'id': 'prob-pay-$i', 'pid': aid, 'fp': 'pay_retry|/pay|$i'},
+      );
+      await conn.execute(
+        Sql.named('''
+          INSERT INTO problem_feedback (id, project_id, problem_id, pattern_id, pattern_ver, label)
+          VALUES (@id, @pid, @prob, 'pay_retry', 1, 'real')
+        '''),
+        parameters: {'id': 'fb-$i', 'pid': aid, 'prob': 'prob-pay-$i'},
       );
     }
 

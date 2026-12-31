@@ -35,11 +35,13 @@ class AggregateInput {
     required this.now,
     required this.coldStart,
     required this.groups,
+    this.countMinBaseline = 50,
   });
 
   final DateTime now;
   final bool coldStart;
   final List<AggregateGroup> groups;
+  final int countMinBaseline;
 }
 
 List<Detection> evaluateAggregate(PatternDef pattern, AggregateInput input, JourneyContext ctx) {
@@ -101,13 +103,22 @@ Detection? _evaluateGroup(
 ) {
   final minDen = _int(pattern.minSample['denominator'] ?? pattern.minSample['exposure'], 50);
   final minSessions = _int(pattern.minSample['sessions'], 0);
-  if (group.denominator < minDen) return null;
+  final countDown = pattern.kind == 'aggregate.count' && (pattern.trigger['direction']?.toString() ?? 'up') == 'down';
+  if (countDown) {
+    final minBaseline = input.countMinBaseline > minDen ? input.countMinBaseline : minDen;
+    if (group.baselineNumerator < minBaseline || group.baselineNumerator <= 0) return null;
+  } else if (group.denominator < minDen) {
+    return null;
+  }
   if (minSessions > 0 && group.sessions > 0 && group.sessions < minSessions) return null;
 
   final direction = pattern.trigger['direction']?.toString() ?? 'up';
-  final value = pattern.kind == 'aggregate.quantile'
-      ? (group.metric ?? 0)
-      : (group.denominator == 0 ? 0.0 : group.numerator / group.denominator);
+  final ratio = group.baselineNumerator <= 0 ? 1.0 : group.numerator / group.baselineNumerator;
+  final value = countDown
+      ? ratio
+      : pattern.kind == 'aggregate.quantile'
+          ? (group.metric ?? 0)
+          : (group.denominator == 0 ? 0.0 : group.numerator / group.denominator);
   final baseline = pattern.kind == 'aggregate.quantile'
       ? (group.baselineMetric ?? 0)
       : (group.baselineDenominator == 0 ? 0.0 : group.baselineNumerator / group.baselineDenominator);
@@ -159,6 +170,9 @@ Detection? _evaluateGroup(
     ...group.scope,
     'sessions': '${group.sessions > 0 ? group.sessions : group.numerator}',
     'share': value.toStringAsFixed(2),
+    'percent': '${(value * 100).round()}',
+    'observed': '${group.numerator}',
+    'expected': '${countDown ? group.baselineNumerator : baseline}',
     'baselineShare': baseline.toStringAsFixed(2),
     'window': window,
     'method': group.scope['method'] ?? group.scope['network.method'] ?? '',
@@ -171,7 +185,7 @@ Detection? _evaluateGroup(
     detector: pattern.id,
     fingerprint: fingerprint,
     title: _fill(pattern.titleEn.isEmpty ? pattern.title : pattern.titleEn, vars),
-    severity: _severity(pattern, group, value),
+    severity: _severity(pattern, group, countDown ? (1 - ratio).clamp(0, 1) : value),
     windowStart: windowStart,
     windowEnd: input.now,
     payload: {
@@ -181,8 +195,12 @@ Detection? _evaluateGroup(
         'baseline': baseline,
         'lift': lift,
         'window': window,
-        'before': baseline,
-        'after': value,
+        'before': countDown ? group.baselineNumerator : baseline,
+        'after': countDown ? group.numerator : value,
+        if (countDown) 'observed': group.numerator,
+        if (countDown) 'expected': group.baselineNumerator,
+        if (countDown) 'ratio': ratio,
+        if (countDown && group.scope['hour'] != null) 'hour': group.scope['hour'],
       },
       'impact': {
         'sessions': group.sessions > 0 ? group.sessions : group.numerator,

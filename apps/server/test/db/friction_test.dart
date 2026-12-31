@@ -182,6 +182,7 @@ Future<void> main() async {
   });
 
   test('friction summary counts affected sessions by kind', () async {
+    await analytics.backfillSessionFriction(limit: 200);
     final summary =
         await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
     expect(summary['frictionSessions'], 2);
@@ -214,7 +215,7 @@ Future<void> main() async {
   });
 
   test('friction summary stores kinds on the session row', () async {
-    await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    await analytics.backfillSessionFriction(limit: 200);
     final rows = await (await db.connect()).execute(
       Sql.named(
           'SELECT id, friction_kinds, friction_stale FROM app_sessions WHERE project_id = @pid ORDER BY id'),
@@ -235,7 +236,7 @@ Future<void> main() async {
 
   test('a later event restales the session and the next summary picks it up',
       () async {
-    await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    await analytics.backfillSessionFriction(limit: 200);
     await store
         .ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
       event('ok', 'log', 16, {
@@ -254,6 +255,10 @@ Future<void> main() async {
     );
     expect(dirty, isNotEmpty);
 
+    final pending =
+        await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    expect((pending['pendingRecompute'] as num) > 0, isTrue);
+    await analytics.backfillSessionFriction(limit: 200);
     final summary =
         await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
     expect(summary['frictionSessions'], 2);
@@ -267,6 +272,7 @@ Future<void> main() async {
   });
 
   test('session timeline and friction summary agree on kinds', () async {
+    await analytics.backfillSessionFriction(limit: 200);
     final summary =
         await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
     for (final id in ['loop', 'drop', 'ok']) {
@@ -291,7 +297,7 @@ Future<void> main() async {
 
   test('stored rows with detector version 3 are recomputed to version 4',
       () async {
-    await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    await analytics.backfillSessionFriction(limit: 200);
     await (await db.connect()).execute(
       Sql.named('''
         UPDATE app_sessions
@@ -300,7 +306,10 @@ Future<void> main() async {
       '''),
       parameters: {'pid': pid},
     );
-    await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    final pending =
+        await analytics.frictionSummary(pid, window: TimeWindow.lastDays(7));
+    expect((pending['pendingRecompute'] as num) > 0, isTrue);
+    await analytics.backfillSessionFriction(limit: 200);
     final rows = await (await db.connect()).execute(
       Sql.named(
           "SELECT friction_detector_version, friction_kinds FROM app_sessions WHERE project_id = @pid AND id = 'loop'"),
@@ -335,6 +344,7 @@ Future<void> main() async {
           }),
           event('img', 'session', 10, {'action': 'end', 'durationMs': 20000}),
         ]);
+    await analytics.backfillSessionFriction(limit: 200);
     final before = await analytics.frictionSummary(dropPid,
         window: TimeWindow.lastDays(7));
     expect(before['frictionSessions'], 1);
@@ -359,6 +369,7 @@ Future<void> main() async {
     );
     expect(stale.first[0], isTrue);
 
+    await analytics.backfillSessionFriction(limit: 200);
     final after = await analytics.frictionSummary(dropPid,
         window: TimeWindow.lastDays(7));
     expect(after['frictionSessions'], 0);
@@ -405,6 +416,7 @@ Future<void> main() async {
           }),
           event('slow', 'session', 7, {'action': 'end', 'durationMs': 20000}),
         ]);
+    await analytics.backfillSessionFriction(limit: 200);
     final before =
         await analytics.frictionSummary(hubPid, window: TimeWindow.lastDays(7));
     expect(before['frictionSessions'], 1);
@@ -430,6 +442,7 @@ Future<void> main() async {
     );
     expect(stale.first[0], isTrue);
 
+    await analytics.backfillSessionFriction(limit: 200);
     final after =
         await analytics.frictionSummary(hubPid, window: TimeWindow.lastDays(7));
     expect(after['frictionSessions'], 0);

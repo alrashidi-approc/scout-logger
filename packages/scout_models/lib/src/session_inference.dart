@@ -1,7 +1,9 @@
 import 'dart:convert';
 
+import 'expected_network.dart';
+import 'friction.dart' show isUnnamedScreenRoute;
 import 'network_failure.dart';
-import 'route.dart';
+import 'network_fault.dart';
 import 'screen_key.dart';
 
 class InferenceThresholds {
@@ -57,6 +59,7 @@ class InferredStep {
     this.payloadKind,
     this.finalEnd = false,
     this.navigationType,
+    this.status,
   });
 
   final String type;
@@ -70,6 +73,7 @@ class InferredStep {
   final String? payloadKind;
   final bool finalEnd;
   final String? navigationType;
+  final int? status;
 }
 
 /// Derived session steps from stored events. Never written back as events.
@@ -80,6 +84,10 @@ List<InferredStep> inferSessionSteps({
   List<String> criticalScreens = const [],
   List<LearnedFlow> flows = const [],
   DateTime? now,
+  List<ExpectedNetworkResponse> expected = const [],
+  Set<String> ignoredEndpoints = const {},
+  Set<int> ignoredStatusCodes = const {},
+  Map<int, NetworkFaultClass> faultOverrides = const {},
 }) {
   final clock = (now ?? DateTime.now()).toUtc();
   final live = [
@@ -97,8 +105,10 @@ List<InferredStep> inferSessionSteps({
         if (raw is! Map) continue;
         final step = Map<String, dynamic>.from(raw);
         final at = DateTime.tryParse('${step['at'] ?? ''}')?.toUtc() ?? _at(e);
-        final screen = normalizeScreenKey(_stepRoute(step));
-        if (screen.isEmpty) continue;
+        final rawScreen = _stepRoute(step);
+        if (isUnnamedScreenRoute(rawScreen)) continue;
+        final screen = normalizeScreenKey(rawScreen);
+        if (screen.isEmpty || isUnnamedScreenRoute(screen)) continue;
         views.add(InferredStep(
           type: 'screen_view',
           at: at,
@@ -114,9 +124,12 @@ List<InferredStep> inferSessionSteps({
         if (raw is Map) crumbs.add(Map<String, dynamic>.from(raw));
       }
     }
-    final screen = normalizeScreenKey(_screenOf(e));
-    if (screen.isNotEmpty && _type(e) != 'session') {
-      views.add(InferredStep(type: 'screen_view', at: _at(e), screen: screen, inferred: false));
+    final rawScreen = _screenOf(e);
+    if (!isUnnamedScreenRoute(rawScreen)) {
+      final screen = normalizeScreenKey(rawScreen);
+      if (screen.isNotEmpty && !isUnnamedScreenRoute(screen) && _type(e) != 'session') {
+        views.add(InferredStep(type: 'screen_view', at: _at(e), screen: screen, inferred: false));
+      }
     }
   }
 
@@ -141,20 +154,51 @@ List<InferredStep> inferSessionSteps({
     if (msg.contains('back online')) offline = false;
   }
 
+  bool skipNet(Map<String, dynamic> e) {
+    final n = _network(e);
+    final status = int.tryParse('${n['statusCode'] ?? ''}');
+    return isExpectedByProject(
+      rules: expected,
+      ignoredEndpoints: ignoredEndpoints,
+      ignoredStatusCodes: ignoredStatusCodes,
+      faultOverrides: faultOverrides,
+      method: n['method']?.toString(),
+      url: '${n['url'] ?? n['path'] ?? ''}',
+      storedRoute: e['route']?.toString(),
+      status: status,
+      failureKind: inferNetworkFailureKind(n),
+      errorType: n['errorType']?.toString(),
+      error: n['error']?.toString(),
+      hasResponse: n['hasResponse'] == true || status != null,
+    );
+  }
+
+  String netRoute(Map<String, dynamic> e) {
+    final n = _network(e);
+    return canonicalNetworkRoute(url: '${n['url'] ?? n['path'] ?? ''}', storedRoute: e['route']?.toString());
+  }
+
+  String? namedScreen(Map<String, dynamic> e) {
+    final raw = _screenOf(e);
+    if (isUnnamedScreenRoute(raw)) return null;
+    final key = normalizeScreenKey(raw);
+    return key.isEmpty || isUnnamedScreenRoute(key) ? null : key;
+  }
+
   // Repeat requests
   final nets = [
     for (final e in live)
-      if (_type(e) == 'network') e,
+      if (_type(e) == 'network' && !skipNet(e)) e,
   ];
   for (var i = 0; i < nets.length; i++) {
     final n0 = _network(nets[i]);
-    final key = '${(n0['method'] ?? 'GET').toString().toUpperCase()} ${normalizeRoute('${n0['url'] ?? n0['path'] ?? ''}')}';
+    final key = '${(n0['method'] ?? 'GET').toString().toUpperCase()} ${netRoute(nets[i])}';
     if (key.trim().endsWith(' ')) continue;
     var count = 1;
     for (var j = i + 1; j < nets.length; j++) {
       if (_at(nets[j]).difference(_at(nets[i])) > thresholds.repeatRequestWindow) break;
       final n = _network(nets[j]);
-      final k = '${(n['method'] ?? 'GET').toString().toUpperCase()} ${normalizeRoute('${n['url'] ?? n['path'] ?? ''}')}';
+      final k = '${(n['method'] ?? 'GET').toString().toUpperCase()} ${netRoute(nets[j])}';
       if (k == key) count++;
     }
     if (count >= 3) {
@@ -162,8 +206,9 @@ List<InferredStep> inferSessionSteps({
         type: 'repeat_request',
         at: _at(nets[i]),
         method: (n0['method'] ?? 'GET').toString().toUpperCase(),
-        route: normalizeRoute('${n0['url'] ?? n0['path'] ?? ''}'),
-        screen: normalizeScreenKey(_screenOf(nets[i])),
+        route: netRoute(nets[i]),
+        screen: namedScreen(nets[i]),
+        status: int.tryParse('${n0['statusCode'] ?? ''}'),
         offline: offline,
       ));
       break;
@@ -263,11 +308,12 @@ List<InferredStep> inferSessionSteps({
       out.add(InferredStep(
         type: 'stuck',
         at: _at(e),
-        screen: normalizeScreenKey(_screenOf(e)),
+        screen: namedScreen(e),
         confidence: 'high',
       ));
     }
     if (type != 'network') continue;
+    if (skipNet(e)) continue;
     final n = _network(e);
     final status = int.tryParse('${n['statusCode'] ?? ''}');
     final hasResponse = n['hasResponse'] == true || status != null;
@@ -284,9 +330,10 @@ List<InferredStep> inferSessionSteps({
         out.add(InferredStep(
           type: 'stuck',
           at: _at(e),
-          screen: normalizeScreenKey(_screenOf(e)),
+          screen: namedScreen(e),
           method: (n['method'] ?? 'GET').toString().toUpperCase(),
-          route: normalizeRoute('${n['url'] ?? n['path'] ?? ''}'),
+          route: netRoute(e),
+          status: status,
           confidence: (timeout || noResp) ? 'high' : 'low',
           offline: offline || kind == 'device_offline' || kind == 'no_route',
         ));
@@ -298,9 +345,10 @@ List<InferredStep> inferSessionSteps({
         out.add(InferredStep(
           type: 'empty',
           at: _at(e),
-          screen: normalizeScreenKey(_screenOf(e)),
+          screen: namedScreen(e),
           method: (n['method'] ?? 'GET').toString().toUpperCase(),
-          route: normalizeRoute('${n['url'] ?? n['path'] ?? ''}'),
+          route: netRoute(e),
+          status: status,
         ));
       }
     }
@@ -309,8 +357,14 @@ List<InferredStep> inferSessionSteps({
   // Flow abandoned
   final ended = out.where((s) => s.type == 'session_end').toList();
   if (ended.isNotEmpty) {
-    final lastScreen = ended.last.screen;
-    if (flows.isNotEmpty) {
+    final lastScreen = () {
+      for (var i = dedupedViews.length - 1; i >= 0; i--) {
+        final screen = dedupedViews[i].screen;
+        if (screen != null && screen.isNotEmpty && !isUnnamedScreenRoute(screen)) return screen;
+      }
+      return null;
+    }();
+    if (lastScreen != null && flows.isNotEmpty) {
       final path = <String>[];
       for (final v in dedupedViews) {
         final screen = v.screen;
@@ -318,18 +372,18 @@ List<InferredStep> inferSessionSteps({
         if (path.isEmpty || path.last != screen) path.add(screen);
       }
       final abandoned = flows.any((flow) {
-        if (flow.path.isEmpty || lastScreen == null) return false;
+        if (flow.path.isEmpty) return false;
         if (!_pathContains(path, flow.path)) return false;
         return !flow.completionScreens.contains(lastScreen);
       });
       if (abandoned) {
         out.add(InferredStep(type: 'flow_abandoned', at: ended.last.at, screen: lastScreen));
       }
-    } else {
+    } else if (lastScreen != null) {
       final picked = [for (final s in criticalScreens) normalizeScreenKey(s)];
       final hitCritical = picked.isNotEmpty &&
           dedupedViews.any((v) => v.screen != null && picked.contains(v.screen));
-      final nonTerminal = lastScreen != null && lastScreen != '/' && lastScreen != '/home';
+      final nonTerminal = lastScreen != '/' && lastScreen != '/home';
       if (hitCritical || (picked.isEmpty && nonTerminal)) {
         out.add(InferredStep(type: 'flow_abandoned', at: ended.last.at, screen: lastScreen));
       }

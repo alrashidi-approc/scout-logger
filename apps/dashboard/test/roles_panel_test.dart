@@ -24,6 +24,6 @@ void main() {
     ));
     expect(find.byType(TextField), findsNothing);
     expect(find.text('/login'), findsOneWidget);
-    expect(find.textContaining('Confirm a role'), findsOneWidget);
+    expect(find.textContaining('Confirm a role'), findsNothing);
   });
 }

@@ -128,12 +128,21 @@ SessionHttpClass classifySessionHttp({
         for (final e in config.ignoredEndpoints)
           if (normalizeRoute(e) case final r when r.isNotEmpty) r,
       };
-  final route = normalizeRoute(url ?? '');
-  final ignoredEndpoint = route.isNotEmpty && ignoredSet.contains(route);
   final suppressed = ignoredByProject ||
-      expected != null ||
-      ignoredEndpoint ||
-      (status != null && config.networkIgnoreStatusCodes.contains(status));
+      isExpectedByProject(
+        rules: config.expectedNetworkResponses,
+        ignoredEndpoints: ignoredSet,
+        ignoredStatusCodes: config.networkIgnoreStatusCodes,
+        faultOverrides: config.networkFaultOverrides,
+        method: method,
+        url: url,
+        storedRoute: path,
+        status: status,
+        hasResponse: hasResponse ?? status != null,
+        errorType: errorType,
+        error: error,
+        failureKind: failureKind ?? (known ? inferNetworkFailureKind(network) : null),
+      );
   var isError = false, isSlow = false;
   if (!suppressed) {
     final override =
@@ -149,7 +158,7 @@ SessionHttpClass classifySessionHttp({
     }
     isSlow = durationMs != null && durationMs >= config.networkSlowThresholdMs;
   }
-  final background = ignoredEndpoint || expected != null
+  final background = suppressed || expected != null
       ? 'configured'
       : sessionBackgroundReason(method, path ?? '', contentType);
   return SessionHttpClass(

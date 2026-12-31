@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:postgres/postgres.dart';
+import 'package:scout_models/scout_models.dart';
 
 import '../db/scout_db.dart';
 import '../util/ids.dart';
@@ -77,7 +79,17 @@ class ProblemStore {
       '''),
       parameters: {'pid': projectId, 'label': label, 'status': status},
     );
-    return [for (final r in rows) _row(r)];
+    return [
+      for (final r in rows)
+        if (_row(r) case final row when !_hiddenScope(row)) row,
+    ];
+  }
+
+  bool _hiddenScope(Map<String, dynamic> row) {
+    final payload = row['payload'] is Map ? Map<String, dynamic>.from(row['payload'] as Map) : const <String, dynamic>{};
+    final scope = payload['scope'] is Map ? Map<String, dynamic>.from(payload['scope'] as Map) : const <String, dynamic>{};
+    final screen = '${scope['screen'] ?? ''}';
+    return screen.isNotEmpty && isUnnamedScreenRoute(screen);
   }
 
   Future<Map<String, dynamic>?> get(String projectId, String id) async {
@@ -132,7 +144,10 @@ class ProblemStore {
           'reason': clipped,
         },
       );
-    } catch (_) {}
+    } catch (e, st) {
+      stderr.writeln('problem_feedback insert failed: $e\n$st');
+      rethrow;
+    }
     return _row(rows.first);
   }
 

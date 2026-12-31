@@ -6,6 +6,7 @@ import 'package:scout_models/scout_models.dart';
 import '../db/scout_db.dart';
 import '../detectors/detector.dart';
 import '../util/ids.dart';
+import 'journey_event.dart';
 
 class EpisodeStore {
   EpisodeStore(this.db);
@@ -208,8 +209,6 @@ class EpisodeStore {
     required String projectId,
     required DateTime now,
   }) async {
-    // Runner calls this after re-evaluating; open rows that no longer fire
-    // are handled by markClears. Explicit expected resolve is a payload flag.
     final conn = await db.connect();
     await conn.execute(
       Sql.named('''
@@ -226,6 +225,61 @@ class EpisodeStore {
       '''),
       parameters: {'pid': projectId, 'now': now},
     );
+    final settingsRows = await conn.execute(
+      Sql.named('SELECT settings FROM projects WHERE id = @id'),
+      parameters: {'id': projectId},
+    );
+    final settings = settingsRows.firstOrNull?[0] is Map
+        ? Map<String, dynamic>.from(settingsRows.first[0] as Map)
+        : <String, dynamic>{};
+    final sdk = ProjectSdkConfig.fromJson(settings['sdk'] is Map ? Map<String, dynamic>.from(settings['sdk'] as Map) : null);
+    final ignores = journeyIgnoresFromSettings(settings);
+    final open = await conn.execute(
+      Sql.named('''
+        SELECT id, payload FROM detected_problems
+        WHERE project_id = @pid AND pattern_id IS NOT NULL
+          AND status = 'open' AND resolved_at IS NULL
+      '''),
+      parameters: {'pid': projectId},
+    );
+    for (final row in open) {
+      final payload = row[1] is Map ? Map<String, dynamic>.from(row[1] as Map) : <String, dynamic>{};
+      final scope = payload['scope'] is Map ? Map<String, dynamic>.from(payload['scope'] as Map) : <String, dynamic>{};
+      final screen = '${scope['screen'] ?? ''}';
+      final method = '${scope['method'] ?? scope['network.method'] ?? ''}';
+      final route = '${scope['route'] ?? scope['network.route'] ?? ''}';
+      final unnamed = screen.isNotEmpty && isUnnamedScreenRoute(screen);
+      final status = int.tryParse('${scope['status'] ?? scope['network.status'] ?? ''}');
+      final expectedRoute = route.isNotEmpty &&
+          (isExpectedByProject(
+                rules: sdk.expectedNetworkRules,
+                ignoredEndpoints: ignores.endpoints,
+                ignoredStatusCodes: ignores.statusCodes,
+                faultOverrides: sdk.networkFaultOverrides,
+                method: method.isEmpty ? null : method,
+                url: route,
+                storedRoute: route,
+                status: status,
+                hasResponse: status != null,
+              ) ||
+              routeCoveredByExpectedRules(
+                rules: sdk.expectedNetworkRules,
+                method: method.isEmpty ? null : method,
+                route: route,
+              ));
+      if (!unnamed && !expectedRoute) continue;
+      await conn.execute(
+        Sql.named('''
+          UPDATE detected_problems SET
+            status = 'resolved',
+            resolved_at = @now,
+            payload = payload || '{"resolvedReason":"expected_by_settings"}'::jsonb,
+            updated_at = now()
+          WHERE id = @id
+        '''),
+        parameters: {'id': row[0], 'now': now},
+      );
+    }
   }
 
   Duration _cooldown(PatternDef pattern) {

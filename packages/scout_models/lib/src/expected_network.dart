@@ -2,6 +2,83 @@ import 'network_failure.dart';
 import 'network_fault.dart';
 import 'route.dart';
 
+/// Prefer the payload URL; otherwise turn a stored `host/path` route into `/path`.
+String canonicalNetworkRoute({String? url, String? storedRoute}) {
+  final payload = url?.trim() ?? '';
+  final raw = payload.isNotEmpty ? payload : (storedRoute?.trim() ?? '');
+  if (raw.isEmpty) return '';
+  var path = raw;
+  if (!raw.contains('://') && !raw.startsWith('/')) {
+    final slash = raw.indexOf('/');
+    if (slash >= 0) path = raw.substring(slash);
+  }
+  return normalizeRoute(path);
+}
+
+/// One definition of "this request is not a problem" for findings, Friction, and sessions.
+bool isExpectedByProject({
+  required List<ExpectedNetworkResponse> rules,
+  Iterable<String> ignoredEndpoints = const [],
+  Iterable<int> ignoredStatusCodes = const [],
+  Map<int, NetworkFaultClass>? faultOverrides,
+  String? method,
+  String? url,
+  String? storedRoute,
+  int? status,
+  String? failureKind,
+  String? errorType,
+  String? error,
+  bool? hasResponse,
+}) {
+  final route = canonicalNetworkRoute(url: url, storedRoute: storedRoute);
+  for (final ignored in ignoredEndpoints) {
+    final other = canonicalNetworkRoute(url: ignored, storedRoute: ignored);
+    if (other.isEmpty || route.isEmpty) continue;
+    if (route == other || _expectedPathsMatch(route.startsWith('/') ? route : '/$route', other.startsWith('/') ? other : '/$other')) {
+      return true;
+    }
+  }
+  if (status != null && ignoredStatusCodes.contains(status)) return true;
+  if (matchExpectedNetworkResponse(
+        rules: rules,
+        method: method,
+        url: route.isEmpty ? (url ?? storedRoute) : (route.startsWith('/') ? route : '/$route'),
+        statusCode: status,
+        hasResponse: hasResponse,
+        errorType: errorType,
+        error: error,
+        failureKind: failureKind,
+      ) !=
+      null) {
+    return true;
+  }
+  if (status != null && faultOverrides != null && faultOverrides.containsKey(status)) {
+    final cls = faultOverrides[status]!;
+    if (cls != NetworkFaultClass.critical && cls != NetworkFaultClass.success) return true;
+  }
+  return false;
+}
+
+/// True when a current expected rule covers this method+route, even if status is unknown.
+bool routeCoveredByExpectedRules({
+  required List<ExpectedNetworkResponse> rules,
+  String? method,
+  String? route,
+}) {
+  final got = canonicalNetworkRoute(url: route, storedRoute: route);
+  if (got.isEmpty) return false;
+  final m = (method ?? '*').trim().toUpperCase();
+  for (final rule in rules) {
+    final path = canonicalNetworkRoute(url: rule.path, storedRoute: rule.path);
+    if (path.isEmpty || !_expectedPathsMatch(got.startsWith('/') ? got : '/$got', path.startsWith('/') ? path : '/$path')) {
+      continue;
+    }
+    if (rule.method != '*' && m != '*' && rule.method != m) continue;
+    return true;
+  }
+  return false;
+}
+
 const expectedOutcomeKinds = {
   'transport',
   'timeout',
@@ -163,7 +240,7 @@ ExpectedNetworkResponse? matchExpectedNetworkResponse({
   String? failureKind,
 }) {
   if (rules.isEmpty) return null;
-  final route = normalizeRoute(url ?? '');
+  final route = canonicalNetworkRoute(url: url);
   if (route.isEmpty) return null;
   final m = (method ?? '*').trim().toUpperCase();
   final responded = hasResponse ?? statusCode != null;

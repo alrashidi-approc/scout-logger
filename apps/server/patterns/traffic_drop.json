@@ -8,8 +8,8 @@
   "title": "Traffic drop",
   "title_en": "Traffic drop",
   "title_ar": "انخفاض الحركة",
-  "hint_en": "Volume fell to {{share}} of the hour-of-week baseline.",
-  "hint_ar": "انخفض الحجم إلى {{share}} من خط الأساس.",
+  "hint_en": "Volume fell to {{percent}}% of the hour-of-week baseline ({{observed}} vs {{expected}} events/hour).",
+  "hint_ar": "انخفض الحجم إلى {{percent}}٪ من خط أساس ساعة الأسبوع ({{observed}} مقابل {{expected}} حدث/ساعة).",
   "action_en": "Check ingest health and app availability.",
   "action_ar": "تحقق من صحة الاستقبال وتوفر التطبيق.",
   "source": {

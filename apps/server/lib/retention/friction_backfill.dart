@@ -7,7 +7,7 @@ import '../store/scout_store.dart';
 /// Recomputes stored session friction for rows marked stale.
 /// Runs on the live server in small batches so deploy does not wait on it.
 class FrictionBackfill {
-  FrictionBackfill({required this.analytics, this.store, this.interval = const Duration(seconds: 2)});
+  FrictionBackfill({required this.analytics, this.store, this.interval = const Duration(seconds: 5)});
 
   final AnalyticsStore analytics;
   final ScoutStore? store;

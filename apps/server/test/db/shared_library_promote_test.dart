@@ -56,39 +56,38 @@ void main() async {
       parameters: {'pid': pid},
     );
     await conn.execute(
-      Sql.named('''
-        INSERT INTO detected_problems (
-          id, project_id, detector, fingerprint, title, pattern_id, pattern_ver, first_detected_at
-        ) VALUES (
-          @id, @pid, 'shared_pay_fail', @fp, 'pay fail', 'shared_pay_fail', 1,
-          now() - interval '15 days'
-        )
-        ON CONFLICT DO NOTHING
-      '''),
-      parameters: {'id': 'prob-$pid', 'pid': pid, 'fp': 'shared_pay_fail|$pid'},
-    );
-    await conn.execute(
       Sql.named('DELETE FROM problem_feedback WHERE project_id = @pid AND pattern_id = @pat'),
       parameters: {'pid': pid, 'pat': 'shared_pay_fail'},
     );
     var n = 0;
-    for (var i = 0; i < real; i++) {
+    Future<void> label(int i, String value) async {
+      final prob = 'prob-$pid-$i';
+      await conn.execute(
+        Sql.named('''
+          INSERT INTO detected_problems (
+            id, project_id, detector, fingerprint, title, pattern_id, pattern_ver, first_detected_at
+          ) VALUES (
+            @id, @pid, 'shared_pay_fail', @fp, 'pay fail', 'shared_pay_fail', 1,
+            now() - interval '15 days'
+          )
+          ON CONFLICT DO NOTHING
+        '''),
+        parameters: {'id': prob, 'pid': pid, 'fp': 'shared_pay_fail|$pid|$i'},
+      );
       await conn.execute(
         Sql.named('''
           INSERT INTO problem_feedback (id, project_id, problem_id, pattern_id, pattern_ver, label)
-          VALUES (@id, @pid, @prob, 'shared_pay_fail', 1, 'real')
+          VALUES (@id, @pid, @prob, 'shared_pay_fail', 1, @label)
         '''),
-        parameters: {'id': 'fb-$pid-${n++}', 'pid': pid, 'prob': 'prob-$pid'},
+        parameters: {'id': 'fb-$pid-${n++}', 'pid': pid, 'prob': prob, 'label': value},
       );
     }
+
+    for (var i = 0; i < real; i++) {
+      await label(i, 'real');
+    }
     for (var i = 0; i < falseAlarm; i++) {
-      await conn.execute(
-        Sql.named('''
-          INSERT INTO problem_feedback (id, project_id, problem_id, pattern_id, pattern_ver, label)
-          VALUES (@id, @pid, @prob, 'shared_pay_fail', 1, 'false_alarm')
-        '''),
-        parameters: {'id': 'fb-$pid-${n++}', 'pid': pid, 'prob': 'prob-$pid'},
-      );
+      await label(real + i, 'false_alarm');
     }
   }
 

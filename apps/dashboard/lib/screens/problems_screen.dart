@@ -38,13 +38,12 @@ class ProblemLabelBar extends StatelessWidget {
           runSpacing: 8,
           children: [
             for (final choice in problemLabelChoices)
-              OutlinedButton(
-                onPressed: () => onLabel(choice.$1),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: selected == choice.$1 ? AppTheme.primary : AppTheme.text,
-                ),
-                child: Text(choice.$2),
-              ),
+              selected == choice.$1
+                  ? FilledButton(onPressed: () => onLabel(choice.$1), child: Text(choice.$2))
+                  : OutlinedButton(
+                      onPressed: () => onLabel(choice.$1),
+                      child: Text(choice.$2),
+                    ),
           ],
         ),
       ],
@@ -53,16 +52,17 @@ class ProblemLabelBar extends StatelessWidget {
 }
 
 class ProblemsScreen extends StatefulWidget {
-  const ProblemsScreen({super.key, required this.projectId});
+  const ProblemsScreen({super.key, required this.projectId, this.api});
 
   final String projectId;
+  final ScoutApi? api;
 
   @override
   State<ProblemsScreen> createState() => _ProblemsScreenState();
 }
 
 class _ProblemsScreenState extends State<ProblemsScreen> {
-  final _api = ScoutApi();
+  late final _api = widget.api ?? ScoutApi();
   List<Map<String, dynamic>> _problems = [];
   List<Map<String, dynamic>> _patterns = [];
   bool _loading = true;
@@ -70,6 +70,7 @@ class _ProblemsScreenState extends State<ProblemsScreen> {
   bool _hasData = false;
   Object? _error;
   int _tab = 0;
+  bool _unlabeledOnly = false;
 
   @override
   void initState() {
@@ -113,8 +114,13 @@ class _ProblemsScreenState extends State<ProblemsScreen> {
   }
 
   Future<void> _label(String id, String label) async {
-    await _api.labelProblem(widget.projectId, id, label);
-    await _load();
+    try {
+      await _api.labelProblem(widget.projectId, id, label);
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(formatLoadError(e))));
+    }
   }
 
   @override
@@ -137,6 +143,12 @@ class _ProblemsScreenState extends State<ProblemsScreen> {
             children: [
               ChoiceChip(label: const Text('Findings'), selected: _tab == 0, onSelected: (_) => setState(() => _tab = 0)),
               ChoiceChip(label: const Text('Patterns'), selected: _tab == 1, onSelected: (_) => setState(() => _tab = 1)),
+              if (_tab == 0)
+                FilterChip(
+                  label: const Text('Unlabeled'),
+                  selected: _unlabeledOnly,
+                  onSelected: (v) => setState(() => _unlabeledOnly = v),
+                ),
             ],
           ),
         ),
@@ -168,12 +180,22 @@ class _ProblemsScreenState extends State<ProblemsScreen> {
   }
 
   List<Widget> _findingTiles(BuildContext context) {
+    final labeled = _problems.where((p) => (p['label']?.toString() ?? '').isNotEmpty).length;
+    final visible = [
+      for (final p in _problems)
+        if (!_unlabeledOnly || (p['label']?.toString() ?? '').isEmpty) p,
+    ];
     if (_problems.isEmpty) {
       return [const Text('No shadow detections yet.', style: TextStyle(color: AppTheme.muted))];
     }
     final arabic = Localizations.localeOf(context).languageCode == 'ar';
     return [
-      for (final p in _problems) _findingCard(p, arabic),
+      Text('Labeled $labeled of ${_problems.length}', style: const TextStyle(color: AppTheme.muted)),
+      const SizedBox(height: 12),
+      if (visible.isEmpty)
+        const Text('No unlabeled findings.', style: TextStyle(color: AppTheme.muted))
+      else
+        for (final p in visible) _findingCard(p, arabic),
     ];
   }
 
@@ -233,6 +255,11 @@ class _ProblemsScreenState extends State<ProblemsScreen> {
           subtitle: Text(
             [
               '${p['status']}',
+              p['precision'] == null ? 'precision —' : 'precision ${(p['precision'] as num).toStringAsFixed(2)}',
+              'labeled ${p['labeled'] ?? 0} / 10',
+              'useful ${p['useful'] ?? 0} · not useful ${p['notUseful'] ?? 0} · not actionable ${p['notActionable'] ?? 0} · duplicate ${p['duplicate'] ?? 0}',
+              'days ${p['daysOnVersion'] ?? 0} / 14',
+              if (p['missing'] is List && (p['missing'] as List).isNotEmpty) (p['missing'] as List).join(', '),
               if (p['needs'] != null) '${p['needs']}',
               if (p['eligible'] == true) 'eligible',
               if (p['noisy'] == true) 'noisy',

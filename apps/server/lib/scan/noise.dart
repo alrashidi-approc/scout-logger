@@ -106,26 +106,29 @@ bool _alreadyExpected(String token, JourneyContext ctx) {
   final http = RegExp(r'^http:(\S+) (\S+):(\d+|4xx|5xx)$').firstMatch(token);
   if (http != null) {
     final status = int.tryParse(http.group(3)!);
-    final hit = matchExpectedNetworkResponse(
+    return isExpectedByProject(
       rules: ctx.expected,
+      ignoredEndpoints: ctx.ignoredEndpoints,
+      ignoredStatusCodes: ctx.ignoredStatusCodes,
+      faultOverrides: ctx.faultOverrides,
       method: http.group(1),
       url: http.group(2),
-      statusCode: status,
+      status: status,
       hasResponse: true,
     );
-    return hit != null;
   }
   final fail = RegExp(r'^fail:(\S+) (\S+):(\S+)$').firstMatch(token);
   if (fail != null) {
-    final hit = matchExpectedNetworkResponse(
+    return isExpectedByProject(
       rules: ctx.expected,
+      ignoredEndpoints: ctx.ignoredEndpoints,
+      ignoredStatusCodes: ctx.ignoredStatusCodes,
+      faultOverrides: ctx.faultOverrides,
       method: fail.group(1),
       url: fail.group(2),
-      statusCode: null,
       hasResponse: false,
       failureKind: fail.group(3),
     );
-    return hit != null;
   }
   return false;
 }

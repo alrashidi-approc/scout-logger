@@ -17,9 +17,16 @@ void main() {
     AppConfig.debugInstall();
   });
 
-  http.Response scanResponse(String status, {double progress = 0, String? error, bool hasReport = false}) =>
+  http.Response scanResponse(String status, {Object progress = 0, String? error, bool hasReport = false, String? phase}) =>
       http.Response(
-        jsonEncode({'ok': true, 'status': status, 'progress': progress, 'error': error, 'hasReport': hasReport}),
+        jsonEncode({
+          'ok': true,
+          'status': status,
+          'progress': progress,
+          'error': error,
+          'hasReport': hasReport,
+          if (phase != null) 'cursor': {'phase': phase},
+        }),
         200,
       );
 
@@ -129,4 +136,30 @@ void main() {
     expect(find.text('Scan last 30 days'), findsOneWidget);
     expect(find.textContaining('choose which are critical'), findsOneWidget);
   });
+
+  for (final sample in [
+    (progress: 0.1, label: '10%'),
+    (progress: '0.1', label: '10%'),
+    (progress: 10, label: '10%'),
+    (progress: 1, label: '100%'),
+  ]) {
+    testWidgets('progress ${sample.progress} shows ${sample.label} and matching bar', (tester) async {
+      final api = ScoutApi(
+        client: MockClient((req) async {
+          if (req.url.path.endsWith('/onboarding/scan')) {
+            return scanResponse('running', progress: sample.progress, phase: 'sessions');
+          }
+          return http.Response('{"ok":false}', 404);
+        }),
+      );
+      await tester.pumpWidget(MaterialApp(home: OnboardingScreen(projectId: 'p1', api: api)));
+      await tester.pump();
+      expect(find.textContaining(sample.label), findsWidgets);
+      expect(find.textContaining('sessions'), findsWidgets);
+      final bar = tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator));
+      expect(bar.value, sample.label == '100%' ? 1 : 0.1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 3));
+    });
+  }
 }

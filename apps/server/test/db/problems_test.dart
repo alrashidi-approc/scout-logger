@@ -135,4 +135,41 @@ Future<void> main() async {
     expect(rows.first[0], 'real');
     expect(rows.first[1], 'Users retry checkout after timeouts');
   });
+
+  test('changing a label counts once with the latest label', () async {
+    final project = await store.createProject(name: 's4-relabel', publicUrl: config.publicUrl);
+    final pid = project['id'] as String;
+    final id = await problems.upsert(
+      projectId: pid,
+      detector: 'retry_loop',
+      fingerprint: 'POST|/pay',
+      title: 'Retry loop',
+    );
+    await problems.label(pid, id, 'real');
+    await problems.label(pid, id, 'false_alarm');
+    final rows = await (await db.connect()).execute(
+      Sql.named('''
+        SELECT label FROM (
+          SELECT DISTINCT ON (problem_id) label
+          FROM problem_feedback
+          WHERE problem_id = @id
+          ORDER BY problem_id, created_at DESC
+        ) latest
+      '''),
+      parameters: {'id': id},
+    );
+    expect(rows, hasLength(1));
+    expect(rows.first[0], 'false_alarm');
+
+    await problems.label(pid, id, 'not_actionable');
+    final patterns = jsonDecode(await (await api('GET', '/api/projects/$pid/patterns')).readAsString()) as Map;
+    final retry = [
+      for (final p in (patterns['patterns'] as List))
+        if (p is Map && p['id'] == 'retry_loop') p,
+    ];
+    expect(retry, isNotEmpty);
+    expect(retry.single['labeled'], 1);
+    expect(retry.single['notActionable'], 1);
+    expect(retry.single['useful'], 0);
+  });
 }

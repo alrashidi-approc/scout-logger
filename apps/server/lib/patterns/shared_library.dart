@@ -83,8 +83,12 @@ class SharedLibraryJob {
             count(*) FILTER (WHERE label = 'real')::int,
             count(*) FILTER (WHERE label = 'false_alarm')::int,
             count(*) FILTER (WHERE label = 'not_actionable')::int
-          FROM problem_feedback
-          WHERE project_id = @pid AND pattern_id = @pat AND pattern_ver = @ver
+          FROM (
+            SELECT DISTINCT ON (problem_id) label
+            FROM problem_feedback
+            WHERE project_id = @pid AND pattern_id = @pat AND pattern_ver = @ver
+            ORDER BY problem_id, created_at DESC
+          ) latest
         '''),
         parameters: {'pid': pid, 'pat': sharedId, 'ver': version},
       );
@@ -273,8 +277,12 @@ class SharedLibraryJob {
           count(*) FILTER (WHERE label = 'real')::int AS useful,
           count(*) FILTER (WHERE label = 'false_alarm')::int AS not_useful,
           count(*) FILTER (WHERE label = 'not_actionable')::int AS not_actionable
-        FROM problem_feedback
-        WHERE project_id = @pid AND pattern_id = @pat AND pattern_ver = @ver
+        FROM (
+          SELECT DISTINCT ON (problem_id) label
+          FROM problem_feedback
+          WHERE project_id = @pid AND pattern_id = @pat AND pattern_ver = @ver
+          ORDER BY problem_id, created_at DESC
+        ) latest
       '''),
       parameters: {'pid': projectId, 'pat': patternId, 'ver': version},
     );
@@ -326,6 +334,7 @@ class SharedLibraryJob {
       parameters: {'pid': projectId},
     );
     final roles = await loadConfirmedRoles(conn, projectId);
+    final ignores = journeyIgnoresFromSettings(settings);
     return JourneyContext(
       expected: sdk.expectedNetworkRules,
       faultOverrides: sdk.networkFaultOverrides,
@@ -338,6 +347,8 @@ class SharedLibraryJob {
       slowThresholdMs: 3000,
       roleScreens: roles.screens,
       roleEndpoints: roles.endpoints,
+      ignoredEndpoints: ignores.endpoints,
+      ignoredStatusCodes: ignores.statusCodes,
     );
   }
 }

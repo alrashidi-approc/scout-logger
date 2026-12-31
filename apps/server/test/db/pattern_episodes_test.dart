@@ -1,10 +1,14 @@
 @Tags(['db'])
 library;
 
+import 'dart:convert';
+
 import 'package:postgres/postgres.dart';
 import 'package:scout_server/detectors/runner.dart';
+import 'package:scout_server/patterns/episode_store.dart';
 import 'package:scout_server/patterns/pattern_catalog.dart';
 import 'package:scout_server/store/scout_store.dart';
+import 'package:scout_server/util/ids.dart';
 import 'package:test/test.dart';
 
 import 'test_db.dart';
@@ -116,5 +120,62 @@ Future<void> main() async {
     await seedRoute(pid: pid, hour: hour, calls: 80, errors: 30);
     await runner.runProject(pid, now: hour.add(const Duration(minutes: 40)));
     expect((await episodes(pid)).where((r) => r['status'] == 'open'), isEmpty);
+  });
+
+  test('endpoint_broken skips a route covered by current expected settings', () async {
+    final project = await store.createProject(name: 'ep-expected', publicUrl: 'http://localhost');
+    final pid = project['id'] as String;
+    await store.updateProjectSettings(pid, {
+      'sdk': {
+        'expectedNetworkResponses': [
+          {'method': 'POST', 'path': '/pay', 'statusCodes': [500]},
+        ],
+      },
+    });
+    final hour = DateTime.utc(2026, 12, 20, 12);
+    for (var d = 1; d <= 8; d++) {
+      await seedRoute(pid: pid, hour: hour.subtract(Duration(days: d)), calls: 200, errors: 10);
+    }
+    await seedRoute(pid: pid, hour: hour, calls: 80, errors: 30);
+    await DetectionRunner(db, patternsEnabled: true, patterns: endpointBroken)
+        .runProject(pid, now: hour.add(const Duration(minutes: 10)));
+    expect(await episodes(pid), isEmpty);
+  });
+
+  test('open repeat_request episode on an expected route resolves after one run', () async {
+    final project = await store.createProject(name: 'ep-repeat', publicUrl: 'http://localhost');
+    final pid = project['id'] as String;
+    await store.updateProjectSettings(pid, {
+      'sdk': {
+        'expectedNetworkResponses': [
+          {'method': 'GET', 'path': '/empCardImageM', 'statusCodes': [404]},
+        ],
+      },
+    });
+    final id = newId();
+    await (await db.connect()).execute(
+      Sql.named('''
+        INSERT INTO detected_problems (
+          id, project_id, detector, fingerprint, title, severity, status, shadow,
+          payload, pattern_id, pattern_ver
+        ) VALUES (
+          @id, @pid, 'repeat_request', 'GET|/empCardImageM', 'Repeated request', 'medium', 'open', TRUE,
+          @payload::jsonb, 'repeat_request', 1
+        )
+      '''),
+      parameters: {
+        'id': id,
+        'pid': pid,
+        'payload': jsonEncode({
+          'scope': {'method': 'GET', 'route': '/empCardImageM'},
+        }),
+      },
+    );
+    await EpisodeStore(db).resolveExpected(projectId: pid, now: DateTime.utc(2026, 12, 21));
+    final row = await (await db.connect()).execute(
+      Sql.named('SELECT status FROM detected_problems WHERE id = @id'),
+      parameters: {'id': id},
+    );
+    expect(row.first[0], 'resolved');
   });
 }

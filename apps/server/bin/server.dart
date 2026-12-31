@@ -23,6 +23,7 @@ import 'package:scout_server/retention/shared_library_scheduler.dart';
 import 'package:scout_server/retention/retention_scheduler.dart';
 import 'package:scout_server/retention/session_sweep_scheduler.dart';
 import 'package:scout_server/retention/friction_backfill.dart';
+import 'package:scout_server/retention/journey_hit_backfill.dart';
 import 'package:scout_server/retention/search_text_backfill.dart';
 import 'package:scout_server/reports/report_service.dart';
 import 'package:scout_server/store/scout_store.dart';
@@ -101,6 +102,7 @@ Future<void> main() async {
     RetentionScheduler(store: store).start();
     SearchTextBackfill(store: store).start();
     if (schema.frictionReady) FrictionBackfill(analytics: analytics, store: store).start();
+    if (config.patternsEnabled) JourneyHitBackfill(analytics: analytics, store: store).start();
     IssueSignalsScheduler(store: store).start();
     DetectionScheduler(store: store, patternsEnabled: config.patternsEnabled).start();
     if (config.patternsEnabled) CapabilitiesScheduler(store: store).start();

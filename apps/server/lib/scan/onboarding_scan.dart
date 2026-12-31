@@ -6,6 +6,7 @@ import 'package:postgres/postgres.dart';
 import 'package:scout_models/scout_models.dart';
 
 import '../db/scout_db.dart';
+import '../detectors/traffic_drop_groups.dart';
 import '../patterns/aggregate_evaluator.dart';
 import '../patterns/journey_evaluator.dart';
 import '../patterns/journey_event.dart';
@@ -248,6 +249,7 @@ class OnboardingScanJob {
       from: (row[3] as DateTime).toUtc(),
       to: (row[4] as DateTime).toUtc(),
       cursor: _map(row[5]),
+      stats: _map(row[6]),
     );
   }
 
@@ -287,6 +289,7 @@ class OnboardingScanJob {
     required DateTime from,
     required DateTime to,
     required Map<String, dynamic> cursor,
+    Map<String, dynamic> stats = const {},
   }) async {
     final conn = await db.connect();
     await conn.execute(
@@ -297,16 +300,58 @@ class OnboardingScanJob {
       var phase = cursor['phase']?.toString() ?? 'rollups';
       final rawFrom = to.subtract(const Duration(days: 14));
       final ctx = await _context(projectId);
-      final samples = <SessionSample>[];
-      final goodPaths = <List<String>>[];
-      final noiseRows = <NoiseObs>[];
-      var screensCount = 0;
-      var sessionsN = 0;
-      var badN = 0;
-      var crashN = 0;
-      final routeFails = <String, int>{};
-      final tokenDays = <String, Set<String>>{};
-      final journeyHits = <String, List<DateTime>>{};
+      final acc = stats['acc'] is Map ? Map<String, dynamic>.from(stats['acc'] as Map) : <String, dynamic>{};
+      final samples = <SessionSample>[
+        for (final raw in (acc['samples'] is List ? acc['samples'] as List : const []))
+          if (raw is Map)
+            SessionSample(
+              tokens: [for (final t in (raw['tokens'] is List ? raw['tokens'] as List : const [])) t.toString()],
+              outcome: SessionOutcome.values.firstWhere(
+                (o) => o.name == '${raw['outcome']}',
+                orElse: () => SessionOutcome.neutral,
+              ),
+              day: '${raw['day'] ?? ''}',
+            ),
+      ];
+      final goodPaths = <List<String>>[
+        for (final raw in (acc['goodPaths'] is List ? acc['goodPaths'] as List : const []))
+          if (raw is List) [for (final s in raw) s.toString()],
+      ];
+      final noiseRows = <NoiseObs>[
+        for (final raw in (acc['noiseRows'] is List ? acc['noiseRows'] as List : const []))
+          if (raw is Map)
+            NoiseObs(
+              token: '${raw['token'] ?? ''}',
+              day: '${raw['day'] ?? ''}',
+              bad: raw['bad'] == true,
+              continued: raw['continued'] == true,
+            ),
+      ];
+      var screensCount = (acc['screensCount'] as num?)?.toInt() ?? 0;
+      var sessionsN = (acc['sessionsN'] as num?)?.toInt() ?? 0;
+      var badN = (acc['badN'] as num?)?.toInt() ?? 0;
+      var crashN = (acc['crashN'] as num?)?.toInt() ?? 0;
+      final routeFails = <String, int>{
+        if (acc['routeFails'] is Map)
+          for (final e in (acc['routeFails'] as Map).entries) e.key.toString(): (e.value as num?)?.toInt() ?? 0,
+      };
+      final tokenDays = <String, Set<String>>{
+        if (acc['tokenDays'] is Map)
+          for (final e in (acc['tokenDays'] as Map).entries)
+            e.key.toString(): {for (final d in (e.value is List ? e.value as List : const [])) d.toString()},
+      };
+      final journeyHits = <String, List<DateTime>>{
+        if (acc['journeyHits'] is Map)
+          for (final e in (acc['journeyHits'] as Map).entries)
+            e.key.toString(): [
+              for (final t in (e.value is List ? e.value as List : const []))
+                if (DateTime.tryParse('$t') != null) DateTime.parse('$t').toUtc(),
+            ],
+      };
+      final goodPerDay = <String, int>{
+        if (acc['goodPerDay'] is Map)
+          for (final e in (acc['goodPerDay'] as Map).entries) e.key.toString(): (e.value as num?)?.toInt() ?? 0,
+      };
       final starters = loadStarterPatterns();
 
       Future<bool> stopped() async {
@@ -347,10 +392,44 @@ class OnboardingScanJob {
       }
       if (await stopped()) return;
 
-      if (phase == 'sessions' || _later(phase, 'sessions')) {
+      if (phase == 'sessions') {
         var hour = DateTime.tryParse('${cursor['hour'] ?? ''}')?.toUtc() ??
             DateTime.utc(rawFrom.year, rawFrom.month, rawFrom.day, rawFrom.hour);
-        final goodPerDay = <String, int>{};
+        var hoursThisTick = 0;
+        const hoursPerTick = 6;
+        Future<void> persistAcc() async {
+          await conn.execute(
+            Sql.named('''
+              UPDATE onboarding_scans
+              SET stats = COALESCE(stats, '{}'::jsonb) || @acc::jsonb, updated_at = now()
+              WHERE id = @id
+            '''),
+            parameters: {
+              'id': id,
+              'acc': jsonEncode({
+                'acc': {
+                  'screensCount': screensCount,
+                  'sessionsN': sessionsN,
+                  'badN': badN,
+                  'crashN': crashN,
+                  'routeFails': routeFails,
+                  'tokenDays': {for (final e in tokenDays.entries) e.key: e.value.toList()},
+                  'journeyHits': {
+                    for (final e in journeyHits.entries) e.key: [for (final t in e.value) t.toIso8601String()],
+                  },
+                  'goodPerDay': goodPerDay,
+                  'samples': [
+                    for (final s in samples) {'tokens': s.tokens, 'outcome': s.outcome.name, 'day': s.day},
+                  ],
+                  'goodPaths': goodPaths,
+                  'noiseRows': [
+                    for (final n in noiseRows) {'token': n.token, 'day': n.day, 'bad': n.bad, 'continued': n.continued},
+                  ],
+                },
+              }),
+            },
+          );
+        }
         while (hour.isBefore(to)) {
           if (await stopped()) return;
           final end = hour.add(const Duration(hours: 1));
@@ -413,8 +492,11 @@ class OnboardingScanJob {
             }
           }
           hour = end;
+          hoursThisTick++;
+          await persistAcc();
           await checkpoint('sessions', hour: hour, progress: 0.3);
           await Future<void>.delayed(const Duration(milliseconds: 200));
+          if (hoursThisTick >= hoursPerTick && hour.isBefore(to)) return;
         }
         phase = 'clusters';
         await checkpoint(phase);
@@ -566,8 +648,6 @@ class OnboardingScanJob {
     }
   }
 
-  bool _later(String phase, String than) => _phases.indexOf(phase) > _phases.indexOf(than);
-
   Future<JourneyContext> _context(String projectId) async {
     final conn = await db.connect();
     final rows = await conn.execute(
@@ -582,6 +662,7 @@ class OnboardingScanJob {
       parameters: {'pid': projectId},
     );
     final roles = await loadConfirmedRoles(conn, projectId);
+    final ignores = journeyIgnoresFromSettings(settings);
     return JourneyContext(
       expected: sdk.expectedNetworkRules,
       faultOverrides: sdk.networkFaultOverrides,
@@ -594,6 +675,8 @@ class OnboardingScanJob {
       slowThresholdMs: 3000,
       roleScreens: roles.screens,
       roleEndpoints: roles.endpoints,
+      ignoredEndpoints: ignores.endpoints,
+      ignoredStatusCodes: ignores.statusCodes,
     );
   }
 
@@ -924,40 +1007,57 @@ class OnboardingScanJob {
         var hour = DateTime.utc(i.startedAt.year, i.startedAt.month, i.startedAt.day, i.startedAt.hour);
         final end = i.endedAt.add(const Duration(hours: 1));
         while (hour.isBefore(end)) {
-          final rows = await conn.execute(
-            Sql.named('''
-              SELECT COALESCE(SUM(events),0)::int, COALESCE(SUM(errors),0)::int
-              FROM rollup_project_hour
-              WHERE project_id = @pid AND receive_hour = @hr
-            '''),
-            parameters: {'pid': projectId, 'hr': hour},
-          );
-          final events = rows.first[0] as int;
-          final errors = rows.first[1] as int;
-          final base = await conn.execute(
-            Sql.named('''
-              SELECT COALESCE(SUM(events),0)::int, COALESCE(SUM(errors),0)::int
-              FROM rollup_project_hour
-              WHERE project_id = @pid AND receive_hour >= @from AND receive_hour < @hr
-            '''),
-            parameters: {'pid': projectId, 'from': hour.subtract(const Duration(days: 14)), 'hr': hour},
-          );
-          final numerator = pattern.source['numerator'] == 'errors' ? errors : events;
-          final baselineNum = pattern.source['numerator'] == 'errors' ? base.first[1] as int : base.first[0] as int;
+          late final List<AggregateGroup> groups;
+          if (pattern.kind == 'aggregate.count') {
+            final eventsByHour = await loadProjectHourEvents(
+              conn,
+              projectId,
+              from: hour.subtract(trafficDropLookback),
+              until: hour.add(const Duration(hours: 1)),
+            );
+            groups = trafficDropCountGroups(
+              now: hour.add(const Duration(hours: 1)),
+              eventsByHour: eventsByHour,
+              minBaseline: 200,
+            );
+          } else {
+            final rows = await conn.execute(
+              Sql.named('''
+                SELECT COALESCE(SUM(events),0)::int, COALESCE(SUM(errors),0)::int
+                FROM rollup_project_hour
+                WHERE project_id = @pid AND receive_hour = @hr
+              '''),
+              parameters: {'pid': projectId, 'hr': hour},
+            );
+            final events = rows.first[0] as int;
+            final errors = rows.first[1] as int;
+            final base = await conn.execute(
+              Sql.named('''
+                SELECT COALESCE(SUM(events),0)::int, COALESCE(SUM(errors),0)::int
+                FROM rollup_project_hour
+                WHERE project_id = @pid AND receive_hour >= @from AND receive_hour < @hr
+              '''),
+              parameters: {'pid': projectId, 'from': hour.subtract(const Duration(days: 14)), 'hr': hour},
+            );
+            final numerator = pattern.source['numerator'] == 'errors' ? errors : events;
+            final baselineNum = pattern.source['numerator'] == 'errors' ? base.first[1] as int : base.first[0] as int;
+            groups = [
+              AggregateGroup(
+                scope: const {},
+                numerator: numerator,
+                denominator: events,
+                baselineNumerator: baselineNum,
+                baselineDenominator: base.first[0] as int,
+              ),
+            ];
+          }
           final found = evaluateAggregate(
             pattern,
             AggregateInput(
               now: hour.add(const Duration(minutes: 10)),
               coldStart: false,
-              groups: [
-                AggregateGroup(
-                  scope: const {},
-                  numerator: numerator,
-                  denominator: events,
-                  baselineNumerator: baselineNum,
-                  baselineDenominator: base.first[0] as int,
-                ),
-              ],
+              groups: groups,
+              countMinBaseline: pattern.kind == 'aggregate.count' ? 200 : 50,
             ),
             ctx,
           );

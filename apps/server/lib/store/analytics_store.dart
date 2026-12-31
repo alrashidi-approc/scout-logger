@@ -800,7 +800,15 @@ class AnalyticsStore {
 
   Future<Map<String, dynamic>> frictionSummary(String projectId,
       {int days = 7, TimeWindow? window}) async {
-    final conn = await db.connect();
+    return db.timed('8s', (conn) => _frictionSummary(conn, projectId, days: days, window: window));
+  }
+
+  Future<Map<String, dynamic>> _frictionSummary(
+    Session conn,
+    String projectId, {
+    int days = 7,
+    TimeWindow? window,
+  }) async {
     final w = window ?? TimeWindow.lastDays(days);
     final ctx = await _loadFrictionContext(conn, projectId);
     final sessionRows = await conn.execute(
@@ -828,6 +836,7 @@ class AnalyticsStore {
         'byKind': <String, int>{},
         'sessions': <Map<String, dynamic>>[],
         'groups': <Map<String, dynamic>>[],
+        'pendingRecompute': 0,
       };
     }
 
@@ -847,23 +856,13 @@ class AnalyticsStore {
           isActive: r[1] == null,
         ),
     };
-    final staleIds = [
-      for (final e in stored.entries)
-        if (e.value.stale) e.key
-    ];
-    final recomputed = staleIds.isEmpty
-        ? const <String,
-            ({List<String> kinds, List<Map<String, dynamic>> signals})>{}
-        : await _recomputeSessionFriction(conn, projectId, staleIds, ctx, {
-            for (final id in staleIds) id: stored[id]!.endedAt,
-          });
+    final pendingRecompute = stored.values.where((s) => s.stale).length;
 
     final sessions = <Map<String, dynamic>>[];
     final byKind = <String, int>{};
     for (final id in stored.keys) {
-      final row = recomputed[id];
-      final kinds = row?.kinds ?? stored[id]!.kinds;
-      final signals = row?.signals ?? stored[id]!.signals;
+      final kinds = stored[id]!.kinds;
+      final signals = stored[id]!.signals;
       if (kinds.isEmpty) continue;
       for (final kind in kinds) {
         byKind[kind] = (byKind[kind] ?? 0) + 1;
@@ -878,20 +877,25 @@ class AnalyticsStore {
       });
     }
 
+    sessions.sort((a, b) => '${b['startedAt']}'.compareTo('${a['startedAt']}'));
     return {
       'totalSessions': stored.length,
       'frictionSessions': sessions.length,
       'frictionRate': stored.isEmpty ? 0 : sessions.length / stored.length,
       'byKind': byKind,
-      'sessions': sessions,
+      'sessions': sessions.take(200).toList(),
       'groups': frictionGroupSummaries(sessions, totalSessions: stored.length),
+      'pendingRecompute': pendingRecompute,
     };
   }
 
   /// Newest stale sessions first. Returns how many rows were written.
   Future<int> backfillSessionFriction({int limit = 80}) async {
     if (!(await db.ensureSchema()).frictionReady) return 0;
-    final conn = await db.connect();
+    return db.timed('15s', (conn) => _backfillSessionFriction(conn, limit: limit));
+  }
+
+  Future<int> _backfillSessionFriction(Session conn, {int limit = 80}) async {
     final rows = await conn.execute(
       Sql.named('''
         SELECT project_id, id, ended_at FROM (
@@ -1031,15 +1035,65 @@ class AnalyticsStore {
         parameters: {'pid': projectId, 'id': id},
       );
     }
-    if (patternsEnabled) {
-      await JourneyRunner(db).runBatch(
-        projectId: projectId,
-        eventsById: eventsById,
-        endedById: endedById,
-        slowThresholdMs: slowThresholdMs,
-      );
-    }
     return out;
+  }
+
+  Future<int> backfillJourneyHits({int limit = 40}) async {
+    if (!patternsEnabled || !(await db.ensureSchema()).patternsReady) return 0;
+    return db.timed('8s', (conn) async {
+      final rows = await conn.execute(
+        Sql.named('''
+          SELECT s.project_id, s.id, s.ended_at
+          FROM app_sessions s
+          WHERE s.started_at >= now() - interval '6 hours'
+          ORDER BY s.started_at DESC
+          LIMIT @lim
+        '''),
+        parameters: {'lim': limit.clamp(1, 80)},
+      );
+      if (rows.isEmpty) return 0;
+      final byProject = <String, List<({String id, String? endedAt})>>{};
+      for (final r in rows) {
+        byProject.putIfAbsent(r[0] as String, () => []).add((
+          id: r[1] as String,
+          endedAt: r[2] == null ? null : (r[2] as DateTime).toUtc().toIso8601String(),
+        ));
+      }
+      var n = 0;
+      for (final entry in byProject.entries) {
+        final ids = [for (final s in entry.value) s.id];
+        final ended = {for (final s in entry.value) s.id: s.endedAt};
+        final eventRows = await conn.execute(
+          Sql.named('''
+            SELECT s.sid, e.type, e.occurred_at, ${sqlDetectorPayload('e.p')}, e.content_type
+            FROM unnest(@ids::text[]) AS s(sid)
+            CROSS JOIN LATERAL ($_frictionSessionEvents) e
+            ORDER BY s.sid, e.occurred_at ASC
+          '''),
+          parameters: {'pid': entry.key, 'ids': ids},
+        );
+        final eventsById = <String, List<Map<String, dynamic>>>{};
+        for (final r in eventRows) {
+          final sid = r[0] as String;
+          eventsById.putIfAbsent(sid, () => []).add({
+            'type': r[1],
+            'occurredAt': (r[2] as DateTime).toUtc().toIso8601String(),
+            'payload': _jsonField(r[3]) is Map
+                ? Map<String, dynamic>.from(_jsonField(r[3]) as Map)
+                : <String, dynamic>{},
+            if (r[4] != null) 'contentType': r[4],
+          });
+        }
+        await JourneyRunner(db).runBatch(
+          projectId: entry.key,
+          eventsById: eventsById,
+          endedById: ended,
+          slowThresholdMs: 3000,
+        );
+        n += ids.length;
+      }
+      return n;
+    });
   }
 
   List<String> _stringList(dynamic value) {

@@ -94,6 +94,7 @@ class JourneyRunner {
       ];
     } catch (_) {}
     final roles = await loadConfirmedRoles(conn, projectId);
+    final ignores = journeyIgnoresFromSettings(settings);
     return JourneyContext(
       expected: sdk.expectedNetworkRules,
       faultOverrides: sdk.networkFaultOverrides,
@@ -107,6 +108,8 @@ class JourneyRunner {
       flows: flows,
       roleScreens: roles.screens,
       roleEndpoints: roles.endpoints,
+      ignoredEndpoints: ignores.endpoints,
+      ignoredStatusCodes: ignores.statusCodes,
     );
   }
 

@@ -1,9 +1,21 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:scout_dashboard/config/app_config.dart';
 import 'package:scout_dashboard/screens/problems_screen.dart';
+import 'package:scout_dashboard/services/api_client.dart';
 import 'package:scout_dashboard/utils/project_nav.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    AppConfig.debugInstall();
+  });
+
   test('Problems is not a primary nav item (Labs / route only after T-13)', () {
     final items = projectNavItems(wafVisible: true, apiHitsVisible: true);
     expect(items.any((e) => e.suffix == '/problems'), isFalse);
@@ -29,5 +41,80 @@ void main() {
     expect(labeled, 'duplicate');
     await tester.tap(find.text('Not actionable'));
     expect(labeled, 'not_actionable');
+  });
+
+  testWidgets('selected label uses a filled button', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ProblemLabelBar(selected: 'real', onLabel: (_) {}),
+      ),
+    ));
+    expect(find.widgetWithText(FilledButton, 'Useful'), findsOneWidget);
+    expect(find.widgetWithText(OutlinedButton, 'Not useful'), findsOneWidget);
+  });
+
+  testWidgets('unlabeled filter and patterns tab show precision progress', (tester) async {
+    final api = ScoutApi(
+      client: MockClient((req) async {
+        if (req.url.path.endsWith('/problems')) {
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'problems': [
+                {'id': 'a', 'detector': 'repeat_request', 'title': 'Repeat A', 'severity': 'medium', 'payload': {}},
+                {
+                  'id': 'b',
+                  'detector': 'repeat_request',
+                  'title': 'Repeat B',
+                  'severity': 'medium',
+                  'label': 'real',
+                  'payload': {},
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.path.endsWith('/patterns')) {
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'patterns': [
+                {
+                  'id': 'repeat_request',
+                  'status': 'shadow',
+                  'precision': 0.5,
+                  'labeled': 4,
+                  'useful': 2,
+                  'notUseful': 1,
+                  'notActionable': 1,
+                  'duplicate': 0,
+                  'daysOnVersion': 3,
+                  'missing': ['needs 6 more labels', 'needs 0.8 precision', 'needs 11 more days'],
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('{"ok":false}', 404);
+      }),
+    );
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ProblemsScreen(projectId: 'p1', api: api))));
+    await tester.pump();
+    expect(find.text('Labeled 1 of 2'), findsOneWidget);
+    expect(find.textContaining('Repeat A'), findsOneWidget);
+    expect(find.textContaining('Repeat B'), findsOneWidget);
+    await tester.tap(find.text('Unlabeled'));
+    await tester.pump();
+    expect(find.textContaining('Repeat A'), findsOneWidget);
+    expect(find.textContaining('Repeat B'), findsNothing);
+    await tester.tap(find.text('Patterns'));
+    await tester.pump();
+    expect(find.textContaining('precision 0.50'), findsOneWidget);
+    expect(find.textContaining('labeled 4 / 10'), findsOneWidget);
+    expect(find.textContaining('needs 6 more labels'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpWidget(const SizedBox());
   });
 }

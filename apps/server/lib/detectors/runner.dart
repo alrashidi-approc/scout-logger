@@ -20,6 +20,7 @@ import 'issue_lifecycle.dart';
 import 'rate_spike.dart';
 import 'release_health.dart';
 import 'traffic_drop.dart';
+import 'traffic_drop_groups.dart';
 
 const _legacyPluginDetectors = {
   'rate_spike',
@@ -397,6 +398,7 @@ class DetectionRunner {
     bool coldStart,
     List<Detection> legacy,
   ) async {
+    if (pattern.id == 'traffic_drop' && !await _ingestHealthy(projectId, at)) return const [];
     if (pattern.kind == 'plugin') {
       return [
         for (final d in legacy)
@@ -419,14 +421,28 @@ class DetectionRunner {
         ctx: ctx,
       );
     }
+    final settings = await _settings(projectId);
+    final minEvents = _int(settings, 'trafficDropMinEvents', 200);
     return evaluateAggregate(
       pattern,
-      AggregateInput(now: at, coldStart: coldStart, groups: await _aggregateGroups(session, projectId, pattern, at)),
+      AggregateInput(
+        now: at,
+        coldStart: coldStart,
+        groups: await _aggregateGroups(session, projectId, pattern, at, ctx: ctx, minEvents: minEvents),
+        countMinBaseline: pattern.id == 'traffic_drop' ? minEvents : 50,
+      ),
       ctx,
     );
   }
 
-  Future<List<AggregateGroup>> _aggregateGroups(Session conn, String projectId, PatternDef pattern, DateTime at) async {
+  Future<List<AggregateGroup>> _aggregateGroups(
+    Session conn,
+    String projectId,
+    PatternDef pattern,
+    DateTime at, {
+    JourneyContext? ctx,
+    int minEvents = 200,
+  }) async {
     final table = pattern.source['table']?.toString() ?? '';
     final hour = DateTime.utc(at.year, at.month, at.day, at.hour);
     if (table == 'route_hour') {
@@ -518,6 +534,7 @@ class DetectionRunner {
       final baseline = {for (final r in base) '${r[0]}|${r[1]}': r};
       return [
         for (final r in rows)
+          if (!_routeExpectedNow(ctx, r[0] as String, r[1] as String))
           () {
             final calls = r[2] as int;
             final expected = r[4] as int;
@@ -576,47 +593,65 @@ class DetectionRunner {
         parameters: {'pid': projectId, 'from': hour.subtract(const Duration(days: 14)), 'hr': hour},
       );
       if (pattern.kind == 'aggregate.count') {
-        final current = rows.fold<int>(0, (n, r) => n + (r[1] as int));
-        final previous = base.fold<int>(0, (n, r) => n + (r[1] as int));
-        final hours = 14 * 24;
-        return [
-          AggregateGroup(
-            scope: const {},
-            numerator: current,
-            denominator: current,
-            baselineNumerator: hours == 0 ? 0 : (previous / hours).round(),
-            baselineDenominator: hours == 0 ? 0 : (previous / hours).round(),
-          ),
-        ];
+        final last = hour.subtract(const Duration(hours: 1));
+        final eventsByHour = await loadProjectHourEvents(
+          conn,
+          projectId,
+          from: last.subtract(trafficDropLookback),
+          until: hour,
+        );
+        return trafficDropCountGroups(now: at, eventsByHour: eventsByHour, minBaseline: minEvents);
       }
+      final expectedNow = await _expectedRouteErrors(conn, projectId, hour, ctx);
+      final expectedBase = await _expectedRouteErrors(
+        conn,
+        projectId,
+        hour,
+        ctx,
+        from: hour.subtract(const Duration(days: 14)),
+        until: hour,
+      );
       final baseline = {for (final r in base) '${r[0]}': r};
       return [
         for (final r in rows)
-          AggregateGroup(
-            scope: groupCountry ? {'country': '${r[0]}'} : const {},
-            numerator: pattern.source['numerator'] == 'errors' ? r[2] as int : r[1] as int,
-            denominator: r[1] as int,
-            baselineNumerator: baseline['${r[0]}'] == null
-                ? 0
-                : (pattern.source['numerator'] == 'errors' ? baseline['${r[0]}']![2] as int : baseline['${r[0]}']![1] as int),
-            baselineDenominator: baseline['${r[0]}'] == null ? 0 : baseline['${r[0]}']![1] as int,
-          ),
+          () {
+            final events = r[1] as int;
+            var errors = r[2] as int;
+            if (pattern.source['numerator'] == 'errors') {
+              errors = (errors - expectedNow).clamp(0, errors);
+            }
+            final b = baseline['${r[0]}'];
+            var bErrors = b == null ? 0 : b[2] as int;
+            if (pattern.source['numerator'] == 'errors') {
+              bErrors = (bErrors - expectedBase).clamp(0, bErrors);
+            }
+            return AggregateGroup(
+              scope: groupCountry ? {'country': '${r[0]}'} : const {},
+              numerator: pattern.source['numerator'] == 'errors' ? errors : events,
+              denominator: events,
+              baselineNumerator: b == null ? 0 : (pattern.source['numerator'] == 'errors' ? bErrors : b[1] as int),
+              baselineDenominator: b == null ? 0 : b[1] as int,
+            );
+          }(),
       ];
     }
     if (table == 'issue_hour') {
       final rows = await conn.execute(
         Sql.named('''
-          SELECT i.id, COALESCE(SUM(h.events),0)::int, i.status, i.first_seen_at
+          SELECT i.id, COALESCE(SUM(h.events),0)::int, i.status, i.first_seen_at, i.priority_reasons
           FROM issues i
           JOIN rollup_issue_hour h ON h.issue_id = i.id
           WHERE i.project_id = @pid AND h.receive_hour = @hr
-          GROUP BY i.id, i.status, i.first_seen_at
+          GROUP BY i.id, i.status, i.first_seen_at, i.priority_reasons
         '''),
         parameters: {'pid': projectId, 'hr': hour},
       );
       return [
         for (final r in rows)
-          if (r[2] != 'ignored' && r[3] is DateTime && at.difference((r[3] as DateTime).toUtc()) <= const Duration(hours: 1))
+          if (r[2] != 'ignored' &&
+              !(r[4] is List && (r[4] as List).map((e) => e.toString()).contains('expected')) &&
+              r[3] is DateTime &&
+              at.difference((r[3] as DateTime).toUtc()) <= const Duration(hours: 1))
             AggregateGroup(
               scope: {'issue': r[0] as String},
               numerator: r[1] as int,
@@ -684,6 +719,50 @@ class DetectionRunner {
     ];
   }
 
+  bool _routeExpectedNow(JourneyContext? ctx, String method, String route) {
+    if (ctx == null) return false;
+    return isExpectedByProject(
+          rules: ctx.expected,
+          ignoredEndpoints: ctx.ignoredEndpoints,
+          ignoredStatusCodes: ctx.ignoredStatusCodes,
+          faultOverrides: ctx.faultOverrides,
+          method: method,
+          url: route,
+          storedRoute: route,
+        ) ||
+        routeCoveredByExpectedRules(rules: ctx.expected, method: method, route: route);
+  }
+
+  Future<int> _expectedRouteErrors(
+    Session conn,
+    String projectId,
+    DateTime hour,
+    JourneyContext? ctx, {
+    DateTime? from,
+    DateTime? until,
+  }) async {
+    if (ctx == null) return 0;
+    final rows = await conn.execute(
+      Sql.named('''
+        SELECT method, route, COALESCE(SUM(errors),0)::int
+        FROM rollup_route_hour
+        WHERE project_id = @pid
+          AND receive_hour >= @from AND receive_hour < @until
+        GROUP BY 1, 2
+      '''),
+      parameters: {
+        'pid': projectId,
+        'from': from ?? hour,
+        'until': until ?? hour.add(const Duration(hours: 1)),
+      },
+    );
+    var n = 0;
+    for (final r in rows) {
+      if (_routeExpectedNow(ctx, r[0] as String, r[1] as String)) n += r[2] as int;
+    }
+    return n;
+  }
+
   Future<bool> _coldStart(String projectId, DateTime at) async {
     final conn = await db.connect();
     final rows = await conn.execute(
@@ -727,6 +806,7 @@ class DetectionRunner {
       parameters: {'pid': projectId},
     );
     final roles = await loadConfirmedRoles(conn, projectId);
+    final ignores = journeyIgnoresFromSettings(settings);
     return JourneyContext(
       expected: sdk.expectedNetworkRules,
       faultOverrides: sdk.networkFaultOverrides,
@@ -739,6 +819,8 @@ class DetectionRunner {
       slowThresholdMs: 3000,
       roleScreens: roles.screens,
       roleEndpoints: roles.endpoints,
+      ignoredEndpoints: ignores.endpoints,
+      ignoredStatusCodes: ignores.statusCodes,
     );
   }
 
