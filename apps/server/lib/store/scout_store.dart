@@ -415,7 +415,11 @@ class ScoutStore {
       try {
         return await body();
       } finally {
-        await conn.execute('SELECT pg_advisory_unlock($key)');
+        try {
+          await conn.execute('SELECT pg_advisory_unlock($key)');
+        } on ConnectionClosedException {
+          // Closing the session already released the lock.
+        }
       }
     } finally {
       await conn.close();
@@ -2591,7 +2595,9 @@ class ScoutStore {
         'lastSeenAt': (r[8] as DateTime).toUtc().toIso8601String(),
         'topCountry': r[9],
         'priority': r[10],
-        'priorityReasons': r[11],
+        'priorityReasons': r[11] == null
+            ? null
+            : [for (final v in (r[11] as List)) v.toString()],
         'spike': r[12],
         'spikeAt': (r[13] as DateTime?)?.toUtc().toIso8601String(),
         'noiseReason': r[14],

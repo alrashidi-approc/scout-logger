@@ -281,7 +281,7 @@ Future<void> _migrateConcurrently(
       await conn.execute(sql, queryMode: QueryMode.simple);
     } catch (e) {
       error = e;
-      if (!conn.isOpen) rethrow;
+      if (e is ConnectionClosedException || !conn.isOpen) rethrow;
     }
     if (drop != null) {
       final gone = await conn.execute(

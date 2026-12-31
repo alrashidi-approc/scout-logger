@@ -3,6 +3,11 @@
 #
 #   ./deploy
 #
+# Local server compile uses whichever `dart` is first on PATH. Use standalone
+# Dart 3.14.5, not Flutter's bundled Dart:
+#   PATH="$HOME/.local/dart-sdks/3.14.5/dart-sdk/bin:$PATH" ./deploy
+# SKIP_SERVER_BUILD=1 still skips the local compile; the VPS then needs Dart 3.14.5.
+#
 # Requires in .env:
 #   HETZNER_HOST=root@YOUR_IP
 #   HETZNER_DIR=/opt/scout-logger
