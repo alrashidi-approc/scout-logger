@@ -120,6 +120,8 @@ Handler ingestRoutes(
       return jsonErr('$e', status: 413);
     } on FormatException catch (e) {
       return jsonErr(e.message);
+    } on ConnectionClosedException {
+      return jsonErr('database connection closed', status: 503);
     } on ServerException catch (e) {
       const busy = {'40P01', '55P03', '57014'};
       return jsonErr(busy.contains(e.code) ? 'ingest busy' : e.toString(), status: 503);

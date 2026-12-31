@@ -223,7 +223,7 @@ Future<void> main() async {
     final byId = {
       for (final r in rows)
         r[0] as String: (
-          kinds: (r[1] as List).cast<String>(),
+          kinds: List<String>.from(r[1] as List),
           stale: r[2] as bool
         ),
     };
@@ -307,7 +307,7 @@ Future<void> main() async {
       parameters: {'pid': pid},
     );
     expect(rows.first[0], 4);
-    expect((rows.first[1] as List).cast<String>(), contains('nav_loop'));
+    expect(List<String>.from(rows.first[1] as List), contains('nav_loop'));
   });
 
   test(
