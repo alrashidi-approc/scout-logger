@@ -44,6 +44,8 @@ List<JourneyHit> matchSequence(PatternDef pattern, List<JourneyEvent> events, Jo
       for (final g in pattern.groupBy)
         if (matched.last.key(g) != null) g: matched.last.key(g)!,
     };
+    final status = matched.last.status ?? matched.first.status;
+    if (status != null) scope['network.status'] = '$status';
     if (pattern.groupBy.contains('screen')) {
       final screen = scope['screen'];
       if (screen == null || screen.isEmpty || isUnnamedScreenRoute(screen)) continue;

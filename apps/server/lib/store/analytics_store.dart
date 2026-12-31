@@ -55,7 +55,10 @@ class AnalyticsStore {
       '''),
       parameters: {'pid': projectId, ...timeParams(w)},
     );
-    final routes = rows.map((r) => r[0] as String).toList();
+    final routes = [
+      for (final r in rows)
+        if (!_unnamedRoute(r[0] as String)) r[0] as String,
+    ];
     if (routes.isNotEmpty) return routes;
 
     final fallback = await conn.execute(
@@ -75,8 +78,14 @@ class AnalyticsStore {
         ...timeParams(TimeWindow.lastDays(w.approximateDays.clamp(1, 7)))
       },
     );
-    return fallback.map((r) => r[0] as String).toList();
+    return [
+      for (final r in fallback)
+        if (!_unnamedRoute(r[0] as String)) r[0] as String,
+    ];
   }
+
+  bool _unnamedRoute(String raw) => isUnnamedScreenRoute(raw) || isUnnamedScreenRoute(normalizeScreenKey(raw));
+
 
   Future<Map<String, dynamic>> funnel(String projectId, List<String> steps,
       {int days = 30, TimeWindow? window}) async {
@@ -1065,7 +1074,7 @@ class AnalyticsStore {
         final ended = {for (final s in entry.value) s.id: s.endedAt};
         final eventRows = await conn.execute(
           Sql.named('''
-            SELECT s.sid, e.type, e.occurred_at, ${sqlDetectorPayload('e.p')}, e.content_type
+            SELECT s.sid, e.type, e.occurred_at, ${sqlDetectorPayload('e.p')}, e.content_type, e.route
             FROM unnest(@ids::text[]) AS s(sid)
             CROSS JOIN LATERAL ($_frictionSessionEvents) e
             ORDER BY s.sid, e.occurred_at ASC
@@ -1082,6 +1091,7 @@ class AnalyticsStore {
                 ? Map<String, dynamic>.from(_jsonField(r[3]) as Map)
                 : <String, dynamic>{},
             if (r[4] != null) 'contentType': r[4],
+            if (r[5] != null) 'route': r[5],
           });
         }
         await JourneyRunner(db).runBatch(
@@ -1113,7 +1123,7 @@ class AnalyticsStore {
   /// Latest events of session `s.sid`, capped so one long session cannot
   /// exhaust memory.
   String get _frictionSessionEvents => '''
-    SELECT type, occurred_at, content_type, $_payload AS p
+    SELECT type, occurred_at, content_type, route, $_payload AS p
     FROM events
     WHERE project_id = @pid AND session_id = s.sid AND $sqlHideSessionHeartbeat
     ORDER BY occurred_at DESC

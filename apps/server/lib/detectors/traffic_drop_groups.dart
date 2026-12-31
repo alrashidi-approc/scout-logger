@@ -37,6 +37,7 @@ TrafficHourEval evaluateTrafficHour(Map<DateTime, int> eventsByHour, DateTime ho
 }
 
 /// Last two completed hours vs hour-of-week median. Empty when learning or not a sustained drop.
+/// Pattern JSON `confirmRuns` is unused; this two-hour check is the confirmation.
 List<AggregateGroup> trafficDropCountGroups({
   required DateTime now,
   required Map<DateTime, int> eventsByHour,

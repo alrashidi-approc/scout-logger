@@ -22,6 +22,10 @@ import '../notifications/notification_router.dart';
 import '../reports/report_service.dart';
 import '../store/health_check_store.dart';
 import '../store/problem_store.dart';
+import '../alerts/alert_runner.dart';
+import '../alerts/alert_store.dart';
+import '../notifications/notification_dispatcher.dart';
+import '../patterns/eligibility.dart';
 import '../store/role_store.dart';
 import '../store/screen_store.dart';
 import '../patterns/capabilities.dart';
@@ -139,6 +143,17 @@ Handler apiRoutes(
       ReportService(store, analytics, notifications: notificationStore);
   final healthCheckStore = HealthCheckStore(store.db);
   final problemStore = ProblemStore(store.db);
+  final alertStore = AlertStore(store.db);
+  final alertDispatcher = notifications?.dispatcher ??
+      NotificationDispatcher(telegramBotToken: config.telegramBotToken);
+  final alertRunner = AlertRunner(
+    store.db,
+    config: config,
+    alerts: alertStore,
+    problems: problemStore,
+    notifications: notificationStore ?? NotificationStore(store.db),
+    dispatcher: alertDispatcher,
+  );
   final screenStore = ScreenStore(store.db);
   final roleStore = RoleStore(store.db);
   final healthCheckRunner = HealthCheckRunner(healthCheckStore, store, config,
@@ -546,8 +561,17 @@ Handler apiRoutes(
       final guard = await _projectGuard(request, id, authStore);
       if (guard != null) return guard;
       final q = request.url.queryParameters;
-      final items =
-          await problemStore.list(id, label: q['label'], status: q['status']);
+      final includeResolved = q['includeResolved'] == '1' || q['includeResolved'] == 'true';
+      final includeStale = q['includeStale'] == '1' || q['includeStale'] == 'true';
+      final currentVersionOnly = q['currentVersion'] != '0';
+      final items = await problemStore.list(
+        id,
+        label: q['label'],
+        status: q['status'],
+        includeResolved: includeResolved,
+        includeStale: includeStale,
+        currentVersionOnly: currentVersionOnly,
+      );
       return Response.ok(jsonEncode({'ok': true, 'problems': items}),
           headers: {'Content-Type': 'application/json'});
     });
@@ -569,6 +593,142 @@ Handler apiRoutes(
           reason: json['reason']?.toString());
       if (problem == null) return jsonErr('Problem not found', status: 404);
       return Response.ok(jsonEncode({'ok': true, 'problem': problem}),
+          headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/problems/labels',
+      (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore, write: true);
+      if (guard != null) return guard;
+      final json =
+          jsonDecode(await request.readAsString()) as Map<String, dynamic>;
+      final label = json['label']?.toString();
+      final ids = [
+        for (final raw in (json['ids'] as List? ?? const []))
+          if ('$raw'.isNotEmpty) '$raw',
+      ];
+      if (label == null || !problemLabels.contains(label)) {
+        return jsonErr(
+            'label must be real, false_alarm, duplicate, or not_actionable');
+      }
+      if (ids.isEmpty) return jsonErr('ids required');
+      final problems =
+          await problemStore.labelMany(id, ids, label, reason: json['reason']?.toString());
+      return Response.ok(jsonEncode({'ok': true, 'problems': problems}),
+          headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.get('/projects/<id>/alerts/settings',
+      (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final settings = await alertStore.getSettings(id);
+      final notify = notificationStore == null
+          ? const ProjectNotificationConfig()
+          : await notificationStore.getConfig(id);
+      final maxPerHour =
+          settings.maxPerHour ?? await alertStore.notificationMaxPerHour(id);
+      final conn = await store.db.connect();
+      final patterns = <Map<String, dynamic>>[];
+      for (final p in await loadEffectivePatterns(store.db, id)) {
+        final e = await projectPatternEligibility(conn, id, p.id, p.version);
+        patterns.add({
+          'id': p.id,
+          'version': p.version,
+          'status': p.status,
+          'precision': e.labeled == 0 ? null : e.precision,
+          'labeled': e.labeled,
+          'daysOnVersion': e.daysOnVersion,
+          'eligible': e.eligible,
+          'override': settings.overrideFor(p.id),
+        });
+      }
+      return Response.ok(
+        jsonEncode({
+          'ok': true,
+          'settings': {
+            ...settings.toJson(),
+            'maxPerHour': maxPerHour,
+          },
+          'configuredChannels': [
+            if (notify.slack.webhookUrlEnc?.isNotEmpty ?? false) 'slack',
+            if ((notify.whatsapp.phoneEnc?.isNotEmpty ?? false) &&
+                (notify.whatsapp.apiKeyEnc?.isNotEmpty ?? false))
+              'whatsapp',
+            if ((notify.email.smtpUserEnc?.isNotEmpty ?? false) &&
+                (notify.email.smtpPasswordEnc?.isNotEmpty ?? false))
+              'email',
+            if (notify.telegram.chatIdEnc?.isNotEmpty ?? false) 'telegram',
+          ],
+          'patterns': patterns,
+        }),
+        headers: {'Content-Type': 'application/json'},
+      );
+    });
+  });
+
+  router.put('/projects/<id>/alerts/settings',
+      (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore, write: true);
+      if (guard != null) return guard;
+      final json =
+          jsonDecode(await request.readAsString()) as Map<String, dynamic>;
+      final settings = await alertStore.updateSettings(id, json);
+      return Response.ok(
+          jsonEncode({'ok': true, 'settings': settings.toJson()}),
+          headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.get('/projects/<id>/alerts/history',
+      (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final q = request.url.queryParameters;
+      final events = await alertStore.history(
+        id,
+        from: DateTime.tryParse(q['from'] ?? '')?.toUtc(),
+        to: DateTime.tryParse(q['to'] ?? '')?.toUtc(),
+        decision: q['decision'],
+      );
+      return Response.ok(jsonEncode({'ok': true, 'events': events}),
+          headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.get('/projects/<id>/alerts/preview',
+      (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore);
+      if (guard != null) return guard;
+      final events =
+          await alertStore.history(id, decision: 'preview', limit: 200);
+      return Response.ok(jsonEncode({'ok': true, 'events': events}),
+          headers: {'Content-Type': 'application/json'});
+    });
+  });
+
+  router.post('/projects/<id>/alerts/test',
+      (Request request, String id) async {
+    return _api(() async {
+      final guard = await _projectGuard(request, id, authStore, write: true);
+      if (guard != null) return guard;
+      final json =
+          jsonDecode(await request.readAsString()) as Map<String, dynamic>;
+      final patternId = json['patternId']?.toString() ?? '';
+      final channel = json['channel']?.toString() ?? '';
+      if (patternId.isEmpty || !kNotificationChannels.contains(channel)) {
+        return jsonErr('patternId and channel required');
+      }
+      await alertRunner.sendTest(
+          projectId: id, patternId: patternId, channel: channel);
+      return Response.ok(jsonEncode({'ok': true}),
           headers: {'Content-Type': 'application/json'});
     });
   });
@@ -870,10 +1030,14 @@ Handler apiRoutes(
         Sql.named('''
           SELECT pattern_id, pattern_ver, label, count(*)::int
           FROM (
-            SELECT DISTINCT ON (problem_id) pattern_id, pattern_ver, label
-            FROM problem_feedback
-            WHERE project_id = @pid
-            ORDER BY problem_id, created_at DESC
+            SELECT DISTINCT ON (f.problem_id) f.pattern_id, f.pattern_ver, f.label
+            FROM problem_feedback f
+            JOIN detected_problems p ON p.id = f.problem_id
+            WHERE f.project_id = @pid
+              AND p.status = 'open'
+              AND COALESCE(p.last_detected_at, p.detected_at) >= now() - interval '7 days'
+              AND COALESCE(p.payload->>'resolvedReason', '') NOT IN ('stale_detector_logic', 'expected_by_settings')
+            ORDER BY f.problem_id, f.created_at DESC
           ) latest
           GROUP BY 1, 2, 3, 3
         '''),

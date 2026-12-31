@@ -20,6 +20,7 @@ export 'src/friction.dart';
 export 'src/friction_groups.dart';
 export 'src/user_identity.dart';
 export 'src/notification_config.dart';
+export 'src/alert_config.dart';
 export 'src/report.dart';
 export 'src/sdk_config.dart';
 export 'src/retention_config.dart';

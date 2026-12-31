@@ -1,6 +1,6 @@
 {
   "id": "repeat_request",
-  "version": 1,
+  "version": 2,
   "family": "journey",
   "kind": "journey.sequence",
   "status": "shadow",

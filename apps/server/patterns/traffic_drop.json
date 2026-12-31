@@ -1,6 +1,6 @@
 {
   "id": "traffic_drop",
-  "version": 1,
+  "version": 2,
   "family": "aggregate",
   "kind": "aggregate.count",
   "status": "shadow",
@@ -36,7 +36,6 @@
   "trigger": {
     "minValue": 0.3,
     "direction": "down",
-    "confirmRuns": 2,
     "test": "two_proportion",
     "pMax": 0.01
   },

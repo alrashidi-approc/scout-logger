@@ -185,30 +185,33 @@ List<InferredStep> inferSessionSteps({
     return key.isEmpty || isUnnamedScreenRoute(key) ? null : key;
   }
 
-  // Repeat requests
+  // Repeat requests: skip a call when that call is expected by its own status.
   final nets = [
     for (final e in live)
-      if (_type(e) == 'network' && !skipNet(e)) e,
+      if (_type(e) == 'network') e,
   ];
   for (var i = 0; i < nets.length; i++) {
     final n0 = _network(nets[i]);
     final key = '${(n0['method'] ?? 'GET').toString().toUpperCase()} ${netRoute(nets[i])}';
     if (key.trim().endsWith(' ')) continue;
-    var count = 1;
+    final burst = <Map<String, dynamic>>[nets[i]];
     for (var j = i + 1; j < nets.length; j++) {
       if (_at(nets[j]).difference(_at(nets[i])) > thresholds.repeatRequestWindow) break;
       final n = _network(nets[j]);
       final k = '${(n['method'] ?? 'GET').toString().toUpperCase()} ${netRoute(nets[j])}';
-      if (k == key) count++;
+      if (k == key) burst.add(nets[j]);
     }
-    if (count >= 3) {
+    final remaining = [for (final e in burst) if (!skipNet(e)) e];
+    if (remaining.length >= 3) {
+      final first = remaining.first;
+      final nFirst = _network(first);
       out.add(InferredStep(
         type: 'repeat_request',
-        at: _at(nets[i]),
-        method: (n0['method'] ?? 'GET').toString().toUpperCase(),
-        route: netRoute(nets[i]),
-        screen: namedScreen(nets[i]),
-        status: int.tryParse('${n0['statusCode'] ?? ''}'),
+        at: _at(first),
+        method: (nFirst['method'] ?? 'GET').toString().toUpperCase(),
+        route: netRoute(first),
+        screen: namedScreen(first),
+        status: int.tryParse('${nFirst['statusCode'] ?? ''}'),
         offline: offline,
       ));
       break;

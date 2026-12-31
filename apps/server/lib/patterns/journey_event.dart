@@ -131,6 +131,29 @@ class JourneyContext {
   }
 }
 
+bool findingHiddenByCurrentSettings(Map<String, dynamic> payload, Map<String, dynamic> settings) {
+  final scope = payload['scope'] is Map ? Map<String, dynamic>.from(payload['scope'] as Map) : <String, dynamic>{};
+  final screen = '${scope['screen'] ?? ''}';
+  if (screen.isNotEmpty && isUnnamedScreenRoute(screen)) return true;
+  final method = '${scope['method'] ?? scope['network.method'] ?? ''}';
+  final route = '${scope['route'] ?? scope['network.route'] ?? ''}';
+  if (route.isEmpty) return false;
+  final sdk = ProjectSdkConfig.fromJson(settings['sdk'] is Map ? Map<String, dynamic>.from(settings['sdk'] as Map) : null);
+  final ignores = journeyIgnoresFromSettings(settings);
+  final status = int.tryParse('${scope['status'] ?? scope['network.status'] ?? ''}');
+  return isExpectedByProject(
+    rules: sdk.expectedNetworkRules,
+    ignoredEndpoints: ignores.endpoints,
+    ignoredStatusCodes: ignores.statusCodes,
+    faultOverrides: sdk.networkFaultOverrides,
+    method: method.isEmpty ? null : method,
+    url: route,
+    storedRoute: route,
+    status: status,
+    hasResponse: status != null,
+  );
+}
+
 ({Set<String> endpoints, Set<int> statusCodes}) journeyIgnoresFromSettings(Map<String, dynamic> settings) {
   final sdk = ProjectSdkConfig.fromJson(settings['sdk'] is Map ? Map<String, dynamic>.from(settings['sdk'] as Map) : null);
   final friction = settings['friction'] is Map ? Map<String, dynamic>.from(settings['friction'] as Map) : const <String, dynamic>{};

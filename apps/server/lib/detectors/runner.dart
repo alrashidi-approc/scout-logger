@@ -382,6 +382,7 @@ class DetectionRunner {
         }
       }
       await episodes.applySupersedes(projectId: projectId, patterns: patterns);
+      await episodes.resolveStaleTrafficDrop(projectId: projectId, now: at);
       await episodes.resolveExpected(projectId: projectId, now: at);
     } catch (e, st) {
       stderr.writeln('pattern runner: $e\n$st');

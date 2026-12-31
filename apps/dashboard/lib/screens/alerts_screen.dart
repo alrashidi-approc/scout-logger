@@ -35,6 +35,11 @@ class _AlertsScreenState extends State<AlertsScreen> {
   Map<String, dynamic> _summary = {};
   late PeriodFilter _period = PeriodState.instance.period;
   bool _summaryFromServer = false;
+  int _tab = 0;
+  String? _detectorProjectId;
+  String? _detectorDecision;
+  List<Map<String, dynamic>> _detectorEvents = [];
+  List<Map<String, dynamic>> _projects = [];
 
   String get _cacheKey => screenCacheKey('alerts', period: _period);
 
@@ -132,6 +137,24 @@ class _AlertsScreenState extends State<AlertsScreen> {
     });
     try {
       final hours = _summaryHours ?? 24;
+      if (_tab == 1) {
+        final projects = await _api.fetchProjects();
+        final pid = _detectorProjectId ??
+            (projects.isEmpty ? null : '${projects.first['id']}');
+        final events = pid == null
+            ? <Map<String, dynamic>>[]
+            : await _api.fetchAlertHistory(pid, decision: _detectorDecision);
+        if (!mounted) return;
+        setState(() {
+          _projects = projects;
+          _detectorProjectId = pid;
+          _detectorEvents = events;
+          _hasData = true;
+          _loading = false;
+          _refreshing = false;
+        });
+        return;
+      }
       final data = await _api.fetchAllNotificationDeliveries(hours: hours);
       final deliveries = (data['deliveries'] as List).cast<Map<String, dynamic>>();
       final summary = Map<String, dynamic>.from(data['summary'] as Map? ?? {});
@@ -176,7 +199,24 @@ class _AlertsScreenState extends State<AlertsScreen> {
             ],
           ),
           const SizedBox(height: 16),
-          Card(
+          Wrap(spacing: 8, children: [
+            ChoiceChip(
+                label: const Text('Deliveries'),
+                selected: _tab == 0,
+                onSelected: (_) {
+                  setState(() => _tab = 0);
+                  _load();
+                }),
+            ChoiceChip(
+                label: const Text('Detector alerts'),
+                selected: _tab == 1,
+                onSelected: (_) {
+                  setState(() => _tab = 1);
+                  _load();
+                }),
+          ]),
+          const SizedBox(height: 16),
+          if (_tab == 1) ..._detectorTab() else Card(
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: Wrap(spacing: 8, runSpacing: 8, children: [
@@ -189,7 +229,9 @@ class _AlertsScreenState extends State<AlertsScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          if (_deliveries.isEmpty)
+          if (_tab == 1)
+            const SizedBox.shrink()
+          else if (_deliveries.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 48),
               child: Center(
@@ -216,6 +258,70 @@ class _AlertsScreenState extends State<AlertsScreen> {
       ),
     );
   }
+
+  List<Widget> _detectorTab() => [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          DropdownButton<String>(
+            value: _detectorProjectId,
+            hint: const Text('Project'),
+            items: [
+              for (final p in _projects)
+                DropdownMenuItem(
+                    value: '${p['id']}', child: Text('${p['name'] ?? p['id']}')),
+            ],
+            onChanged: (v) {
+              setState(() => _detectorProjectId = v);
+              _load();
+            },
+          ),
+          FilterChip(
+            label: const Text('Preview'),
+            selected: _detectorDecision == 'preview',
+            onSelected: (v) {
+              setState(() => _detectorDecision = v ? 'preview' : null);
+              _load();
+            },
+          ),
+          FilterChip(
+            label: const Text('Sent'),
+            selected: _detectorDecision == 'sent',
+            onSelected: (v) {
+              setState(() => _detectorDecision = v ? 'sent' : null);
+              _load();
+            },
+          ),
+        ]),
+        const SizedBox(height: 12),
+        if (_detectorEvents.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 48),
+            child: Center(
+                child: Text('No detector alerts yet',
+                    style: TextStyle(color: AppTheme.muted))),
+          )
+        else
+          Card(
+            child: Column(
+              children: [
+                for (final e in _detectorEvents)
+                  ListTile(
+                    title: Text(
+                        '${e['title'] ?? e['patternId'] ?? 'Detector'} · ${e['severity'] ?? ''}'),
+                    subtitle: Text(
+                      [
+                        '${e['createdAt'] ?? ''}',
+                        '${e['decision']}',
+                        if (e['suppressReason'] != null) '${e['suppressReason']}',
+                        if (e['deliveries'] is List)
+                          for (final d in e['deliveries'] as List)
+                            if (d is Map) '${d['channel']} ${d['status']}',
+                      ].join(' · '),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ];
 
   Widget _statChip(String label, int n, Color color) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

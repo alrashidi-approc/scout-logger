@@ -15,6 +15,7 @@ import 'package:scout_server/notifications/notification_service.dart';
 import 'package:scout_server/notifications/monitor_scheduler.dart';
 import 'package:scout_server/health_check/uptime_monitor.dart';
 import 'package:scout_server/retention/capabilities_scheduler.dart';
+import 'package:scout_server/retention/alert_scheduler.dart';
 import 'package:scout_server/retention/detection_scheduler.dart';
 import 'package:scout_server/retention/issue_counter_scheduler.dart';
 import 'package:scout_server/retention/issue_signals_scheduler.dart';
@@ -105,6 +106,12 @@ Future<void> main() async {
     if (config.patternsEnabled) JourneyHitBackfill(analytics: analytics, store: store).start();
     IssueSignalsScheduler(store: store).start();
     DetectionScheduler(store: store, patternsEnabled: config.patternsEnabled).start();
+    AlertScheduler(
+      store: store,
+      config: config,
+      notifications: notificationStore,
+      dispatcher: dispatcher,
+    ).start();
     if (config.patternsEnabled) CapabilitiesScheduler(store: store).start();
     if (config.patternsEnabled) {
       OnboardingScanScheduler(

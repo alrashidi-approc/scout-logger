@@ -398,6 +398,7 @@ class ScoutStore {
     'detection-shadow': 842150459,
     'pattern-capabilities': 842150460,
     'onboarding-scan': 842150461,
+    'alerts': 842150462,
   };
 
   static int jobLockKey(String name) => jobLockKeys[name]!;

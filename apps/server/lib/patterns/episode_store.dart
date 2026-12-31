@@ -42,6 +42,8 @@ class EpisodeStore {
             clear_runs = 0,
             last_detected_at = @now,
             learning = @learn,
+            pattern_ver = @ver,
+            def_hash = @hash,
             updated_at = now()
           WHERE id = @id
         '''),
@@ -54,6 +56,8 @@ class EpisodeStore {
           'payload': jsonEncode(detection.payload),
           'now': now,
           'learn': detection.payload['learning'] == true,
+          'ver': pattern.version,
+          'hash': detection.payload['defHash']?.toString() ?? '',
         },
       );
       return;
@@ -88,6 +92,8 @@ class EpisodeStore {
             resolved_at = NULL,
             learning = @learn,
             suppressed_by = NULL,
+            pattern_ver = @ver,
+            def_hash = @hash,
             updated_at = now()
           WHERE id = @id
         '''),
@@ -100,6 +106,8 @@ class EpisodeStore {
           'payload': jsonEncode(detection.payload),
           'now': now,
           'learn': detection.payload['learning'] == true,
+          'ver': pattern.version,
+          'hash': detection.payload['defHash']?.toString() ?? '',
         },
       );
       return;
@@ -205,6 +213,34 @@ class EpisodeStore {
     }
   }
 
+  Future<void> resolveStaleTrafficDrop({
+    required String projectId,
+    required DateTime now,
+    double minValue = 0.3,
+  }) async {
+    final conn = await db.connect();
+    await conn.execute(
+      Sql.named('''
+        UPDATE detected_problems SET
+          status = 'resolved',
+          resolved_at = @now,
+          payload = payload || '{"resolvedReason":"stale_detector_logic"}'::jsonb,
+          updated_at = now()
+        WHERE project_id = @pid
+          AND pattern_id = 'traffic_drop'
+          AND status = 'open'
+          AND resolved_at IS NULL
+          AND (
+            payload->'signal'->>'ratio' IS NULL
+            OR (payload->'signal'->>'ratio')::float >= @min
+            OR COALESCE(payload->>'hint', '') LIKE '%1.00 of%'
+            OR COALESCE(payload->>'hint_en', '') LIKE '%1.00 of%'
+          )
+      '''),
+      parameters: {'pid': projectId, 'now': now, 'min': minValue},
+    );
+  }
+
   Future<void> resolveExpected({
     required String projectId,
     required DateTime now,
@@ -232,8 +268,6 @@ class EpisodeStore {
     final settings = settingsRows.firstOrNull?[0] is Map
         ? Map<String, dynamic>.from(settingsRows.first[0] as Map)
         : <String, dynamic>{};
-    final sdk = ProjectSdkConfig.fromJson(settings['sdk'] is Map ? Map<String, dynamic>.from(settings['sdk'] as Map) : null);
-    final ignores = journeyIgnoresFromSettings(settings);
     final open = await conn.execute(
       Sql.named('''
         SELECT id, payload FROM detected_problems
@@ -244,30 +278,7 @@ class EpisodeStore {
     );
     for (final row in open) {
       final payload = row[1] is Map ? Map<String, dynamic>.from(row[1] as Map) : <String, dynamic>{};
-      final scope = payload['scope'] is Map ? Map<String, dynamic>.from(payload['scope'] as Map) : <String, dynamic>{};
-      final screen = '${scope['screen'] ?? ''}';
-      final method = '${scope['method'] ?? scope['network.method'] ?? ''}';
-      final route = '${scope['route'] ?? scope['network.route'] ?? ''}';
-      final unnamed = screen.isNotEmpty && isUnnamedScreenRoute(screen);
-      final status = int.tryParse('${scope['status'] ?? scope['network.status'] ?? ''}');
-      final expectedRoute = route.isNotEmpty &&
-          (isExpectedByProject(
-                rules: sdk.expectedNetworkRules,
-                ignoredEndpoints: ignores.endpoints,
-                ignoredStatusCodes: ignores.statusCodes,
-                faultOverrides: sdk.networkFaultOverrides,
-                method: method.isEmpty ? null : method,
-                url: route,
-                storedRoute: route,
-                status: status,
-                hasResponse: status != null,
-              ) ||
-              routeCoveredByExpectedRules(
-                rules: sdk.expectedNetworkRules,
-                method: method.isEmpty ? null : method,
-                route: route,
-              ));
-      if (!unnamed && !expectedRoute) continue;
+      if (!findingHiddenByCurrentSettings(payload, settings)) continue;
       await conn.execute(
         Sql.named('''
           UPDATE detected_problems SET

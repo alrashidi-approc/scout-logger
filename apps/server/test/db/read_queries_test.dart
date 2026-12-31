@@ -21,10 +21,14 @@ Future<void> main() async {
   final now = DateTime.now().toUtc();
 
   setUpAll(() async {
-    await (await db.connect()).execute("INSERT INTO projects (id, name, slug) VALUES ('p', 'p', 'p')");
-    IngestEvent event(String type, int minutesAgo, Map<String, dynamic> payload) => IngestEvent(
+    await (await db.connect()).execute(
+        "INSERT INTO projects (id, name, slug) VALUES ('p', 'p', 'p')");
+    IngestEvent event(
+            String type, int minutesAgo, Map<String, dynamic> payload) =>
+        IngestEvent(
           type: type,
-          timestamp: now.subtract(Duration(minutes: minutesAgo)).toIso8601String(),
+          timestamp:
+              now.subtract(Duration(minutes: minutesAgo)).toIso8601String(),
           payload: {
             'environment': 'production',
             'release': '1.0.0',
@@ -34,19 +38,43 @@ Future<void> main() async {
             ...payload,
           },
         );
-    await store.ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
-      event('session', 2, {'action': 'start', 'screen': {'currentRoute': '/a'}}),
-      event('session', 1, {'action': 'heartbeat', 'screen': {'currentRoute': '/b'}}),
+    await store
+        .ingestBatch(projectId: pid, keyId: 'k', enrichment: const {}, events: [
+      event('session', 2, {
+        'action': 'start',
+        'screen': {'currentRoute': '/a'}
+      }),
+      event('session', 1, {
+        'action': 'heartbeat',
+        'screen': {'currentRoute': '/b'}
+      }),
       event('error', 15, {'message': 'boom', 'level': 'error'}),
       event('crash', 10, {'message': 'crash'}),
-      event('network', 5, {'network': {'statusCode': 500, 'url': 'https://api.x/a', 'method': 'GET'}}),
-      event('network', 4, {'network': {'statusCode': 200, 'url': 'https://api.x/b', 'method': 'GET'}}),
-      event('log', 3, {'message': 'hi', 'level': 'info', 'screenTrail': ['/a', '/b']}),
+      event('network', 5, {
+        'network': {
+          'statusCode': 500,
+          'url': 'https://api.x/a',
+          'method': 'GET'
+        }
+      }),
+      event('network', 4, {
+        'network': {
+          'statusCode': 200,
+          'url': 'https://api.x/b',
+          'method': 'GET'
+        }
+      }),
+      event('log', 3, {
+        'message': 'hi',
+        'level': 'info',
+        'screenTrail': ['/a', '/b']
+      }),
     ]);
   });
 
   final windows = {
-    'hour': TimeWindow(since: now.subtract(const Duration(hours: 1)).toIso8601String()),
+    'hour': TimeWindow(
+        since: now.subtract(const Duration(hours: 1)).toIso8601String()),
     '30d': TimeWindow.lastDays(30),
   };
 
@@ -55,14 +83,16 @@ Future<void> main() async {
       final issues = await store.listIssues(pid, window: w);
       expect(issues, isNotEmpty);
       await store.listIssues(pid, window: w, lite: true);
-      await store.listIssues(pid, window: w, q: 'boom', environment: 'production');
+      await store.listIssues(pid,
+          window: w, q: 'boom', environment: 'production');
       await store.getIssue(pid, issues.first['id'] as String);
       final events = await store.listEvents(pid, window: w);
       for (final view in ['focus', 'grouped']) {
         await store.listEvents(pid, window: w, view: view);
       }
       await store.listEvents(pid, window: w, type: 'network', q: 'api');
-      await store.getEvent(pid, ((events['events'] as List).first as Map)['id'] as String);
+      await store.getEvent(
+          pid, ((events['events'] as List).first as Map)['id'] as String);
       await store.eventFilterFacets(pid, window: w);
       await store.projectOverview(pid, window: w);
       await store.geoBreakdown(pid, window: w);
@@ -90,6 +120,35 @@ Future<void> main() async {
       await analytics.getDevice(pid, 'i1', window: w);
     });
   }
+
+  test('distinctRoutes hides unnamed Flutter routes', () async {
+    await (await db.connect()).execute(
+      Sql.named('''
+        INSERT INTO user_stats (project_id, user_id, first_seen_at, last_seen_at, last_route)
+        VALUES (@pid, 'bob', @seen, @seen, @route)
+        ON CONFLICT (project_id, user_id) DO UPDATE SET last_route = EXCLUDED.last_route, last_seen_at = EXCLUDED.last_seen_at
+      '''),
+      parameters: {
+        'pid': pid,
+        'route': "Instance of 'ModalBottomSheetRoute<dynamic>'",
+        'seen': now,
+      },
+    );
+    await (await db.connect()).execute(
+      Sql.named('''
+        INSERT INTO user_stats (project_id, user_id, first_seen_at, last_seen_at, last_route)
+        VALUES (@pid, 'carol', @seen, @seen, '/home_screen')
+        ON CONFLICT (project_id, user_id) DO UPDATE SET last_route = EXCLUDED.last_route
+      '''),
+      parameters: {'pid': pid, 'seen': now},
+    );
+    final routes = await analytics.distinctRoutes(pid, window: windows['30d']);
+    expect(routes,
+        isNot(contains("Instance of 'ModalBottomSheetRoute<dynamic>'")));
+    expect(routes, isNot(contains('DialogRoute')));
+    expect(routes.any((r) => r.contains('MaterialPageRoute')), isFalse);
+    expect(routes, contains('/home_screen'));
+  });
 
   test('project rows and maintenance queries', () async {
     await analytics.retention(pid);

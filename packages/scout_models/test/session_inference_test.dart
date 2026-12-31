@@ -1,13 +1,19 @@
 import 'package:scout_models/scout_models.dart';
 import 'package:test/test.dart';
 
-Map<String, dynamic> ev(String type, String at, [Map<String, dynamic> payload = const {}]) =>
+Map<String, dynamic> ev(String type, String at,
+        [Map<String, dynamic> payload = const {}]) =>
     {'type': type, 'occurredAt': at, 'payload': payload};
 
 void main() {
-  test('killed app: no end event, endedAt from sweep → session_end kind idle', () {
+  test('killed app: no end event, endedAt from sweep → session_end kind idle',
+      () {
     final steps = inferSessionSteps(
-      events: [ev('network', '2026-12-20T10:00:00Z', {'screen': {'currentRoute': '/home'}})],
+      events: [
+        ev('network', '2026-12-20T10:00:00Z', {
+          'screen': {'currentRoute': '/home'}
+        })
+      ],
       endedAt: '2026-12-20T10:05:00Z',
     );
     final end = steps.singleWhere((s) => s.type == 'session_end');
@@ -40,14 +46,22 @@ void main() {
       {'route': '/b', 'at': '2026-12-20T10:00:15Z'},
     ];
     final steps = inferSessionSteps(events: [
-      ev('log', '2026-12-20T10:00:15Z', {'screenTrail': trail, 'screen': {'currentRoute': '/b'}}),
+      ev('log', '2026-12-20T10:00:15Z', {
+        'screenTrail': trail,
+        'screen': {'currentRoute': '/b'}
+      }),
     ]);
     expect(steps.any((s) => s.type == 'bounce' && s.screen == '/a'), isTrue);
   });
 
   test('three same method+route within 20s emits repeat_request', () {
     Map<String, dynamic> net(String at) => ev('network', at, {
-          'network': {'method': 'GET', 'url': '/api/pay', 'statusCode': 200, 'hasResponse': true},
+          'network': {
+            'method': 'GET',
+            'url': '/api/pay',
+            'statusCode': 200,
+            'hasResponse': true
+          },
           'screen': {'currentRoute': '/pay'},
         });
     final steps = inferSessionSteps(events: [
@@ -92,7 +106,11 @@ void main() {
         'screen': {'currentRoute': '/items'},
         'screenTrail': [
           {'route': '/items', 'at': '2026-12-20T09:59:50Z'},
-          {'route': '/home', 'navigationType': 'pop', 'at': '2026-12-20T10:00:10Z'},
+          {
+            'route': '/home',
+            'navigationType': 'pop',
+            'at': '2026-12-20T10:00:10Z'
+          },
         ],
       }),
     ]);
@@ -113,7 +131,11 @@ void main() {
       ],
       endedAt: '2026-12-20T10:00:20Z',
       flows: [
-        LearnedFlow(flowId: 'f1', path: ['/login', '/home', '/pay'], completionScreens: ['/done'], support: 0.2),
+        LearnedFlow(
+            flowId: 'f1',
+            path: ['/login', '/home', '/pay'],
+            completionScreens: ['/done'],
+            support: 0.2),
       ],
     );
     expect(steps.any((s) => s.type == 'flow_abandoned'), isTrue);
@@ -121,12 +143,22 @@ void main() {
 
   test('expected 404 repeats are not a repeat_request', () {
     Map<String, dynamic> net(String at) => ev('network', at, {
-          'network': {'method': 'GET', 'url': '/empCardImageM', 'statusCode': 404, 'hasResponse': true},
+          'network': {
+            'method': 'GET',
+            'url': '/empCardImageM',
+            'statusCode': 404,
+            'hasResponse': true
+          },
         });
     final steps = inferSessionSteps(
-      events: [net('2026-12-20T10:00:00Z'), net('2026-12-20T10:00:05Z'), net('2026-12-20T10:00:10Z')],
+      events: [
+        net('2026-12-20T10:00:00Z'),
+        net('2026-12-20T10:00:05Z'),
+        net('2026-12-20T10:00:10Z')
+      ],
       expected: [
-        const ExpectedNetworkResponse(method: 'GET', path: '/empCardImageM', statusCodes: [404]),
+        const ExpectedNetworkResponse(
+            method: 'GET', path: '/empCardImageM', statusCodes: [404]),
       ],
     );
     expect(steps.any((s) => s.type == 'repeat_request'), isFalse);
@@ -138,13 +170,22 @@ void main() {
           'occurredAt': at,
           'route': 'api.test/empCardImageM',
           'payload': {
-            'network': {'method': 'GET', 'statusCode': 404, 'hasResponse': true},
+            'network': {
+              'method': 'GET',
+              'statusCode': 404,
+              'hasResponse': true
+            },
           },
         };
     final steps = inferSessionSteps(
-      events: [net('2026-12-20T10:00:00Z'), net('2026-12-20T10:00:05Z'), net('2026-12-20T10:00:10Z')],
+      events: [
+        net('2026-12-20T10:00:00Z'),
+        net('2026-12-20T10:00:05Z'),
+        net('2026-12-20T10:00:10Z')
+      ],
       expected: [
-        const ExpectedNetworkResponse(method: 'GET', path: '/empCardImageM', statusCodes: [404]),
+        const ExpectedNetworkResponse(
+            method: 'GET', path: '/empCardImageM', statusCodes: [404]),
       ],
     );
     expect(steps.any((s) => s.type == 'repeat_request'), isFalse);
@@ -152,24 +193,157 @@ void main() {
 
   test('repeated 500 on an expected-404 route still emits repeat_request', () {
     Map<String, dynamic> net(String at) => ev('network', at, {
-          'network': {'method': 'GET', 'url': '/empCardImageM', 'statusCode': 500, 'hasResponse': true},
+          'network': {
+            'method': 'GET',
+            'url': '/empCardImageM',
+            'statusCode': 500,
+            'hasResponse': true
+          },
         });
     final steps = inferSessionSteps(
-      events: [net('2026-12-20T10:00:00Z'), net('2026-12-20T10:00:05Z'), net('2026-12-20T10:00:10Z')],
+      events: [
+        net('2026-12-20T10:00:00Z'),
+        net('2026-12-20T10:00:05Z'),
+        net('2026-12-20T10:00:10Z')
+      ],
       expected: [
-        const ExpectedNetworkResponse(method: 'GET', path: '/empCardImageM', statusCodes: [404]),
+        const ExpectedNetworkResponse(
+            method: 'GET', path: '/empCardImageM', statusCodes: [404]),
       ],
     );
     expect(steps.any((s) => s.type == 'repeat_request'), isTrue);
   });
 
-  test('ignored endpoint and ignored status are not repeats', () {
-    Map<String, dynamic> net(String at, {int status = 200}) => ev('network', at, {
-          'network': {'method': 'GET', 'url': '/poll', 'statusCode': status, 'hasResponse': true},
+  test('POST expected 404 repeats are not a repeat_request', () {
+    Map<String, dynamic> net(String at) => ev('network', at, {
+          'network': {
+            'method': 'POST',
+            'url':
+                'https://api.test/EPAMobileAppServices/resources/empCardImageM',
+            'statusCode': 404,
+            'hasResponse': true,
+          },
+        });
+    final steps = inferSessionSteps(
+      events: [
+        net('2026-12-20T10:00:00Z'),
+        net('2026-12-20T10:00:05Z'),
+        net('2026-12-20T10:00:10Z')
+      ],
+      expected: [
+        const ExpectedNetworkResponse(
+            method: 'POST',
+            path: '/EPAMobileAppServices/resources/empCardImageM',
+            statusCodes: [404]),
+      ],
+    );
+    expect(steps.any((s) => s.type == 'repeat_request'), isFalse);
+    expect(
+      inferSessionSteps(
+        events: [
+          net('2026-12-20T10:00:00Z'),
+          net('2026-12-20T10:00:05Z'),
+          net('2026-12-20T10:00:10Z')
+        ],
+        expected: [
+          const ExpectedNetworkResponse(
+              method: '*', path: '/empCardImageM', statusCodes: [404]),
+        ],
+      ).any((s) => s.type == 'repeat_request'),
+      isFalse,
+    );
+  });
+
+  test('mixed 200 then expected 404s are not a repeat_request', () {
+    Map<String, dynamic> net(String at, int status) => ev('network', at, {
+          'network': {
+            'method': 'POST',
+            'url': '/empCardImageM',
+            'statusCode': status,
+            'hasResponse': true
+          },
+        });
+    final steps = inferSessionSteps(
+      events: [
+        net('2026-12-20T10:00:00Z', 200),
+        net('2026-12-20T10:00:05Z', 404),
+        net('2026-12-20T10:00:10Z', 404),
+      ],
+      expected: [
+        const ExpectedNetworkResponse(
+            method: 'POST', path: '/empCardImageM', statusCodes: [404]),
+      ],
+    );
+    expect(steps.any((s) => s.type == 'repeat_request'), isFalse);
+  });
+
+  test('repeated 200s still emit repeat_request', () {
+    Map<String, dynamic> net(String at) => ev('network', at, {
+          'network': {
+            'method': 'POST',
+            'url': '/empCardImageM',
+            'statusCode': 200,
+            'hasResponse': true
+          },
         });
     expect(
       inferSessionSteps(
-        events: [net('2026-12-20T10:00:00Z'), net('2026-12-20T10:00:05Z'), net('2026-12-20T10:00:10Z')],
+        events: [
+          net('2026-12-20T10:00:00Z'),
+          net('2026-12-20T10:00:05Z'),
+          net('2026-12-20T10:00:10Z')
+        ],
+        expected: [
+          const ExpectedNetworkResponse(
+              method: 'POST', path: '/empCardImageM', statusCodes: [404]),
+        ],
+      ).any((s) => s.type == 'repeat_request'),
+      isTrue,
+    );
+  });
+
+  test('GET expected rule does not cover POST 404 repeats', () {
+    Map<String, dynamic> net(String at) => ev('network', at, {
+          'network': {
+            'method': 'POST',
+            'url': '/empCardImageM',
+            'statusCode': 404,
+            'hasResponse': true
+          },
+        });
+    expect(
+      inferSessionSteps(
+        events: [
+          net('2026-12-20T10:00:00Z'),
+          net('2026-12-20T10:00:05Z'),
+          net('2026-12-20T10:00:10Z')
+        ],
+        expected: [
+          const ExpectedNetworkResponse(
+              method: 'GET', path: '/empCardImageM', statusCodes: [404]),
+        ],
+      ).any((s) => s.type == 'repeat_request'),
+      isTrue,
+    );
+  });
+
+  test('ignored endpoint and ignored status are not repeats', () {
+    Map<String, dynamic> net(String at, {int status = 200}) =>
+        ev('network', at, {
+          'network': {
+            'method': 'GET',
+            'url': '/poll',
+            'statusCode': status,
+            'hasResponse': true
+          },
+        });
+    expect(
+      inferSessionSteps(
+        events: [
+          net('2026-12-20T10:00:00Z'),
+          net('2026-12-20T10:00:05Z'),
+          net('2026-12-20T10:00:10Z')
+        ],
         ignoredEndpoints: {'/poll'},
       ).any((s) => s.type == 'repeat_request'),
       isFalse,
@@ -203,7 +377,8 @@ void main() {
       ],
       endedAt: '2026-12-20T10:00:20Z',
       expected: [
-        const ExpectedNetworkResponse(method: 'GET', path: '/empCardImageM', outcomes: ['timeout']),
+        const ExpectedNetworkResponse(
+            method: 'GET', path: '/empCardImageM', outcomes: ['timeout']),
       ],
     );
     expect(steps.any((s) => s.type == 'stuck'), isFalse);
@@ -215,9 +390,14 @@ void main() {
         ev('log', '2026-12-20T10:00:00Z', {
           'screenTrail': [
             {'route': '/leave_permission_screen', 'at': '2026-12-20T10:00:00Z'},
-            {'route': "Instance of 'ModalBottomSheetRoute<dynamic>'", 'at': '2026-12-20T10:00:05Z'},
+            {
+              'route': "Instance of 'ModalBottomSheetRoute<dynamic>'",
+              'at': '2026-12-20T10:00:05Z'
+            },
           ],
-          'screen': {'currentRoute': "Instance of 'ModalBottomSheetRoute<dynamic>'"},
+          'screen': {
+            'currentRoute': "Instance of 'ModalBottomSheetRoute<dynamic>'"
+          },
         }),
       ],
       endedAt: '2026-12-20T10:00:20Z',
@@ -239,7 +419,9 @@ void main() {
       ],
       endedAt: '2026-12-20T10:00:20Z',
     );
-    expect(steps.any((s) => s.screen != null && isUnnamedScreenRoute(s.screen!)), isFalse);
+    expect(
+        steps.any((s) => s.screen != null && isUnnamedScreenRoute(s.screen!)),
+        isFalse);
     expect(steps.any((s) => s.type == 'flow_abandoned'), isFalse);
   });
 

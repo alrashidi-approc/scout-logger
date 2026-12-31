@@ -360,8 +360,18 @@ class ScoutApi {
     return Report.fromJson(jsonMap((jsonDecode(res.body) as Map)['report']));
   }
 
-  Future<List<Map<String, dynamic>>> fetchProblems(String projectId) async {
-    final res = await _client.get(_uri('/api/projects/$projectId/problems'),
+  Future<List<Map<String, dynamic>>> fetchProblems(
+    String projectId, {
+    bool includeResolved = false,
+    bool includeStale = false,
+    bool currentVersionOnly = true,
+  }) async {
+    final res = await _client.get(
+        _uri('/api/projects/$projectId/problems').replace(queryParameters: {
+          if (includeResolved) 'includeResolved': '1',
+          if (includeStale) 'includeStale': '1',
+          if (!currentVersionOnly) 'currentVersion': '0',
+        }),
         headers: _headers);
     _ok(res);
     return jsonListMaps((jsonDecode(res.body) as Map)['problems']);
@@ -376,6 +386,60 @@ class ScoutApi {
     );
     _ok(res);
     return jsonMap((jsonDecode(res.body) as Map)['problem']);
+  }
+
+  Future<List<Map<String, dynamic>>> labelProblems(
+      String projectId, List<String> ids, String label) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/problems/labels'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'ids': ids, 'label': label}),
+    );
+    _ok(res);
+    return jsonListMaps((jsonDecode(res.body) as Map)['problems']);
+  }
+
+  Future<Map<String, dynamic>> fetchAlertSettings(String projectId) async {
+    final res = await _client.get(
+        _uri('/api/projects/$projectId/alerts/settings'),
+        headers: _headers);
+    _ok(res, projectId: projectId);
+    return jsonMap(jsonDecode(res.body));
+  }
+
+  Future<Map<String, dynamic>> updateAlertSettings(
+      String projectId, Map<String, dynamic> body) async {
+    final res = await _client.put(
+      _uri('/api/projects/$projectId/alerts/settings'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode(body),
+    );
+    _ok(res, projectId: projectId);
+    return jsonMap((jsonDecode(res.body) as Map)['settings']);
+  }
+
+  Future<List<Map<String, dynamic>>> fetchAlertHistory(
+    String projectId, {
+    String? decision,
+  }) async {
+    final res = await _client.get(
+      _uri('/api/projects/$projectId/alerts/history').replace(queryParameters: {
+        if (decision != null && decision.isNotEmpty) 'decision': decision,
+      }),
+      headers: _headers,
+    );
+    _ok(res, projectId: projectId);
+    return jsonListMaps((jsonDecode(res.body) as Map)['events']);
+  }
+
+  Future<void> sendDetectorTestAlert(
+      String projectId, String patternId, String channel) async {
+    final res = await _client.post(
+      _uri('/api/projects/$projectId/alerts/test'),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode({'patternId': patternId, 'channel': channel}),
+    );
+    _ok(res, projectId: projectId);
   }
 
   Future<Map<String, dynamic>> fetchScreens(String projectId,

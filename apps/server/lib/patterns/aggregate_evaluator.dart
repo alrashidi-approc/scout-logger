@@ -35,7 +35,7 @@ class AggregateInput {
     required this.now,
     required this.coldStart,
     required this.groups,
-    this.countMinBaseline = 50,
+    this.countMinBaseline = 0,
   });
 
   final DateTime now;
@@ -105,8 +105,10 @@ Detection? _evaluateGroup(
   final minSessions = _int(pattern.minSample['sessions'], 0);
   final countDown = pattern.kind == 'aggregate.count' && (pattern.trigger['direction']?.toString() ?? 'up') == 'down';
   if (countDown) {
-    final minBaseline = input.countMinBaseline > minDen ? input.countMinBaseline : minDen;
+    final passed = input.countMinBaseline > 0 ? input.countMinBaseline : minDen;
+    final minBaseline = passed > minDen ? passed : minDen;
     if (group.baselineNumerator < minBaseline || group.baselineNumerator <= 0) return null;
+    if (group.numerator >= group.baselineNumerator) return null;
   } else if (group.denominator < minDen) {
     return null;
   }
@@ -114,6 +116,7 @@ Detection? _evaluateGroup(
 
   final direction = pattern.trigger['direction']?.toString() ?? 'up';
   final ratio = group.baselineNumerator <= 0 ? 1.0 : group.numerator / group.baselineNumerator;
+  if (countDown && ratio >= 1) return null;
   final value = countDown
       ? ratio
       : pattern.kind == 'aggregate.quantile'
@@ -180,6 +183,10 @@ Detection? _evaluateGroup(
     'screen': group.scope['screen'] ?? '',
     'country': group.scope['country'] ?? '',
   };
+  if (countDown) {
+    final pct = int.tryParse(vars['percent'] ?? '') ?? 100;
+    if (pct > 30) return null;
+  }
   final fingerprint = _dedupeKey(pattern, group.scope);
   return Detection(
     detector: pattern.id,

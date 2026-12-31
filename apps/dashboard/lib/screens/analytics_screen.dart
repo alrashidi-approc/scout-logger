@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
+import 'package:scout_models/scout_models.dart';
+
 import '../services/dashboard_log_service.dart';
 import '../services/api_client.dart';
 import '../services/period_state.dart';
@@ -133,7 +135,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> with SingleTickerProv
     });
     try {
       // Above-the-fold first (Funnels routes); defer retention / releases / sessions.
-      final routes = await withScreenLoadTimeout(_api.fetchRoutes(widget.projectId, period: _period));
+      final routes = [
+        for (final r in await withScreenLoadTimeout(_api.fetchRoutes(widget.projectId, period: _period)))
+          if (!isUnnamedScreenRoute(r) && !isUnnamedScreenRoute(normalizeScreenKey(r))) r,
+      ];
       if (!mounted) return;
       setState(() {
         _routes = routes;

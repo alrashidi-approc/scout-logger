@@ -52,6 +52,7 @@ class JourneyRunner {
             projectId: projectId,
             sessionId: entry.key,
             hits: hitsForSession,
+            patternIds: [for (final p in active) p.id],
             receivedAt: received,
             session: session,
           );

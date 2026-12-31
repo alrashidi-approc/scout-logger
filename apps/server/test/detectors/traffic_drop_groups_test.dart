@@ -16,14 +16,21 @@ void main() {
     criticalScreens: const [],
     slowThresholdMs: 3000,
   );
-  final pattern = loadStarterPatterns(dir: Directory('patterns')).firstWhere((p) => p.id == 'traffic_drop');
+  final pattern = loadStarterPatterns(dir: Directory('patterns'))
+      .firstWhere((p) => p.id == 'traffic_drop');
   final now = DateTime.utc(2026, 12, 21, 12, 10);
 
-  Map<DateTime, int> history({required int last, required int prev, int baseline = 400, int? currentHour}) {
+  Map<DateTime, int> history(
+      {required int last,
+      required int prev,
+      int baseline = 400,
+      int? currentHour}) {
     final out = <DateTime, int>{};
     for (var w = 1; w <= 4; w++) {
-      out[DateTime.utc(2026, 12, 21, 11).subtract(Duration(days: 7 * w))] = baseline;
-      out[DateTime.utc(2026, 12, 21, 10).subtract(Duration(days: 7 * w))] = baseline;
+      out[DateTime.utc(2026, 12, 21, 11).subtract(Duration(days: 7 * w))] =
+          baseline;
+      out[DateTime.utc(2026, 12, 21, 10).subtract(Duration(days: 7 * w))] =
+          baseline;
     }
     out[DateTime.utc(2026, 12, 21, 11)] = last;
     out[DateTime.utc(2026, 12, 21, 10)] = prev;
@@ -32,10 +39,15 @@ void main() {
   }
 
   List detections(Map<DateTime, int> hours, {int minBaseline = 200}) {
-    final groups = trafficDropCountGroups(now: now, eventsByHour: hours, minBaseline: minBaseline);
+    final groups = trafficDropCountGroups(
+        now: now, eventsByHour: hours, minBaseline: minBaseline);
     return evaluateAggregate(
       pattern,
-      AggregateInput(now: now, coldStart: false, groups: groups, countMinBaseline: minBaseline),
+      AggregateInput(
+          now: now,
+          coldStart: false,
+          groups: groups,
+          countMinBaseline: minBaseline),
       ctx,
     );
   }
@@ -51,7 +63,9 @@ void main() {
   });
 
   test('baseline below the minimum does not fire', () {
-    expect(detections(history(last: 0, prev: 0, baseline: 40), minBaseline: 200), isEmpty);
+    expect(
+        detections(history(last: 0, prev: 0, baseline: 40), minBaseline: 200),
+        isEmpty);
   });
 
   test('partial current hour is ignored', () {
@@ -76,17 +90,54 @@ void main() {
     expect(detections(history(last: 360, prev: 360)), isEmpty);
   });
 
+  test('equal current and baseline never fire', () {
+    List direct(int n, int baseline) => evaluateAggregate(
+          pattern,
+          AggregateInput(
+            now: now,
+            coldStart: false,
+            groups: [
+              AggregateGroup(
+                scope: const {},
+                numerator: n,
+                denominator: baseline,
+                baselineNumerator: baseline,
+                baselineDenominator: baseline,
+                sessions: n,
+              ),
+            ],
+            countMinBaseline: 50,
+          ),
+          ctx,
+        );
+    expect(direct(1, 1), isEmpty);
+    expect(direct(0, 0), isEmpty);
+    expect(direct(400, 400), isEmpty);
+    expect(direct(0, 40), isEmpty);
+    expect(direct(360, 400), isEmpty);
+  });
+
+  test('ratio 0.3 with a large baseline fires with percent and counts', () {
+    final hits = detections(history(last: 120, prev: 120, baseline: 400));
+    expect(hits, isNotEmpty);
+    expect('${hits.first.payload['hint']}', contains('30%'));
+    expect(hits.first.payload['signal']['observed'], 120);
+    expect(hits.first.payload['signal']['expected'], 400);
+  });
+
   test('night hour uses the same hour-of-week median', () {
     final night = DateTime.utc(2026, 12, 21, 3, 10);
     final hours = <DateTime, int>{};
     for (var w = 1; w <= 4; w++) {
       hours[DateTime.utc(2026, 12, 21, 2).subtract(Duration(days: 7 * w))] = 80;
       hours[DateTime.utc(2026, 12, 21, 1).subtract(Duration(days: 7 * w))] = 80;
-      hours[DateTime.utc(2026, 12, 21, 14).subtract(Duration(days: 7 * w))] = 800;
+      hours[DateTime.utc(2026, 12, 21, 14).subtract(Duration(days: 7 * w))] =
+          800;
     }
     hours[DateTime.utc(2026, 12, 21, 2)] = 78;
     hours[DateTime.utc(2026, 12, 21, 1)] = 82;
-    final groups = trafficDropCountGroups(now: night, eventsByHour: hours, minBaseline: 50);
+    final groups = trafficDropCountGroups(
+        now: night, eventsByHour: hours, minBaseline: 50);
     expect(groups, isEmpty);
   });
 }

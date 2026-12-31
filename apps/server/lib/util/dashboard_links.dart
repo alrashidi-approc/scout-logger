@@ -12,6 +12,12 @@ String dashboardEventUrl(ServerConfig config, String projectId, String eventId) 
 String dashboardShareUrl(ServerConfig config, String token) =>
     '${dashboardBaseUrl(config)}/share/$token';
 
+String dashboardFindingUrl(ServerConfig config, String projectId) =>
+    '${dashboardBaseUrl(config)}/p/$projectId/labs/problems';
+
+String dashboardSessionUrl(ServerConfig config, String projectId, String sessionId) =>
+    '${dashboardBaseUrl(config)}/p/$projectId/sessions/$sessionId';
+
 String dashboardSpikeUrl(
   ServerConfig config, {
   required String projectId,

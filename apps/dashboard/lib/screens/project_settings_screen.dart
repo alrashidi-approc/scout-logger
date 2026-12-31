@@ -123,6 +123,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     'Capture & privacy',
     'Issue rules',
     'Notifications',
+    'Alerts',
     'Team',
     'Data & retention',
     'Labs',
@@ -194,6 +195,20 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
   final _ownerAssigneeCtrl = TextEditingController();
   List<OwnerRule> _ownerRules = [];
   IssueRules _issueRules = const IssueRules();
+  String _alertMode = 'preview';
+  Set<String> _alertChannels = {};
+  List<String> _configuredAlertChannels = [];
+  int? _quietStart;
+  int? _quietEnd;
+  String _quietTz = 'Asia/Kuwait';
+  int _digestHourLocal = 8;
+  int _alertMaxPerHour = 0;
+  Map<String, String> _patternOverrides = {};
+  List<Map<String, dynamic>> _alertPatterns = [];
+  final _quietStartCtrl = TextEditingController();
+  final _quietEndCtrl = TextEditingController();
+  final _digestHourCtrl = TextEditingController(text: '8');
+  final _alertMaxCtrl = TextEditingController(text: '0');
 
   String get _cacheKey =>
       screenCacheKey('project-settings', projectId: widget.projectId);
@@ -202,9 +217,10 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
         'capture' || 'privacy' => 1,
         'rules' || 'issue-rules' => 2,
         'notifications' => 3,
-        'team' => 4,
-        'data' || 'retention' => 5,
-        'labs' => 6,
+        'alerts' => 4,
+        'team' => 5,
+        'data' || 'retention' => 6,
+        'labs' => 7,
         _ => 0,
       };
 
@@ -227,6 +243,10 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
     _ignorePrefixesCtrl.dispose();
     _ownerPrefixCtrl.dispose();
     _ownerAssigneeCtrl.dispose();
+    _quietStartCtrl.dispose();
+    _quietEndCtrl.dispose();
+    _digestHourCtrl.dispose();
+    _alertMaxCtrl.dispose();
     super.dispose();
   }
 
@@ -263,7 +283,51 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       }
       _expectedTimeout = widget.expectedTimeout;
     }
-    if (!_restore()) _load();
+    if (!_restore()) {
+      _load();
+    } else {
+      unawaited(_loadAlerts());
+    }
+  }
+
+  Future<void> _loadAlerts() async {
+    try {
+      final alertBody = await _api.fetchAlertSettings(widget.projectId);
+      if (!mounted) return;
+      setState(() => _applyAlertSettings(alertBody));
+    } catch (_) {}
+  }
+
+  void _applyAlertSettings(Map<String, dynamic> alertBody) {
+    final alertSettings = alertBody['settings'] is Map
+        ? Map<String, dynamic>.from(alertBody['settings'] as Map)
+        : <String, dynamic>{};
+    final quiet = alertSettings['quietHours'] is Map
+        ? Map<String, dynamic>.from(alertSettings['quietHours'] as Map)
+        : <String, dynamic>{};
+    _alertMode = '${alertSettings['mode'] ?? 'preview'}';
+    _alertChannels = {
+      for (final c in (alertSettings['channels'] as List? ?? const [])) '$c',
+    };
+    _configuredAlertChannels = [
+      for (final c in (alertBody['configuredChannels'] as List? ?? const [])) '$c',
+    ];
+    _quietStart = int.tryParse('${quiet['start'] ?? ''}');
+    _quietEnd = int.tryParse('${quiet['end'] ?? ''}');
+    _quietTz = '${quiet['tz'] ?? 'Asia/Kuwait'}';
+    _digestHourLocal = int.tryParse('${alertSettings['digestHourLocal'] ?? ''}') ?? 8;
+    _alertMaxPerHour = int.tryParse('${alertSettings['maxPerHour'] ?? ''}') ?? 0;
+    _quietStartCtrl.text = _quietStart?.toString() ?? '';
+    _quietEndCtrl.text = _quietEnd?.toString() ?? '';
+    _digestHourCtrl.text = '$_digestHourLocal';
+    _alertMaxCtrl.text = '$_alertMaxPerHour';
+    _alertPatterns = [
+      for (final p in (alertBody['patterns'] as List? ?? const []))
+        if (p is Map) Map<String, dynamic>.from(p),
+    ];
+    _patternOverrides = {
+      for (final p in _alertPatterns) '${p['id']}': '${p['override'] ?? 'auto'}',
+    };
   }
 
   bool _restore() {
@@ -371,9 +435,11 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
       final results = await Future.wait([
         _api.fetchProjectSettings(widget.projectId),
         _api.fetchSdkHealth(widget.projectId),
+        _api.fetchAlertSettings(widget.projectId),
       ]);
-      final settings = results[0] as Map<String, dynamic>;
-      final health = results[1] as Map<String, dynamic>;
+      final settings = results[0];
+      final health = results[1];
+      final alertBody = results[2];
       final projectName = settings['projectName'] as String?;
       String? role = AuthService.instance.isAdmin
           ? 'owner'
@@ -446,6 +512,7 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           _uiVisibility = uiVisibilityFromSettings(settings);
           _sdkHealth = health;
           _setIssueRules(IssueRules.fromJson(settings['issueRules']));
+          _applyAlertSettings(alertBody);
           _hasData = true;
           _loading = false;
           _refreshing = false;
@@ -1039,12 +1106,14 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
           1 => _captureTab(),
           2 => _issueRulesTab(),
           3 => _notificationsTab(),
-          4 => _teamTab(),
-          5 => _dataTab(),
+          4 => _alertsTab(),
+          5 => _teamTab(),
+          6 => _dataTab(),
           _ => _labsTab(),
         },
-        if (tab != 3 && tab != 4) _tabSaveBar(tab),
-        if (tab == 4 && _canManageMembers) _tabSaveBar(tab),
+        if (tab != 3 && tab != 4 && tab != 5) _tabSaveBar(tab),
+        if (tab == 4) _alertsSaveBar(),
+        if (tab == 5 && _canManageMembers) _tabSaveBar(tab),
       ],
     );
   }
@@ -1736,6 +1805,203 @@ class _ProjectSettingsScreenState extends State<ProjectSettingsScreen> {
         ),
         const SizedBox(height: 16),
   ];
+
+  Widget _alertsSaveBar() => Padding(
+        padding: const EdgeInsets.only(top: 16),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: FilledButton(
+            onPressed: _saving
+                ? null
+                : () async {
+                    setState(() => _saving = true);
+                    try {
+                      await _api.updateAlertSettings(widget.projectId, {
+                        'mode': _alertMode,
+                        'channels': _alertChannels.toList(),
+                        'quietHours': {
+                          if (_quietStartCtrl.text.trim().isNotEmpty)
+                            'start': int.tryParse(_quietStartCtrl.text.trim()),
+                          if (_quietEndCtrl.text.trim().isNotEmpty)
+                            'end': int.tryParse(_quietEndCtrl.text.trim()),
+                          'tz': _quietTz,
+                        },
+                        'digestHourLocal':
+                            int.tryParse(_digestHourCtrl.text.trim()) ?? 8,
+                        'maxPerHour':
+                            int.tryParse(_alertMaxCtrl.text.trim()) ?? 0,
+                        'patternOverrides': _patternOverrides,
+                      });
+                      if (!mounted) return;
+                      _clearDirty(4);
+                    } catch (e) {
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(formatLoadError(e))));
+                    } finally {
+                      if (mounted) setState(() => _saving = false);
+                    }
+                  },
+            child: Text(_saving ? 'Saving…' : 'Save alerts'),
+          ),
+        ),
+      );
+
+  List<Widget> _alertsTab() => [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Detector alerts',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 4),
+                const Text(
+                  'Default is Preview: decisions are logged and nothing is sent. Live still requires an eligible pattern.',
+                  style: TextStyle(fontSize: 12, color: AppTheme.muted),
+                ),
+                const SizedBox(height: 12),
+                Wrap(spacing: 8, children: [
+                  for (final mode in ['off', 'preview', 'live'])
+                    ChoiceChip(
+                      label: Text(mode[0].toUpperCase() + mode.substring(1)),
+                      selected: _alertMode == mode,
+                      onSelected: (_) => _edit(() => _alertMode = mode, tab: 4),
+                    ),
+                ]),
+                const SizedBox(height: 12),
+                const Text('Channels'),
+                Wrap(spacing: 8, children: [
+                  for (final c in _configuredAlertChannels)
+                    FilterChip(
+                      label: Text(c),
+                      selected: _alertChannels.contains(c),
+                      onSelected: (v) => _edit(() {
+                        if (v) {
+                          _alertChannels.add(c);
+                        } else {
+                          _alertChannels.remove(c);
+                        }
+                      }, tab: 4),
+                    ),
+                  if (_configuredAlertChannels.isEmpty)
+                    const Text('No channels configured yet.',
+                        style: TextStyle(color: AppTheme.muted, fontSize: 12)),
+                ]),
+                const SizedBox(height: 12),
+                Wrap(spacing: 12, runSpacing: 8, children: [
+                  SizedBox(
+                    width: 120,
+                    child: TextField(
+                      controller: _quietStartCtrl,
+                      decoration: const InputDecoration(
+                          labelText: 'Quiet start', hintText: '22'),
+                      onChanged: (_) => _edit(() {}, tab: 4),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 120,
+                    child: TextField(
+                      controller: _quietEndCtrl,
+                      decoration: const InputDecoration(
+                          labelText: 'Quiet end', hintText: '7'),
+                      onChanged: (_) => _edit(() {}, tab: 4),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 140,
+                    child: TextField(
+                      controller: _digestHourCtrl,
+                      decoration:
+                          const InputDecoration(labelText: 'Digest hour'),
+                      onChanged: (_) => _edit(() {}, tab: 4),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 140,
+                    child: TextField(
+                      controller: _alertMaxCtrl,
+                      decoration:
+                          const InputDecoration(labelText: 'Max / hour'),
+                      onChanged: (_) => _edit(() {}, tab: 4),
+                    ),
+                  ),
+                ]),
+                Text('Timezone $_quietTz',
+                    style: const TextStyle(fontSize: 12, color: AppTheme.muted)),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Column(
+            children: [
+              for (final p in _alertPatterns)
+                ListTile(
+                  title: Text('${p['id']}'),
+                  subtitle: Text(
+                    [
+                      '${p['status']}',
+                      p['precision'] == null
+                          ? 'precision —'
+                          : 'precision ${(p['precision'] as num).toStringAsFixed(2)}',
+                      'labeled ${p['labeled'] ?? 0} / 10',
+                      'days ${p['daysOnVersion'] ?? 0} / 14',
+                      if (p['eligible'] == true) 'eligible',
+                    ].join(' · '),
+                  ),
+                  trailing: Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      DropdownButton<String>(
+                        value: _patternOverrides['${p['id']}'] ?? 'auto',
+                        items: const [
+                          DropdownMenuItem(value: 'auto', child: Text('auto')),
+                          DropdownMenuItem(
+                              value: 'force_shadow', child: Text('force shadow')),
+                          DropdownMenuItem(value: 'mute', child: Text('mute')),
+                        ],
+                        onChanged: (v) {
+                          if (v == null) return;
+                          _edit(() => _patternOverrides['${p['id']}'] = v, tab: 4);
+                        },
+                      ),
+                      TextButton(
+                        onPressed: _configuredAlertChannels.isEmpty
+                            ? null
+                            : () async {
+                                try {
+                                  await _api.sendDetectorTestAlert(
+                                    widget.projectId,
+                                    '${p['id']}',
+                                    _alertChannels.isEmpty
+                                        ? _configuredAlertChannels.first
+                                        : _alertChannels.first,
+                                  );
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                        content: Text('Test alert sent')),
+                                  );
+                                } catch (e) {
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                          content: Text(formatLoadError(e))));
+                                }
+                              },
+                        child: const Text('Send test'),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ];
 
   List<Widget> _notificationsTab() => [
         Card(
