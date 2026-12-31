@@ -3,9 +3,8 @@
 #
 #   ./deploy
 #
-# Local server compile uses whichever `dart` is first on PATH. Use standalone
-# Dart 3.14.5, not Flutter's bundled Dart:
-#   PATH="$HOME/.local/dart-sdks/3.14.5/dart-sdk/bin:$PATH" ./deploy
+# Local server compile uses standalone Dart 3.14.5 from
+# ~/.local/dart-sdks/3.14.5/dart-sdk when that SDK is installed.
 # SKIP_SERVER_BUILD=1 still skips the local compile; the VPS then needs Dart 3.14.5.
 #
 # Requires in .env:
@@ -95,6 +94,10 @@ fi
 bash "${ROOT}/scripts/prepare-ca-certs.sh"
 
 if [[ "${SKIP_SERVER_BUILD:-0}" != "1" ]]; then
+  PINNED_DART_BIN="${HOME}/.local/dart-sdks/3.14.5/dart-sdk/bin"
+  if [[ -x "${PINNED_DART_BIN}/dart" ]]; then
+    PATH="${PINNED_DART_BIN}:${PATH}"
+  fi
   if ! command -v dart >/dev/null 2>&1; then
     echo "Dart not found. Install Flutter/Dart or set SKIP_SERVER_BUILD=1 (builds on VPS — slow)"
     exit 1
